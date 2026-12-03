@@ -33,7 +33,8 @@ CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wconversion", "-O1"]
 
 def _build(driver: str) -> pathlib.Path:
     out = pathlib.Path(tempfile.mkdtemp(prefix="oamr-safety-")) / driver
-    srcs = sorted(str(p) for p in (SAFETY / "src").glob("*.c"))
+    # Pure modules only (no CAN, no drive): the state machine and the permit.
+    srcs = [str(SAFETY / "src" / n) for n in ("safety_sm.c", "safety_sm_table.c", "base_permit.c")]
     subprocess.run([CC, *CFLAGS, f"-I{SAFETY / 'include'}", *srcs,
                     str(ROOT / "tests" / "host" / "safety" / f"{driver}.c"), "-o", str(out), "-lm"],
                    check=True)

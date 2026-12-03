@@ -100,6 +100,7 @@ typedef struct {
     uint32_t readback_restarts;
     bool bus_off;
     uint32_t bus_off_events;
+    bool sdo_hold; /* read-back paused for the safety module's SDO writes */
     /* Feedback. */
     oamr_zlac_wheel_sample_t vel[2];
     bool left_was_valid;
@@ -141,6 +142,13 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *backend, const oamr_co_fram
 /* Board bus state, once per tick before poll. A falling edge (bus-off left)
  * restarts the boot read-back. */
 void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *backend, bool bus_off, uint64_t now_us);
+
+/* SDO channel sharing with the safety module (lane H, firmware/safety).
+ * While held, the read-back scheduler starts no new upload; idle is true once
+ * held and no upload is outstanding, so the safety module may send one
+ * download. Never held unless the safety module asks: PR 1 behaviour. */
+void oamr_zlac_backend_sdo_hold(oamr_zlac_backend_t *backend, bool hold);
+bool oamr_zlac_backend_sdo_idle(const oamr_zlac_backend_t *backend);
 
 const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result);
 const char *oamr_drive_readback_name(oamr_drive_readback_state_t state);

@@ -321,7 +321,9 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
     if (b == NULL || !b->configured) {
         return OAMR_STATUS_INVALID;
     }
-    if (!b->bus_off) {
+    /* Held by the safety module: no new upload starts; an outstanding one
+     * still completes or times out. */
+    if (!b->bus_off && !(b->sdo_hold && b->sched.state == OAMR_CO_UPL_IDLE)) {
         oamr_co_upl_tick(&b->sched, now_us);
     }
     evaluate_readback(b, now_us);
@@ -661,3 +663,16 @@ const oamr_drive_backend_ops_t oamr_zlac_backend_ops = {
     .read_odometry_counts = zlac_counts,
     .pop_fault = zlac_pop,
 };
+
+void oamr_zlac_backend_sdo_hold(oamr_zlac_backend_t *backend, bool hold)
+{
+    if (backend != NULL) {
+        backend->sdo_hold = hold;
+    }
+}
+
+bool oamr_zlac_backend_sdo_idle(const oamr_zlac_backend_t *backend)
+{
+    return backend != NULL && backend->configured && backend->sdo_hold &&
+           backend->sched.state != OAMR_CO_UPL_BUSY;
+}
