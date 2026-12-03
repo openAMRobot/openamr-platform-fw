@@ -67,6 +67,8 @@ target_include_directories(oamr_sensor_bridge PUBLIC
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/include
 )
 
+include(cmake/oamr_drive_profile.cmake)
+
 set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/STM32H723xG_flash.ld"
 )
@@ -86,7 +88,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/fault_capture.c
     App/Src/fault_reporter.c
     App/Src/fault_handlers.s
+    App/Src/app_drive.c
+    App/Src/app_drive_can.c
 )
+if(OAMR_DRIVE_STANDALONE_LOOP)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/app_drive_standalone.c)
+    target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -Wl,--wrap=fdcan_adapter_poll)
+endif()
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
@@ -106,6 +114,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
     oamr_common
     oamr_sensor_bridge
+    oamr_drive
 
     # Add user defined libraries
 )

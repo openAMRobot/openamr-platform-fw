@@ -27,7 +27,6 @@
 #include "oamr/co_frame.h"
 #include "oamr/co_hb_consumer.h"
 #include "oamr/co_upload_sched.h"
-#include "oamr/config_readback.h"
 #include "oamr/drive_backend.h"
 #include "oamr/drive_units.h"
 #include "oamr/zlac_pinned_table.h"
