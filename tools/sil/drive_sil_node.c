@@ -21,6 +21,7 @@
 #include "oamr/zlac_profile_geometry.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <linux/can.h>
 #include <linux/can/raw.h>
 #include <net/if.h>
@@ -36,7 +37,6 @@
 static int can_fd = -1;
 static unsigned long tx_count;
 static unsigned long tx_fail;
-static int hooks_deny_fresh;
 
 static uint64_t mono_us(void)
 {
@@ -83,6 +83,27 @@ static void t_fault(void *ctx, const oamr_drive_fault_report_t *r)
 static const oamr_drive_safety_hooks_t deny_fresh_hooks = {NULL, t_permit, t_fresh, t_fault,
                                                            NULL};
 
+/* TEST ONLY. Grants whenever asked; drive_control still forces zero targets
+ * while any inhibit bit is set. request_state only reports what the core
+ * asks for: the CiA 402 enable (controlword) belongs to the owner's provider
+ * (#84) and is not sent here. Selected with --hooks test-grant; never built
+ * into a board image. */
+static oamr_drive_permit_t t_permit_grant(void *ctx, const oamr_drive_safety_view_t *v)
+{
+    (void)ctx;
+    (void)v;
+    return OAMR_DRIVE_PERMIT_GRANTED;
+}
+
+static void t_request_state(void *ctx, oamr_drive_state_request_t req)
+{
+    (void)ctx;
+    printf("{\"request_state\":%d}\n", (int)req);
+}
+
+static const oamr_drive_safety_hooks_t test_grant_hooks = {NULL, t_permit_grant, t_fresh,
+                                                           t_fault, t_request_state};
+
 static int open_can(const char *ifname)
 {
     struct sockaddr_can addr;
@@ -123,17 +144,33 @@ int main(int argc, char **argv)
     uint64_t next_tick;
     char line[256];
     int i;
+    const oamr_drive_safety_hooks_t *hooks = NULL;
+    bool configure = false;
+    bool start_nmt = false;
+    bool test_rulings = false;
+    bool bad_2000 = false; /* SIL: a 2000h value the emulator aborts (> 32767) */
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--if") == 0 && i + 1 < argc) {
             ifname = argv[++i];
         } else if (strcmp(argv[i], "--hooks") == 0 && i + 1 < argc) {
             ++i;
-            hooks_deny_fresh = strcmp(argv[i], "deny-fresh") == 0;
-            if (!hooks_deny_fresh && strcmp(argv[i], "none") != 0) {
+            if (strcmp(argv[i], "deny-fresh") == 0) {
+                hooks = &deny_fresh_hooks;
+            } else if (strcmp(argv[i], "test-grant") == 0) {
+                hooks = &test_grant_hooks;
+            } else if (strcmp(argv[i], "none") != 0) {
                 fprintf(stderr, "unknown hooks profile %s\n", argv[i]);
                 return 2;
             }
+        } else if (strcmp(argv[i], "--configure") == 0) {
+            configure = true;
+        } else if (strcmp(argv[i], "--start-nmt") == 0) {
+            start_nmt = true;
+        } else if (strcmp(argv[i], "--test-rulings") == 0) {
+            test_rulings = true;
+        } else if (strcmp(argv[i], "--bad-2000") == 0) {
+            bad_2000 = true;
         }
     }
     can_fd = open_can(ifname);
@@ -170,9 +207,26 @@ int main(int argc, char **argv)
     z.feedback_max_age_us = 60000u;
     z.max_feedback_rpm = 1100.0f;
     z.send = sil_send;
+    z.configure_drive = configure;
+    z.start_drive_nmt = start_nmt;
+    if (test_rulings) {
+        /* SIL TEST VALUES, not owner rulings (all TODO(Evans) in the pinned
+         * table). 2000h 500 ms so the emulator's link-loss timer runs. */
+        z.rulings.comm_loss_ms = (oamr_zlac_ruled_value_t){true, 2u, 500u};
+        z.rulings.heartbeat_ms = (oamr_zlac_ruled_value_t){true, 2u, 100u};
+        z.rulings.x0_stop_reaction = (oamr_zlac_ruled_value_t){true, 2u, 0u};
+        z.rulings.x0_function = (oamr_zlac_ruled_value_t){true, 2u, 0u};
+        z.rulings.statusword_size = 2u;
+        z.rulings.speed_resolution_subindex = 5u;
+        z.rulings.speed_resolution_size = 2u;
+        z.rulings.speed_resolution_value = 1u;
+        if (bad_2000) {
+            z.rulings.comm_loss_ms.value = 40000u;
+        }
+    }
 
     if (oamr_drive_control_init(&control, OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN, &cfg, be, &z,
-                                hooks_deny_fresh ? &deny_fresh_hooks : NULL,
+                                hooks,
                                 mono_us()) != OAMR_STATUS_OK) {
         return 2;
     }
@@ -211,6 +265,9 @@ int main(int argc, char **argv)
                 printf("{\"cmd_rc\":%d}\n", rc);
             } else if (sscanf(line, "busoff %d", &b) == 1) {
                 oamr_zlac_backend_set_bus_off(&backend, b != 0, mono_us());
+            } else if (strncmp(line, "reconfigure", 11) == 0) {
+                printf("{\"reconfigure\":%d}\n",
+                       (int)oamr_zlac_backend_reconfigure(&backend, mono_us()));
             }
         }
         now = mono_us();
@@ -231,7 +288,9 @@ int main(int argc, char **argv)
                    "\"lim_v\":%.5f,\"lim_w\":%.5f,\"meas_valid\":%d,\"meas_v\":%.5f,"
                    "\"meas_w\":%.5f,\"x\":%.6f,\"y\":%.6f,\"yaw\":%.6f,\"odo_valid\":%d,"
                    "\"clamped\":%u,\"rejected\":%u,\"rx_rejected\":%u,\"tx\":%lu,"
-                   "\"tx_fail\":%lu,\"raw_l\":%d,\"raw_r\":%d,\"tick_us\":%llu}\n",
+                   "\"tx_fail\":%lu,\"raw_l\":%d,\"raw_r\":%d,\"cfg\":%d,\"cfg_fail\":%u,"
+                   "\"cfg_fail_index\":%u,\"dl_ok\":%lu,\"verify_ok\":%lu,\"nmt_start\":%lu,"
+                   "\"tick_us\":%llu}\n",
                    (double)now / 1e6, (int)st->state, (unsigned)st->inhibit,
                    (unsigned)st->permit, (int)st->mismatch, (int)st->backend.readback,
                    (unsigned)st->backend.readback_first_index,
@@ -250,6 +309,11 @@ int main(int argc, char **argv)
                    (unsigned)st->clamped, (unsigned)st->commands_rejected,
                    (unsigned)st->backend.rx_rejected, tx_count, tx_fail,
                    (int)backend.last_target_raw[0], (int)backend.last_target_raw[1],
+                   (int)backend.cfgseq.phase, (unsigned)backend.cfgseq.fail_reason,
+                   (unsigned)backend.cfgseq.fail_index,
+                   (unsigned long)backend.cfgseq.downloads_ok,
+                   (unsigned long)backend.cfgseq.verify_ok,
+                   (unsigned long)backend.cfgseq.nmt_start_sent,
                    (unsigned long long)(mono_us() - t0));
         }
     }

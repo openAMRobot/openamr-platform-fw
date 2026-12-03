@@ -331,3 +331,135 @@ def test_tick_timing(world):
     gaps = [b - a for a, b in zip(ts, ts[1:])]
     assert 0.018 < sum(gaps) / len(gaps) < 0.022
     assert max(s["tick_us"] for s in node.lines) < 2000
+
+
+
+# ---- Option A configuration sequence and test-only permit (fw4-option-a) ----
+# --test-rulings passes SIL TEST VALUES, not owner rulings. The test-grant
+# hooks profile is test-only and never sends a controlword: the emulated
+# drive stays not enabled, so targets on the bus do not turn the wheels.
+
+CFG_READING, CFG_WRITING, CFG_STARTED, CFG_FAILED, CFG_HELD = 0, 1, 2, 3, 4
+
+
+class OptNode(Node):
+    """Node with extra command-line options."""
+
+    def __init__(self, *args, hooks="none"):
+        if not os.path.exists(NODE_BIN):
+            pytest.skip(f"drive_sil_node not built at {NODE_BIN}")
+        self.p = subprocess.Popen([NODE_BIN, "--if", CHANNEL, "--hooks", hooks, *args],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  bufsize=1)
+        self.lines = []
+        self.faults = []
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+
+@pytest.fixture
+def optworld(request):
+    params = request.param
+    rec = Recorder()
+    ebus = can.Bus(interface="socketcan", channel=CHANNEL)
+    emu = ZlacPdoEmulator(ebus, profile="factory", start_operational=False).start()
+    node = OptNode(*params["args"], hooks=params.get("hooks", "none"))
+    yield node, emu, rec
+    node.stop()
+    emu.stop()
+    ebus.shutdown()
+    rec.stop()
+
+
+def downloads(rec, node_id=1):
+    return [d for _, cid, d, ext in rec.frames if not ext and cid == 0x600 + node_id and d[0] != 0x40]
+
+
+def nmt(rec, cs=None):
+    return [d for _, cid, d, ext in rec.frames
+            if not ext and cid == 0x000 and (cs is None or d[0] == cs)]
+
+
+FULL = ["--configure", "--start-nmt", "--test-rulings"]
+
+
+@pytest.mark.parametrize("optworld", [{"args": FULL}], indirect=True)
+def test_factory_drive_configured_then_nmt_start(optworld):
+    node, emu, rec = optworld
+    st = wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    assert st["readback"] == RB_MATCH
+    assert st["nmt_start"] == 1 and st["dl_ok"] == st["verify_ok"] > 0
+    assert emu.nmt_state == 0x05
+    assert emu.od.get(0x1601, 0) == 2 and emu.od.get(0x1A00, 0) > 0
+    assert emu.od.get(0x2000, 0) == 500
+    wait_for(lambda s: s["inhibit"] & FEEDBACK == 0, node, timeout=5.0)
+    assert len(nmt(rec, 0x01)) == 1
+    assert all(d[0] in (0x01, 0x80) and len(d) == 2 for d in nmt(rec))
+    for d in downloads(rec):
+        assert (d[1] | (d[2] << 8)) not in (0x6040, 0x2010, 0x60FF, 0x1018)
+    assert not [1 for _, cid, _, _ in rec.frames if cid in (0x080, 0x201)]
+
+
+@pytest.mark.parametrize("optworld", [{"args": ["--configure", "--start-nmt"]}], indirect=True)
+def test_open_rulings_never_start(optworld):
+    node, emu, rec = optworld
+    wait_for(lambda s: s["readback"] == RB_PENDING and s["dl_ok"] > 0, node, timeout=15.0)
+    time.sleep(2.0)
+    st = node.last()
+    assert st["cfg"] == CFG_READING and st["nmt_start"] == 0
+    assert emu.nmt_state == 0x7F
+    assert not nmt(rec, 0x01)
+
+
+@pytest.mark.parametrize("optworld", [{"args": ["--test-rulings"]}], indirect=True)
+def test_options_off_send_no_download_or_nmt(optworld):
+    node, emu, rec = optworld
+    wait_for(lambda s: s["readback"] == RB_MISMATCH, node, timeout=10.0)
+    time.sleep(1.0)
+    assert not downloads(rec)
+    assert not nmt(rec)
+
+
+@pytest.mark.parametrize("optworld", [{"args": FULL}], indirect=True)
+def test_restart_holds_until_reconfigure(optworld):
+    node, emu, rec = optworld
+    wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    dl_before = len(downloads(rec))
+    emu.power_cycle()
+    wait_for(lambda s: s["cfg"] == CFG_HELD, node, timeout=5.0)
+    time.sleep(2.0)
+    st = node.last()
+    assert st["cfg"] == CFG_HELD and st["nmt_start"] == 1  # running total: no new start
+    assert st["inhibit"] != 0 and st["raw_l"] == 0 and st["raw_r"] == 0
+    assert emu.nmt_state == 0x7F
+    assert len(downloads(rec)) == dl_before  # nothing re-written while held
+    node.send("reconfigure")
+    st = wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    assert st["nmt_start"] == 2 and emu.nmt_state == 0x05
+
+
+@pytest.mark.parametrize("optworld", [{"args": FULL + ["--bad-2000"]}], indirect=True)
+def test_write_abort_fails_without_start(optworld):
+    node, emu, rec = optworld
+    st = wait_for(lambda s: s["cfg"] == CFG_FAILED, node, timeout=15.0)
+    assert st["cfg_fail"] == 1 and st["cfg_fail_index"] == 0x2000
+    assert st["nmt_start"] == 0 and emu.nmt_state == 0x7F
+    assert not nmt(rec, 0x01)
+
+
+@pytest.mark.parametrize("optworld", [{"args": FULL, "hooks": "test-grant"}], indirect=True)
+def test_test_grant_passes_targets_only_without_inhibit(optworld):
+    node, emu, rec = optworld
+    wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    wait_for(lambda s: s["inhibit"] & FEEDBACK == 0, node, timeout=5.0)
+    node.command_for(0.2, 0.0, 0.5)
+    st = node.last()
+    assert st["inhibit"] == 0, st
+    assert st["raw_l"] != 0 and st["raw_r"] != 0
+    emu.set_bus_off(True)  # link loss: the drive falls silent
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        node.send("cmd 0.2 0.0")
+        time.sleep(0.02)
+    st = node.last()
+    assert st["inhibit"] != 0 and st["raw_l"] == 0 and st["raw_r"] == 0
