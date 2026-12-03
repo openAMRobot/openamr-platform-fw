@@ -12,6 +12,9 @@
 #include "app_base_io.h"
 
 #include "app_drive.h"
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+#include "app_drive_zd.h"
+#endif
 #include "fdcan_adapter.h"
 #include "main.h"
 #include "mb7060_sensor.h"
@@ -217,6 +220,26 @@ static void on_cmd_vel(float linear_mps, float angular_rps, void *ctx)
   (void)app_drive_set_command(linear_mps, angular_rps);
 }
 
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+static void on_cmd_vel_full(const double twist[6], void *ctx)
+{
+  (void)ctx;
+  app_drive_zd_cmd_vel(twist);
+}
+
+static void on_tune(const double twist[6], void *ctx)
+{
+  (void)ctx;
+  app_drive_zd_tune(twist);
+}
+
+static void on_enc_cal(const float *data, uint32_t n, void *ctx)
+{
+  (void)ctx;
+  app_drive_zd_enc_cal(data, n);
+}
+#endif
+
 static oamr_uros_snapshot_t snap;
 #else
 void app_base_io_uart_rx(UART_HandleTypeDef *huart)
@@ -292,6 +315,17 @@ void app_base_io_init(uint32_t reset_flags)
     cfg.range[OAMR_UROS_RANGE_TOF_FRONT].min_range_m = 0.2F;
     cfg.range[OAMR_UROS_RANGE_TOF_REAR].min_range_m = 0.2F;
     cfg.on_cmd_vel = on_cmd_vel;
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+    /* Option B lab topic set. Node name is this board's, not the Teensy's:
+     * the lab host sees a different controller (USART3, 115200 baud). */
+    cfg.controller_id = "stm32h723_base_zd";
+    cfg.on_cmd_vel_full = on_cmd_vel_full;
+    cfg.on_tune = on_tune;
+    cfg.on_enc_cal = on_enc_cal;
+    cfg.debug_period_ms = 20U; /* 50 Hz, as the legacy debug topics */
+    cfg.mag_period_ms = 20U;   /* topic exists; published only with real data (none) */
+    cfg.imu_period_ms = 20U;   /* topic exists; published only with real data (none, H5) */
+#endif
     (void)oamr_uros_app_init(&cfg, &tr);
   }
 #endif
@@ -363,7 +397,28 @@ void app_base_io_poll(void)
         snap.range[i].stamp_us = (now > age) ? (now - age) : 1U;
       }
     }
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+    {
+      oamr_zd_debug_t dbg;
+      app_drive_zd_debug(&dbg);
+      snap.debug_valid = true;
+      snap.debug_left.x = (double)dbg.wheel[0].target_rpm;
+      snap.debug_left.y = (double)dbg.wheel[0].measured_rpm;
+      snap.debug_left.z = (double)dbg.wheel[0].counts;
+      snap.debug_right.x = (double)dbg.wheel[1].target_rpm;
+      snap.debug_right.y = (double)dbg.wheel[1].measured_rpm;
+      snap.debug_right.z = (double)dbg.wheel[1].counts;
+      snap.debug_pwm.x = (double)dbg.pwm[0];
+      snap.debug_pwm.y = (double)dbg.pwm[1];
+      snap.debug_pwm.z = 0.0;
+      /* snap.imu and snap.mag stay invalid: no IMU or magnetometer data on
+       * this board (H5); nothing is invented. */
+    }
+#endif
     oamr_uros_app_step(&snap, 0U);
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+    app_drive_zd_host_link(oamr_uros_app_connected());
+#endif
   }
 #else
   {

@@ -64,6 +64,32 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "OAMR_DRIVE_PROFILE": "zd_pwm_encoder"
             }
+        },
+        {
+            "name": "zd_pwm_encoder-Debug",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "OAMR_DRIVE_PROFILE": "zd_pwm_encoder"
+            }
+        },
+        {
+            "name": "zd_pwm_encoder-renode-Debug",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "OAMR_DRIVE_PROFILE": "zd_pwm_encoder",
+                "OAMR_ZD_FAKE_COUNTERS": "ON"
+            }
+        },
+        {
+            "name": "zd_pwm_encoder-encpins-Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_DRIVE_PROFILE": "zd_pwm_encoder",
+                "OAMR_ZD_ENCODER_PINS": "ON"
+            }
         }
     ],
     "buildPresets": [
@@ -94,6 +120,18 @@
         {
             "name": "zd_pwm_encoder-Release",
             "configurePreset": "zd_pwm_encoder-Release"
+        },
+        {
+            "name": "zd_pwm_encoder-Debug",
+            "configurePreset": "zd_pwm_encoder-Debug"
+        },
+        {
+            "name": "zd_pwm_encoder-renode-Debug",
+            "configurePreset": "zd_pwm_encoder-renode-Debug"
+        },
+        {
+            "name": "zd_pwm_encoder-encpins-Release",
+            "configurePreset": "zd_pwm_encoder-encpins-Release"
         }
     ]
 }

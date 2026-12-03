@@ -71,7 +71,32 @@ typedef struct {
     oamr_uros_range_meta_t range[OAMR_UROS_RANGE_COUNT];
     void (*on_cmd_vel)(float linear_x_mps, float angular_z_radps, void *ctx);
     void *cmd_ctx;
+    /* Option B extension, used only when built with OAMR_UROS_ZD (needs the
+     * libmicroros of tools/uros/colcon-zd.meta). Ignored otherwise. */
+    /* Whole /cmd_vel Twist (lin x, y, z, ang x, y, z), unfiltered: the
+     * application validates it. When set it replaces on_cmd_vel. */
+    void (*on_cmd_vel_full)(const double twist[6], void *ctx);
+    /* /debug/tune Twist (lin x, y, z, ang x, y, z). */
+    void (*on_tune)(const double twist[6], void *ctx);
+    /* /debug/enc_cal Float32MultiArray data (at most OAMR_UROS_ENC_CAL_MAX). */
+    void (*on_enc_cal)(const float *data, uint32_t n, void *ctx);
+    uint32_t debug_period_ms; /* /debug/left, /debug/right, /debug/pwm; 0 = off */
+    uint32_t mag_period_ms;   /* /imu/mag; 0 = off */
 } oamr_uros_config_t;
+
+#define OAMR_UROS_ENC_CAL_MAX 80u
+
+typedef struct {
+    double x;
+    double y;
+    double z;
+} oamr_uros_vec3_t;
+
+typedef struct {
+    bool valid;
+    uint64_t stamp_us;
+    float field_t[3]; /* tesla */
+} oamr_uros_mag_t;
 
 typedef struct {
     bool valid;
@@ -104,6 +129,12 @@ typedef struct {
     oamr_uros_imu_t imu;
     oamr_uros_odom_t odom;
     oamr_uros_range_t range[OAMR_UROS_RANGE_COUNT];
+    /* OAMR_UROS_ZD only. */
+    oamr_uros_mag_t mag;
+    bool debug_valid;
+    oamr_uros_vec3_t debug_left;  /* x target rpm, y measured rpm, z counts */
+    oamr_uros_vec3_t debug_right;
+    oamr_uros_vec3_t debug_pwm;   /* x left PWM, y right PWM */
 } oamr_uros_snapshot_t;
 
 typedef struct {
