@@ -39,8 +39,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define IMU_FRESH_US 20000u   /* FW-SPRINT: IMU 20 ms */
-#define RANGE_FRESH_US 150000u /* FW-SPRINT: range 150 ms */
+#define IMU_FRESH_US 20000u   /* firmware owner decision: IMU 20 ms */
+#define RANGE_FRESH_US 150000u /* firmware owner decision: range 150 ms */
 #define CMD_TIMEOUT_MS 200u    /* label only; the decision is lane H */
 
 static int drive_fd = -1;

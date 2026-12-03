@@ -29,7 +29,7 @@
 #define LIFT_HEARTBEAT_TIMEOUT_MS 300U
 #define LIFT_COUNTER_GAP_LIMIT 3U
 #define LIFT_COUNTER_RESYNC 3U
-/* FW-SPRINT freshness: IMU 20 ms, range 150 ms, command 200 ms (label only). */
+/* Freshness limits (firmware owner decision): IMU 20 ms, range 150 ms, command 200 ms (label only). */
 #define RANGE_FRESH_US 150000U
 #define COMMAND_TIMEOUT_MS 200U
 
@@ -279,7 +279,7 @@ void app_base_io_init(uint32_t reset_flags)
     cfg.imu_period_ms = 0U;       /* no IMU on this board yet (H5) */
     cfg.range_period_ms = 100U;
     cfg.ping_timeout_ms = 20;
-    /* Range metadata. TF-Luna min 0.2 m is documented (evans-documents);
+    /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
      * the maxima and fields of view are not in the inputs and are left
      * unset, so those ranges publish NaN. TODO(Evans) from the datasheets. */
     for (i = 0U; i < OAMR_UROS_RANGE_COUNT; ++i)

@@ -2,7 +2,7 @@
 """Option A drive SIL on vcan0: the real firmware core and ZLAC backend (drive_sil_node, built
 from tools/sil/CMakeLists.txt) against the ZLAC8015D emulator (tools/can_sil, #63 plus PDOs).
 
-PR 1 scenarios (FW3-SPRINT section 7 point 4): forward, turn in place, arc, stop. The command
+PR 1 scenarios (drive disabled, injected feedback, bus trace): forward, turn in place, arc, stop. The command
 reaches the core, the limits apply, wheel targets are computed, the status reports the drive
 disabled, the bus trace shows no enable and no non-zero target, odometry is checked with
 injected feedback. Negative tests: CAN loss, bus-off, stale command (through the hook),
