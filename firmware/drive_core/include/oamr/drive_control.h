@@ -65,8 +65,11 @@ typedef struct {
     oamr_drive_backend_state_t backend;
     oamr_twist_t command;          /* last accepted command */
     uint64_t command_us;           /* 0 = none */
-    oamr_twist_t limited;          /* after ceiling and rate limiter */
-    oamr_wheel_speeds_t computed;  /* wheel targets computed this tick */
+    oamr_twist_t limited;          /* status ramp: the command after ceiling and rate
+                                      limiter as if the drive had been enabled all along;
+                                      zero while command_fresh() says stale; with no
+                                      hooks it follows the last command (status only) */
+    oamr_wheel_speeds_t computed;  /* wheel targets of the status ramp */
     oamr_wheel_speeds_t sent;      /* what went to the backend (zero if disabled) */
     bool measured_valid;
     oamr_twist_t measured;         /* from both wheels' feedback */
@@ -93,7 +96,8 @@ typedef struct {
     bool have_command;
     oamr_twist_t command;
     uint64_t command_us;
-    oamr_twist_t previous; /* rate limiter memory */
+    oamr_twist_t previous; /* rate limiter memory of what was sent (zero while disabled) */
+    oamr_twist_t shadow;   /* rate limiter memory for the status only */
     bool have_tick;
     uint64_t last_tick_us;
     bool requested_enabled;

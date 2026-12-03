@@ -171,6 +171,7 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
     oamr_drive_safety_view_t view;
     oamr_twist_t target = zero_twist;
     oamr_twist_t limited = zero_twist;
+    oamr_twist_t shadow_limited = zero_twist;
     oamr_wheel_speeds_t wheels = {0.0f, 0.0f};
     oamr_wheel_speeds_t zero_wheels = {0.0f, 0.0f};
     uint32_t inhibit;
@@ -187,8 +188,9 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
     st = &control->status;
     if (control->have_tick) {
         if (now_us < control->last_tick_us) {
-            /* Clock went back: no motion step, limiter restarts from zero. */
+            /* Clock went back: no motion step, limiters restart from zero. */
             control->previous = zero_twist;
+            control->shadow = zero_twist;
         } else {
             dt_s = (float)(now_us - control->last_tick_us) * 1.0e-6f;
         }
@@ -212,19 +214,41 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
         inhibit |= OAMR_DRIVE_INHIBIT_COMMAND;
     }
 
-    /* Shape the command even when disabled, so the status shows what would be
-     * sent. The limiter memory follows what was actually sent. */
+    /* Two ramps from the same shaping. The status ramp ("shadow") follows the
+     * command as if the drive were enabled, so the status shows what the
+     * limits make of the command on PR 1. The sent ramp starts from what was
+     * actually sent last tick: zero while disabled, so enabling never steps. */
     if (oamr_diff_geometry_valid(&control->config.geometry) &&
         oamr_motion_limits_valid(&control->config.limits)) {
-        if (control->have_command) {
+        oamr_wheel_speeds_t shadow_wheels = {0.0f, 0.0f};
+        /* With no freshness judge (no hooks, PR 1) the status ramp follows the
+         * last command; it is status only and never sent. */
+        bool no_judge = control->hooks == NULL || control->hooks->command_fresh == NULL;
+        bool command_usable = control->have_command &&
+                              (no_judge || (inhibit & OAMR_DRIVE_INHIBIT_COMMAND) == 0u);
+
+        if (command_usable) {
             (void)oamr_motion_clamp_twist(&control->config.limits, &control->command, &target,
                                           &clamped);
+        } else {
+            control->shadow = zero_twist;
         }
+        (void)oamr_motion_rate_limit(&control->config.limits, &control->shadow, &target, dt_s,
+                                     &shadow_limited);
+        control->shadow = shadow_limited;
+        (void)oamr_diff_inverse(&control->config.geometry, &shadow_limited, &shadow_wheels);
+        (void)oamr_motion_limit_wheels(&control->config.limits, &control->config.geometry,
+                                       &shadow_wheels, &scaled);
+        st->computed = shadow_wheels;
+
         (void)oamr_motion_rate_limit(&control->config.limits, &control->previous, &target, dt_s,
                                      &limited);
         (void)oamr_diff_inverse(&control->config.geometry, &limited, &wheels);
         (void)oamr_motion_limit_wheels(&control->config.limits, &control->config.geometry,
-                                       &wheels, &scaled);
+                                       &wheels, NULL);
+    } else {
+        st->computed.left_rad_s = 0.0f;
+        st->computed.right_rad_s = 0.0f;
     }
     if (clamped) {
         st->clamped += 1u;
@@ -285,8 +309,7 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
     st->inhibit = inhibit;
     st->permit = permit;
     st->backend = backend_state;
-    st->limited = limited;
-    st->computed = wheels;
+    st->limited = shadow_limited;
     st->measured_valid = backend_state.left.valid && backend_state.right.valid;
     if (st->measured_valid) {
         oamr_wheel_speeds_t measured = {backend_state.left.rad_s, backend_state.right.rad_s};
