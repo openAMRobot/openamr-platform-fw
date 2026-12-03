@@ -141,27 +141,63 @@ def test_c_transition_table_coverage(sm_driver):
     assert visited == (1 << len(SPEC["states"])) - 1
 
 
+POSES = ["UNKNOWN", "STOWED", "CARRY", "OTHER"]
+SRC = {"left": 0, "right": 1, "arms": 2}
+
+
+def _us(seconds):
+    return int(round(float(seconds) * 1e6))
+
+
+def _pose(x):
+    return POSES.index(x) if x in POSES else 0
+
+
 def _permit_lines(vec):
-    params = {k: model.eval_expr(v, vec.get("params") or {}) for k, v in (vec.get("params") or {}).items()}
-    p = {k: model.eval_expr(v, params) for k, v in params.items()}
-    lines = []
-    keys = model.PERMIT_PARAMS_BASE
-    if all(k in p for k in keys):
-        poses = ",".join(p["approved_poses"])
-        lines.append(f"cfg {p['stop_v_max']} {p['stop_w_max']} {p['stop_hold_s']} {p['wheel_stale_s']} "
-                     f"{p['arm_stale_s']} {p['track_m']} {poses}")
+    """Tokenise a permit_base vector for permit_vector_driver.c (sessions mapped to integers,
+    defaults as in BasePermitModel)."""
+    raw = vec.get("params") or {}
+    p = {k: model.eval_expr(v, raw) for k, v in raw.items()}
+    sessions = {}
+
+    def sid(x):
+        return sessions.setdefault(x, len(sessions) + 1) if x is not None else 0
+
+    if all(k in p for k in model.PERMIT_PARAMS_BASE):
+        mask = sum(1 << POSES.index(x) for x in p["approved_poses"] if x in POSES)
+        lines = [f"cfg {p['stop_v_max']} {p['stop_w_max']} {_us(p['stop_hold_s'])} "
+                 f"{_us(p['wheel_stale_s'])} {_us(p['arm_stale_s'])} {p['track_m']} {mask}"]
     else:
-        lines.append("nocfg")
+        lines = ["nocfg"]
     plan = []
     for step in vec["steps"]:
-        t = float(model.eval_expr(step.get("t", 0), params))
-        evs = []
+        lines.append(f"t {_us(model.eval_expr(step.get('t', 0), raw))}")
         for e in step.get("events", []):
-            a = {k: model.eval_expr(v, params) for k, v in (e.get("params") or {}).items()}
-            evs.append({"event": e["event"], "params": a})
-        lines.append(f"t {t}")
-        for e in evs:
-            lines.append("ev " + json.dumps(e, separators=(",", ":")))
+            a = {k: model.eval_expr(v, p) for k, v in (e.get("params") or {}).items()}
+            n = e["event"]
+            if n == "boot":
+                lines.append("boot")
+            elif n == "source_session":
+                lines.append(f"session {SRC[a['source']]} {sid(a['session'])}")
+            elif n == "base_fault":
+                lines.append(f"fault {int(bool(a.get('active', True)))}")
+            elif n == "ctl017_link":
+                lines.append(f"link {int(bool(a.get('ok', True)))}")
+            elif n == "tick":
+                lines.append("tick")
+            elif n == "wheel":
+                lines.append(f"wheel {SRC[a['side']]} {sid(a.get('session'))} {a.get('seq', 0)} "
+                             f"{int(bool(a.get('valid', True)))} {float(model.eval_expr(a.get('v', 0), p))}")
+            elif n == "arms":
+                arm = []
+                for side in ("left", "right"):
+                    st = a.get(side) or {}
+                    arm += [_pose(st.get("pose", "UNKNOWN")), int(bool(st.get("moving", True))),
+                            int(bool(st.get("fault", False)))]
+                lines.append(f"arms {sid(a.get('session'))} {a.get('seq', 0)} {int(bool(a.get('valid', True)))} "
+                             + " ".join(str(x) for x in arm) + f" {_pose(a.get('bimanual', 'UNKNOWN'))}")
+            else:
+                raise AssertionError(f"unknown permit event {n}")
         lines.append("eval")
         plan.append(step.get("expect") or {})
     return lines, plan
