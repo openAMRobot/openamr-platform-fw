@@ -11,8 +11,10 @@
  *
  * Profiles:
  *   zltech_canopen  Option A, ZLAC8015D on CANopen (implemented)
- *   zd_pwm_encoder  Option B slot, reports NOT_IMPLEMENTED; a board build with
- *                   this profile stops at configure time ("not implemented")
+ *   zd_pwm_encoder  Option B, two ZBLD drivers with PWM speed and FWD/REV
+ *                   inputs, AS5040 quadrature feedback (firmware/drive/
+ *                   zd_pwm_encoder); outputs disabled until the owner's
+ *                   enable boundary
  *   swerve4         cycle 3 slot (four steerable modules); interface only, in
  *                   no board image (see firmware/kinematics/swerve4)
  */

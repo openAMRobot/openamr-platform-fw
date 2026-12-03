@@ -32,6 +32,12 @@ add_library(oamr_drive_all STATIC
     ${REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_pinned_table.c
     ${REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_telemetry.c
     ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_pwm_encoder_backend.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_quadrature.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_wheel_ctrl.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_output.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_lab_config.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_app.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_test_provider.c
     ${REPO_ROOT}/firmware/canopen/src/co_sdo.c
     ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
     ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
@@ -60,3 +66,14 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wstrict-prototypes -Wno-float-equal)
 endif()
 add_test(NAME test_zlac_backend COMMAND test_zlac_backend)
+
+foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend)
+    add_executable(${t} ${t}.c)
+    target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+    target_link_libraries(${t} PRIVATE oamr_drive_all)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow
+                               -Wstrict-prototypes -Wno-float-equal)
+    endif()
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
