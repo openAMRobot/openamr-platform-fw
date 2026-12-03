@@ -36,6 +36,7 @@ add_library(oamr_drive_all STATIC
     ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
     ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
     ${REPO_ROOT}/firmware/canopen/src/co_upload_sched.c
+    ${REPO_ROOT}/firmware/canopen/src/co_sdo_download.c
     ${REPO_ROOT}/firmware/canopen/src/config_readback.c
 )
 target_include_directories(oamr_drive_all PUBLIC
@@ -60,3 +61,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wstrict-prototypes -Wno-float-equal)
 endif()
 add_test(NAME test_zlac_backend COMMAND test_zlac_backend)
+
+add_executable(test_zlac_config_seq test_zlac_config_seq.c)
+target_include_directories(test_zlac_config_seq PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_config_seq PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_config_seq PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wno-float-equal)
+endif()
+add_test(NAME test_zlac_config_seq COMMAND test_zlac_config_seq)

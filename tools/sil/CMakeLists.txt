@@ -18,7 +18,8 @@ add_executable(drive_sil_node
     ${REPO_ROOT}/firmware/canopen/src/co_sdo.c
     ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
     ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
-    ${REPO_ROOT}/firmware/canopen/src/co_upload_sched.c)
+    ${REPO_ROOT}/firmware/canopen/src/co_upload_sched.c
+    ${REPO_ROOT}/firmware/canopen/src/co_sdo_download.c)
 target_include_directories(drive_sil_node PRIVATE
     ${REPO_ROOT}/firmware/common/include
     ${REPO_ROOT}/firmware/drive_core/include

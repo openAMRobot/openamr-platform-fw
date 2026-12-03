@@ -35,8 +35,10 @@ add_library(oamr_drive STATIC
     ${OAMR_FIRMWARE_ROOT}/canopen/src/co_nmt_emcy.c
     ${OAMR_FIRMWARE_ROOT}/canopen/src/co_hb_consumer.c
     ${OAMR_FIRMWARE_ROOT}/canopen/src/co_upload_sched.c
+    # Option A configuration writes with read-back (zlac_backend.c, option
+    # configure_drive, off unless the application sets it).
+    ${OAMR_FIRMWARE_ROOT}/canopen/src/co_sdo_download.c
 )
-# co_sdo_download.c is deliberately not compiled into any board image.
 target_include_directories(oamr_drive PUBLIC
     ${OAMR_FIRMWARE_ROOT}/common/include
     ${OAMR_FIRMWARE_ROOT}/drive_core/include
