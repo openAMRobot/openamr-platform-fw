@@ -12,6 +12,7 @@
 #include "app_drive_can.h"
 #include "main.h"
 #include "oamr/zlac_backend.h"
+#include "oamr/zlac_profile_geometry.h"
 
 #include <string.h>
 
@@ -29,11 +30,9 @@
  */
 static const oamr_drive_control_config_t robot_config = {
     .configured_profile = OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN,
-    /* Loaded radius 0.098 m (fw3-drive-a hardware). Track 0.400 m from
-     * openamr-platform-sw robo_urdf.urdf.xacro lines 394-398 and 437-441
-     * (y = +-0.200, a placeholder); the Gate A unit measured 0.46 m.
-     * TODO(Evans): DRIVE-TRACK decision. */
-    .geometry = {.wheel_radius_m = 0.098f, .track_m = 0.400f},
+    /* Option A geometry: oamr/zlac_profile_geometry.h (track 0.46 m, the
+     * owner's measured lab track; loaded radius 0.098 m). */
+    .geometry = {.wheel_radius_m = OAMR_ZLAC_WHEEL_LOADED_RADIUS_M, .track_m = OAMR_ZLAC_TRACK_M},
     .limits =
         {
             .max_linear_mps = OAMR_LINEAR_CEILING_MPS,
@@ -46,7 +45,8 @@ static const oamr_drive_control_config_t robot_config = {
         },
     .odometry =
         {
-            .geometry = {.wheel_radius_m = 0.098f, .track_m = 0.400f},
+            .geometry = {.wheel_radius_m = OAMR_ZLAC_WHEEL_LOADED_RADIUS_M,
+                         .track_m = OAMR_ZLAC_TRACK_M},
             .counts_per_rev = 16384.0f,  /* TODO(Evans): 6064h counts per wheel rev, bench */
             .max_delta_counts = 16384u,  /* one revolution per sample at most */
         },

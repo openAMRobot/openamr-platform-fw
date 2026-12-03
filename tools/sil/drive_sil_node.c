@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #include "oamr/drive_control.h"
 #include "oamr/zlac_backend.h"
+#include "oamr/zlac_profile_geometry.h"
 
 #include <errno.h>
 #include <linux/can.h>
@@ -144,8 +145,8 @@ int main(int argc, char **argv)
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.configured_profile = OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN;
-    cfg.geometry.wheel_radius_m = 0.098f;
-    cfg.geometry.track_m = 0.400f;
+    cfg.geometry.wheel_radius_m = OAMR_ZLAC_WHEEL_LOADED_RADIUS_M;
+    cfg.geometry.track_m = OAMR_ZLAC_TRACK_M;
     cfg.limits.max_linear_mps = OAMR_LINEAR_CEILING_MPS;
     cfg.limits.max_angular_rps = 1.0f;
     cfg.limits.max_wheel_rim_mps = OAMR_LINEAR_CEILING_MPS;
