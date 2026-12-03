@@ -7,7 +7,9 @@ Functional check only. Renode 1.16.1 has no STM32H723 model (the H743
 description plus tests/renode/stm32h723-additions.repl is used), no TIM23 and
 no encoder mode, so the encoder counters come from the mailbox (counter-fake
 build, OAMR_ZD_FAKE_COUNTERS). Without the SIL SysTick helper the HAL tick
-does not follow virtual time, so no timing is claimed here.
+does not follow virtual time (SysTick reload is set for the firmware's core
+clock, Renode runs SysTick at its platform frequency), so the 50 Hz check is
+made against the firmware time base (uwTick): control ticks per HAL ms.
 
 Checks:
   boot: magic, version, BOOT and DISABLE logged, no-output adapter, outputs
@@ -44,14 +46,18 @@ LOG_N = 16
 LOG_SIZE = 12
 
 
-def mailbox_addr(elf):
+def symbol(elf, name):
     out = subprocess.run(['arm-none-eabi-nm', elf], check=True, capture_output=True,
                          text=True).stdout
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] == 'app_zd_mailbox':
+        if len(parts) == 3 and parts[2] == name:
             return int(parts[0], 16)
-    raise SystemExit('app_zd_mailbox not in %s (not a zd_pwm_encoder image?)' % elf)
+    raise SystemExit('%s not in %s (not a zd_pwm_encoder image?)' % (name, elf))
+
+
+def mailbox_addr(elf):
+    return symbol(elf, 'app_zd_mailbox')
 
 
 def model(seq, limit=512):
@@ -87,6 +93,10 @@ class Renode:
         self.cmds.append('sysbus ReadDoubleWord 0x%08x' % (self.base + offset))
         self.reads.append(label)
 
+    def read_abs(self, label, addr):
+        self.cmds.append('sysbus ReadDoubleWord 0x%08x' % addr)
+        self.reads.append(label)
+
     def write(self, offset, value):
         self.cmds.append('sysbus WriteDoubleWord 0x%08x 0x%08x' % (self.base + offset,
                                                                  value & 0xFFFFFFFF))
@@ -120,8 +130,18 @@ def main():
             'logLevel 3',
         ]) + '\n')
 
+    uwtick = symbol(a.elf, 'uwTick')
     r = Renode(base)
     r.run(1.0)
+    # 50 Hz loop against the firmware time base: control ticks vs HAL ms.
+    r.read_abs('cad.ms0', uwtick)
+    r.read('cad.ticks0', OFF['ticks'])
+    r.run(1.0)
+    r.read_abs('cad.ms1', uwtick)
+    r.read('cad.ticks1', OFF['ticks'])
+    r.read('cad.overruns', OFF['tick_overruns'])
+    r.cmds.append('sysbus ReadDoubleWord 0xE000E014')  # SYST_RVR
+    r.reads.append('systick.load')
     for k in ('magic', 'version', 'ticks', 'inhibit', 'state', 'outputs_enabled', 'real_output',
               'encoders_ready', 'fake_counters', 'pwm_period', 'log_total', 'ev_boot',
               'ev_disable', 'command_timeout_us', 'position0', 'position1'):
@@ -165,6 +185,12 @@ def main():
     check('magic', v['boot.magic'] == MAGIC, hex(v['boot.magic']))
     check('version 1', v['boot.version'] == 1)
     check('ticks running', v['boot.ticks'] > 10, str(v['boot.ticks']))
+    d_ms = v['cad.ms1'] - v['cad.ms0']
+    d_t = v['cad.ticks1'] - v['cad.ticks0']
+    check('control loop every 20 HAL ms', d_ms > 100 and abs(d_t - d_ms / 20.0) <= 1.0,
+          '%d ticks in %d HAL ms (%.2f Hz of firmware time), SYST_RVR %d' %
+          (d_t, d_ms, d_t * 1000.0 / d_ms if d_ms else 0, v['systick.load']))
+    check('no tick overruns', v['cad.overruns'] == 0, str(v['cad.overruns']))
     check('BOOT logged once', v['boot.ev_boot'] == 1, str(v['boot.ev_boot']))
     check('DISABLE logged at start', v['boot.ev_disable'] >= 1, str(v['boot.ev_disable']))
     check('no-output adapter', v['boot.real_output'] == 0)
