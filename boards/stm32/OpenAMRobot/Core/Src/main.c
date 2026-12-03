@@ -30,6 +30,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include "app_drive.h"
+#include "app_base_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -259,6 +261,10 @@ int main(void)
     diagnostics_uart_report_startup_failure("fdcan", fdcan_error);
   }
   diagnostics_uart_report_boot(sensors_ready, fdcan_ready);
+  /* Option A drive core (PR 1: no permit provider, the drive stays disabled)
+   * and the base I/O glue (lift link, I8 status, micro-ROS when built). */
+  app_drive_init();
+  app_base_io_init(diagnostics_reset_flags);
   if (!sensors_ready)
   {
     /* Keep the established sensor failure behavior; reporting never replaces it.
@@ -276,8 +282,13 @@ int main(void)
     sensor_dma_poll(HAL_GetTick());
     mb7060_sensor_poll();
     fdcan_adapter_poll(HAL_GetTick());
+    app_drive_tick();
+    app_base_io_poll();
     (void)fault_reporter_poll(&fault_reporter);
-    diagnostics_uart_poll();
+    if (!app_base_io_owns_usart3())
+    {
+      diagnostics_uart_poll();
+    }
 
     /* USER CODE END WHILE */
 

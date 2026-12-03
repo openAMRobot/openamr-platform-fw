@@ -90,11 +90,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/fault_handlers.s
     App/Src/app_drive.c
     App/Src/app_drive_can.c
+    App/Src/app_base_io.c
 )
-if(OAMR_DRIVE_STANDALONE_LOOP)
-    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/app_drive_standalone.c)
-    target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -Wl,--wrap=fdcan_adapter_poll)
-endif()
+include(cmake/oamr_base_io.cmake)
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE

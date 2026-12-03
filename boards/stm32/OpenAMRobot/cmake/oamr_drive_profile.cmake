@@ -47,11 +47,6 @@ target_include_directories(oamr_drive PUBLIC
 target_compile_definitions(oamr_drive PUBLIC OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD=1)
 target_compile_options(oamr_drive PRIVATE -Wextra -Wshadow -Wconversion)
 
-# Standalone loop hook (default OFF). On this branch main.c does not call
-# app_drive_init()/app_drive_tick(): the App main loop belongs to fw3-io-a,
-# which calls them through weak defaults. For Renode and bench runs of this
-# branch alone, ON wraps fdcan_adapter_poll() (already called every main-loop
-# pass) so the drive runs without touching main.c. Turn it OFF once the main
-# loop calls app_drive_tick(), or the tick runs twice per pass.
-option(OAMR_DRIVE_STANDALONE_LOOP "Run the drive from a wrap of fdcan_adapter_poll()" OFF)
+# main.c calls app_drive_init() and app_drive_tick() (fw3-integrate); the
+# standalone wrap of fdcan_adapter_poll() from fw3-drive-a is removed.
 target_link_libraries(oamr_drive PUBLIC m)
