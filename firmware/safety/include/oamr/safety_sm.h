@@ -33,14 +33,11 @@
 extern "C" {
 #endif
 
+typedef enum { OAMR_SM_MOTOR_ZERO = 0, OAMR_SM_MOTOR_FOLLOW = 1 } oamr_sm_motor_t;
 typedef enum {
-  OAMR_SM_MOTOR_ZERO = 0,
-  OAMR_SM_MOTOR_FOLLOW = 1
-} oamr_sm_motor_t;
-typedef enum {
-  OAMR_SM_RESULT_NONE = 0,
-  OAMR_SM_RESULT_ACCEPTED = 1,
-  OAMR_SM_RESULT_REJECTED = 2
+    OAMR_SM_RESULT_NONE = 0,
+    OAMR_SM_RESULT_ACCEPTED = 1,
+    OAMR_SM_RESULT_REJECTED = 2
 } oamr_sm_result_t;
 
 /* Reason templates of the table: reason = base + event parameter. */
@@ -50,21 +47,14 @@ typedef enum {
 
 /* Event parameter values (index into the parameter list of the specification).
  */
+typedef enum { OAMR_SM_CAUSE_POWER_ON = 0, OAMR_SM_CAUSE_WATCHDOG, OAMR_SM_CAUSE_SOFTWARE } oamr_sm_cause_t;
 typedef enum {
-  OAMR_SM_CAUSE_POWER_ON = 0,
-  OAMR_SM_CAUSE_WATCHDOG,
-  OAMR_SM_CAUSE_SOFTWARE
-} oamr_sm_cause_t;
-typedef enum {
-  OAMR_SM_SUB_MISSING = 0,
-  OAMR_SM_SUB_STALE,
-  OAMR_SM_SUB_IMPLAUSIBLE,
-  OAMR_SM_SUB_RESET_HIGH
+    OAMR_SM_SUB_MISSING = 0,
+    OAMR_SM_SUB_STALE,
+    OAMR_SM_SUB_IMPLAUSIBLE,
+    OAMR_SM_SUB_RESET_HIGH
 } oamr_sm_subcause_t;
-typedef enum {
-  OAMR_SM_DRIVE_COMMS = 0,
-  OAMR_SM_DRIVE_CONFIG
-} oamr_sm_drive_kind_t;
+typedef enum { OAMR_SM_DRIVE_COMMS = 0, OAMR_SM_DRIVE_CONFIG } oamr_sm_drive_kind_t;
 
 /* Row flags. */
 #define OAMR_SM_ROW_RECORD 0x01u
@@ -73,59 +63,59 @@ typedef enum {
 #define OAMR_SM_ROW_C3_WCM 0x08u /* row Q1: CONFLICT C3 option applies */
 
 typedef struct {
-  const char *id;
-  uint8_t from;    /* state bit mask */
-  uint32_t events; /* event bit mask */
-  uint8_t when_session_old;
-  uint8_t when_seq_replay;
-  uint8_t when_unqueued;
-  uint16_t guard_mask;
-  uint16_t guard_value;
-  uint16_t set_mask; /* latches and variables */
-  uint16_t set_value;
-  int8_t to;    /* oamr_sm_state_t or -1 (stay) */
-  int8_t motor; /* oamr_sm_motor_t or -1 */
-  uint8_t reason;
-  uint8_t result;
-  int8_t then; /* internal follow-up event or -1 */
-  uint8_t flags;
+    const char *id;
+    uint8_t from;    /* state bit mask */
+    uint32_t events; /* event bit mask */
+    uint8_t when_session_old;
+    uint8_t when_seq_replay;
+    uint8_t when_unqueued;
+    uint16_t guard_mask;
+    uint16_t guard_value;
+    uint16_t set_mask; /* latches and variables */
+    uint16_t set_value;
+    int8_t to;    /* oamr_sm_state_t or -1 (stay) */
+    int8_t motor; /* oamr_sm_motor_t or -1 */
+    uint8_t reason;
+    uint8_t result;
+    int8_t then; /* internal follow-up event or -1 */
+    uint8_t flags;
 } oamr_sm_row_t;
 
 typedef struct {
-  oamr_sm_event_t event;
-  bool session_old; /* message of an old session (3.1) */
-  bool seq_replay;  /* sequence not greater than the last accepted (3.1) */
-  bool queued;      /* motion command queued before the latest RUN entry */
-  uint8_t param;    /* cause, subcause or kind */
+    oamr_sm_event_t event;
+    bool session_old; /* message of an old session (3.1) */
+    bool seq_replay;  /* sequence not greater than the last accepted (3.1) */
+    bool queued;      /* motion command queued before the latest RUN entry */
+    uint8_t param;    /* cause, subcause or kind */
 } oamr_sm_event_in_t;
 
 #define OAMR_SM_MAX_EVENTS 16u
 #define OAMR_SM_MAX_TICK_REASONS 24u
 
 typedef struct {
-  /* Named option, CONFLICT C3 of #50: WCM_FAULT active blocks RUN entry.
-   * Default false (rev 5 5.3, owner-confirmed side). */
-  bool c3_wcm_blocks_run;
+    /* Named option, CONFLICT C3 of #50: WCM_FAULT active blocks RUN entry.
+     * Default false (rev 5 5.3, owner-confirmed side). */
+    bool c3_wcm_blocks_run;
 } oamr_sm_config_t;
 
 typedef struct {
-  oamr_sm_config_t cfg;
-  oamr_sm_state_t state;
-  uint16_t cond; /* latches, variables and inputs (OAMR_SM_C_*) */
-  oamr_sm_motor_t motor;
-  bool booted;
-  uint8_t reason_mask[OAMR_SM_R_COUNT]; /* lock episode reasons, in order */
-  uint8_t reason_mask_n;
-  uint8_t first_reason;
-  /* last step */
-  uint8_t reasons[OAMR_SM_MAX_TICK_REASONS];
-  uint8_t reasons_n;
-  uint8_t results[OAMR_SM_MAX_EVENTS * 2u];
-  uint8_t results_n;
-  /* bookkeeping */
-  uint64_t fired; /* row bit mask, coverage evidence */
-  uint32_t spec_errors;
-  uint8_t visited; /* state bit mask */
+    oamr_sm_config_t cfg;
+    oamr_sm_state_t state;
+    uint16_t cond; /* latches, variables and inputs (OAMR_SM_C_*) */
+    oamr_sm_motor_t motor;
+    bool booted;
+    uint8_t reason_mask[OAMR_SM_R_COUNT]; /* lock episode reasons, in order */
+    uint8_t reason_mask_n;
+    uint8_t first_reason;
+    /* last step */
+    uint8_t reasons[OAMR_SM_MAX_TICK_REASONS];
+    uint8_t reasons_n;
+    uint8_t results[OAMR_SM_MAX_EVENTS * 2u];
+    uint8_t results_n;
+    /* bookkeeping */
+    uint64_t fired; /* row bit mask, coverage evidence */
+    uint32_t spec_errors;
+    uint8_t visited; /* state bit mask */
 } oamr_sm_t;
 
 extern const oamr_sm_row_t oamr_sm_rows[OAMR_SM_ROW_COUNT];
