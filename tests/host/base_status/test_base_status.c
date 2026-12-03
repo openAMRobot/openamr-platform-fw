@@ -161,6 +161,32 @@ static void drive_comms_and_config(void)
     CHECK(has_fault(&s, OAMR_BS_FAULT_DRIVER_FAULT));
     CHECK((s.reason_mask & OAMR_BS_REASON_DRIVE_FAULT) != 0u);
 
+    /* Silent drive at boot: readback still running, statusword unknown.
+     * Only COMM_LOST, no config mismatch, no driver fault. */
+    d = healthy_drive();
+    d.inhibit |= OAMR_DRIVE_INHIBIT_HEARTBEAT | OAMR_DRIVE_INHIBIT_READBACK |
+                 OAMR_DRIVE_INHIBIT_FAULT | OAMR_DRIVE_INHIBIT_FEEDBACK;
+    d.backend.heartbeat_alive = false;
+    d.backend.heartbeat_age_us = UINT64_MAX;
+    d.backend.readback = OAMR_DRIVE_READBACK_RUNNING;
+    d.backend.statusword_valid = false;
+    oamr_bs_build_status(&b, &in, &s);
+    CHECK(s.fault_count == 1u);
+    CHECK(s.first_reason == OAMR_BS_FAULT_DRIVER_COMM_LOST);
+    CHECK(s.reason_mask == OAMR_BS_REASON_DRIVE_COMMS);
+
+    d = healthy_drive();
+    d.backend.readback = OAMR_DRIVE_READBACK_MISMATCH;
+    d.inhibit |= OAMR_DRIVE_INHIBIT_READBACK;
+    oamr_bs_build_status(&b, &in, &s);
+    CHECK(has_fault(&s, OAMR_BS_FAULT_DRIVE_CONFIG_MISMATCH));
+
+    d = healthy_drive();
+    d.backend.statusword_valid = true;
+    d.backend.statusword = 0x0008u;
+    oamr_bs_build_status(&b, &in, &s);
+    CHECK(has_fault(&s, OAMR_BS_FAULT_DRIVER_FAULT));
+
     d = healthy_drive();
     d.backend.heartbeat_alive = false;
     d.backend.heartbeat_age_us = UINT64_MAX;

@@ -111,9 +111,12 @@ static void drive_section(const oamr_bs_inputs_t *in, oamr_bs_status_t *out)
     }
     b = &d->backend;
 
-    if (d->mismatch != OAMR_DRIVE_MISMATCH_NONE ||
-        (d->inhibit & (OAMR_DRIVE_INHIBIT_PROFILE | OAMR_DRIVE_INHIBIT_CONFIG |
-                       OAMR_DRIVE_INHIBIT_READBACK)) != 0u) {
+    /* Faults are raised only on evidence. A drive that has not answered yet
+     * (readback RUNNING, statusword unknown) is COMM_LOST at most, not a
+     * config mismatch or a drive fault. */
+    if ((d->mismatch != OAMR_DRIVE_MISMATCH_NONE) ||
+        ((d->inhibit & (OAMR_DRIVE_INHIBIT_PROFILE | OAMR_DRIVE_INHIBIT_CONFIG)) != 0u) ||
+        (b->readback == OAMR_DRIVE_READBACK_MISMATCH)) {
         out->reason_mask |= OAMR_BS_REASON_DRIVE_CONFIG;
         add_fault(out, OAMR_BS_FAULT_DRIVE_CONFIG_MISMATCH, OAMR_BS_SEVERITY_FAULT,
                   OAMR_BS_SOURCE_CONFIG, true);
@@ -125,13 +128,13 @@ static void drive_section(const oamr_bs_inputs_t *in, oamr_bs_status_t *out)
                   OAMR_BS_SOURCE_MOTOR_DRIVER, true);
         driver_code = OAMR_BS_FAULT_DRIVER_COMM_LOST;
     }
-    if ((d->inhibit & OAMR_DRIVE_INHIBIT_FAULT) != 0u) {
+    if (b->emcy_active || (b->statusword_valid && ((b->statusword & 0x0008u) != 0u))) {
         out->reason_mask |= OAMR_BS_REASON_DRIVE_FAULT;
         add_fault(out, OAMR_BS_FAULT_DRIVER_FAULT, OAMR_BS_SEVERITY_FAULT,
                   OAMR_BS_SOURCE_MOTOR_DRIVER, true);
         driver_code = OAMR_BS_FAULT_DRIVER_FAULT;
     }
-    if ((d->inhibit & OAMR_DRIVE_INHIBIT_FEEDBACK) != 0u) {
+    if (b->heartbeat_alive && ((d->inhibit & OAMR_DRIVE_INHIBIT_FEEDBACK) != 0u)) {
         add_fault(out, OAMR_BS_FAULT_DRIVER_FEEDBACK_INVALID, OAMR_BS_SEVERITY_FAULT,
                   OAMR_BS_SOURCE_ENCODER, true);
     }
