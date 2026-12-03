@@ -88,8 +88,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/fault_capture.c
     App/Src/fault_reporter.c
     App/Src/fault_handlers.s
-    App/Src/app_drive.c
-    App/Src/app_drive_can.c
+    ${OAMR_DRIVE_APP_SOURCES} # set by cmake/oamr_drive_profile.cmake
     App/Src/app_base_io.c
 )
 include(cmake/oamr_base_io.cmake)

@@ -13,14 +13,18 @@
 # With "host" the client is built for the build machine (SIL node) with
 # toolchain-host.cmake and the host ar.
 # Leaves OUT_DIR/libmicroros.a, OUT_DIR/include and OUT_DIR/pins.stamp.
+# OAMR_UROS_META selects the colcon meta (default colcon.meta; the Option B
+# image uses colcon-zd.meta: 14 publishers, 3 subscriptions).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$(mkdir -p "$1" && cd "$1" && pwd)"
 pins="$here/micro_ros.pins"
+meta="$here/${OAMR_UROS_META:-colcon.meta}"
+[[ -f "$meta" ]] || { echo "no colcon meta $meta" >&2; exit 1; }
 target="${2:-mcu}"
 if [[ "$target" == host ]]; then toolchain="$here/toolchain-host.cmake"; AR=ar; RANLIB=ranlib
 else toolchain="$here/toolchain-libmicroros.cmake"; AR=arm-none-eabi-ar; RANLIB=arm-none-eabi-ranlib; fi
-stamp_text="$(cat "$pins" "$here/colcon.meta" "$toolchain" "$0" | sha256sum | cut -d' ' -f1)"
+stamp_text="$(cat "$pins" "$meta" "$toolchain" "$0" | sha256sum | cut -d' ' -f1)"
 if [[ -f "$out/libmicroros.a" && "$(cat "$out/pins.stamp" 2>/dev/null)" == "$stamp_text" ]]; then
   echo "libmicroros: up to date ($out)"
   exit 0
@@ -57,7 +61,7 @@ export CC=cc CXX=c++   # host compilers for the ament build tools; the client wo
    --cmake-args -DBUILD_TESTING=OFF)
 set +u; . "$out/dev_ws/install/local_setup.bash"; set -u
 (cd "$out/mcu_ws" && colcon build --merge-install --event-handlers console_cohesion- \
-   --packages-ignore-regex='.*_cpp' --metas "$here/colcon.meta" \
+   --packages-ignore-regex='.*_cpp' --metas "$meta" \
    --packages-up-to rclc micro_ros_utilities rmw_microxrcedds std_msgs sensor_msgs geometry_msgs nav_msgs openamr_base_msgs \
    --cmake-args --no-warn-unused-cli -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=OFF -DTHIRDPARTY=ON \
      -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
