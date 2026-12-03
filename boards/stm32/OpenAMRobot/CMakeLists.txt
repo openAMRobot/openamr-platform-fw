@@ -37,6 +37,38 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+# Portable, HAL-independent application building blocks. Keep board adapters
+# separate from these deterministic modules.
+set(OAMR_FIRMWARE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../firmware")
+add_library(oamr_common STATIC
+    ${OAMR_FIRMWARE_ROOT}/common/src/time.c
+    ${OAMR_FIRMWARE_ROOT}/common/src/freshness.c
+    ${OAMR_FIRMWARE_ROOT}/common/src/bounded_queue.c
+    ${OAMR_FIRMWARE_ROOT}/transport/src/fdcan_recovery.c
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/src/reset_cause.c
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/src/fault_record.c
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/src/diagnostic_tx.c
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/src/exception_frame.c
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/src/fault_retained.c
+)
+target_include_directories(oamr_common PUBLIC
+    ${OAMR_FIRMWARE_ROOT}/common/include
+    ${OAMR_FIRMWARE_ROOT}/transport/include
+    ${OAMR_FIRMWARE_ROOT}/diagnostics/include
+)
+add_library(oamr_sensor_bridge STATIC
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/mb7060.c
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/tfluna.c
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/sensor_scheduler.c
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/dma_cursor.c
+)
+target_include_directories(oamr_sensor_bridge PUBLIC
+    ${OAMR_FIRMWARE_ROOT}/common/include
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/include
+)
+
+include(cmake/oamr_drive_profile.cmake)
+
 set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/STM32H723xG_flash.ld"
 )
@@ -48,12 +80,23 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user sources here
+    App/Src/sensor_dma.c
+    App/Src/mb7060_sensor.c
+    App/Src/sensor_uart_callbacks.c
+    App/Src/fdcan_adapter.c
+    App/Src/diagnostics_uart.c
+    App/Src/fault_capture.c
+    App/Src/fault_reporter.c
+    App/Src/fault_handlers.s
+    App/Src/app_drive.c
+    App/Src/app_drive_can.c
+    App/Src/app_base_io.c
 )
+include(cmake/oamr_base_io.cmake)
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined include paths
+    App/Inc
 )
 
 # Add project symbols (macros)
@@ -67,6 +110,9 @@ list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 # Add linked libraries
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
+    oamr_common
+    oamr_sensor_bridge
+    oamr_drive
 
     # Add user defined libraries
 )
