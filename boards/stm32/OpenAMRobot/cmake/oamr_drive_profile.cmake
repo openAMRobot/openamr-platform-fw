@@ -59,10 +59,7 @@ if(OAMR_DRIVE_PROFILE STREQUAL "zd_pwm_encoder")
     target_compile_definitions(oamr_drive PUBLIC OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD=1)
     target_compile_options(oamr_drive PRIVATE -Wextra -Wshadow)
     target_link_libraries(oamr_drive PUBLIC m)
-    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-        App/Src/app_drive_zd.c
-        App/Src/app_zd_board.c
-    )
+    set(OAMR_DRIVE_APP_SOURCES App/Src/app_drive_zd.c App/Src/app_zd_board.c)
     if(OAMR_ZD_ENCODER_PINS)
         target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OAMR_ZD_ENCODER_PINS=1)
         message(STATUS "Option B: candidate encoder timers TIM3/TIM23 configured")
@@ -103,8 +100,5 @@ target_compile_options(oamr_drive PRIVATE -Wextra -Wshadow -Wconversion)
 # main.c calls app_drive_init() and app_drive_tick() (fw3-integrate); the
 # standalone wrap of fdcan_adapter_poll() from fw3-drive-a is removed.
 target_link_libraries(oamr_drive PUBLIC m)
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    App/Src/app_drive.c
-    App/Src/app_drive_can.c
-)
+set(OAMR_DRIVE_APP_SOURCES App/Src/app_drive.c App/Src/app_drive_can.c)
 endif()
