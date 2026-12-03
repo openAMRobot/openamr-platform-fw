@@ -59,6 +59,7 @@ target_include_directories(oamr_common PUBLIC
 )
 add_library(oamr_sensor_bridge STATIC
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/mb7060.c
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/maxsonar_profile.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/tfluna.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/sensor_scheduler.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/dma_cursor.c

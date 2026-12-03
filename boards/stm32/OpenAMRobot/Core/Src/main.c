@@ -32,6 +32,7 @@
 
 #include "app_drive.h"
 #include "app_base_io.h"
+#include "oamr/maxsonar_profile.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -246,7 +247,13 @@ int main(void)
   {
     diagnostics_uart_report_startup_failure("sensor_dma", huart2.ErrorCode | huart6.ErrorCode);
   }
-  if (sensors_ready && !mb7060_sensor_init(MB7060_READING_TIMEOUT_US, MB7060_INTER_SENSOR_GAP_US))
+  /* Fitted sonar: MB1240 (oamr/maxsonar_profile.h). Its reading period is
+   * unset until the owner fills it, so the provisional timeout applies. */
+  if (sensors_ready &&
+      !mb7060_sensor_init(oamr_maxsonar_reading_timeout_us(&oamr_maxsonar_mb1240,
+                                                           MB7060_INTER_SENSOR_GAP_US,
+                                                           MB7060_READING_TIMEOUT_US),
+                          MB7060_INTER_SENSOR_GAP_US))
   {
     diagnostics_uart_report_startup_failure("mb7060", 1U);
     sensors_ready = false;
