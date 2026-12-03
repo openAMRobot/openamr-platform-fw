@@ -47,6 +47,14 @@ target_include_directories(oamr_drive PUBLIC
     ${OAMR_FIRMWARE_ROOT}/canopen/include
 )
 target_compile_definitions(oamr_drive PUBLIC OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD=1)
+
+# No-output adapter: every CAN1 frame the drive stack would send is recorded
+# (app_drive_can_record()) and nothing reaches FDCAN1. For Renode runs and the
+# bench "listen first" step. Off by default.
+option(OAMR_DRIVE_CAN_NO_OUTPUT "Record CAN1 drive frames instead of sending them" OFF)
+if(OAMR_DRIVE_CAN_NO_OUTPUT)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OAMR_DRIVE_CAN_NO_OUTPUT=1)
+endif()
 target_compile_options(oamr_drive PRIVATE -Wextra -Wshadow -Wconversion)
 
 # main.c calls app_drive_init() and app_drive_tick() (fw3-integrate); the

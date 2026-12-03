@@ -42,8 +42,8 @@ typedef struct {
     uint32_t max_tick_us;     /* longest control tick measured (DWT) */
     uint32_t frames_received; /* CAN1 frames handed to the backend */
     uint32_t frames_ignored;  /* CAN1 frames not for the drive */
-    uint32_t tx_blocked;      /* sends refused: FDCAN1 not in normal mode */
-    uint32_t tx_errors;       /* HAL refused the frame */
+    uint32_t tx_blocked;      /* output refused: not normal mode, bus-off or recovery */
+    uint32_t tx_errors;       /* HAL refused the frame, or frame invalid */
 } app_drive_counters_t;
 
 const app_drive_counters_t *app_drive_counters(void);

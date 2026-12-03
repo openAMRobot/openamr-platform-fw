@@ -45,6 +45,7 @@ add_library(oamr_common STATIC
     ${OAMR_FIRMWARE_ROOT}/common/src/freshness.c
     ${OAMR_FIRMWARE_ROOT}/common/src/bounded_queue.c
     ${OAMR_FIRMWARE_ROOT}/transport/src/fdcan_recovery.c
+    ${OAMR_FIRMWARE_ROOT}/transport/src/can_tx_queue.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/reset_cause.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/fault_record.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/diagnostic_tx.c

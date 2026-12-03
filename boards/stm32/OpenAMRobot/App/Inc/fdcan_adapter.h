@@ -18,6 +18,8 @@ extern "C" {
 
 #define FDCAN_ADAPTER_DALY_RX_ID UINT32_C(0x18104001)
 #define FDCAN_ADAPTER_DALY_TX_ID UINT32_C(0x18100140)
+#define FDCAN_ADAPTER_DRIVE_FILTER_ID UINT32_C(0x001)
+#define FDCAN_ADAPTER_DRIVE_FILTER_MASK UINT32_C(0x07F)
 #define FDCAN_ADAPTER_DALY_DLC 8U
 
 typedef enum
@@ -58,9 +60,14 @@ typedef struct
 
 /* Call only after all three generated MX_FDCAN*_Init functions have run.
  *
- * FDCAN1/FDCAN3 are bus-monitoring receivers for diagnostics only. Their broad
- * 0x000..0x7FF standard range is deliberate because no exact filter lists have
- * been approved; extended frames are rejected. They cannot transmit or ACK.
+ * FDCAN1 (ZLAC8015D, Option A) accepts the standard COB-IDs of CANopen node 1
+ * only: mask filter ID 0x001, mask 0x07F, i.e. function code + node 1 (EMCY
+ * 081h, TPDO 181h..481h, SDO 581h, heartbeat 701h and the other node-1 codes).
+ * This is the proposed production filter for #65, firmware owner to approve.
+ * FDCAN1 transmits only through fdcan_adapter_send_drive_frame().
+ * FDCAN3 is a bus-monitoring receiver for diagnostics only. Its broad
+ * 0x000..0x7FF standard range is deliberate because no exact filter list has
+ * been approved; extended frames are rejected.
  * FDCAN2 accepts only the specified extended Daly response ID. All queues are
  * statically owned by this adapter; there is no dynamic allocation.
  *
@@ -85,6 +92,17 @@ oamr_status_t fdcan_adapter_receive(fdcan_adapter_bus_t bus,
  * or interpretation. Success means queued by HAL, not acknowledged on the bus.
  */
 oamr_status_t fdcan_adapter_send_daly_request(const uint8_t data[FDCAN_ADAPTER_DALY_DLC]);
+
+/* FDCAN1 drive-bus submission of one Classical CAN standard data frame.
+ * Refused (INVALID, tx_rejected counted) unless the bus is started in normal
+ * mode with a TX FIFO and the recovery state allows normal TX (not bus-off,
+ * not in a recovery attempt). OVERFLOW when the hardware FIFO is full.
+ * Success means queued by HAL; tx_complete / tx_aborted count the outcome. */
+oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame);
+
+/* Free FDCAN1 TX FIFO slots, 0 while not started, bus-off or not in normal
+ * mode with a TX FIFO. */
+uint32_t fdcan_adapter_drive_tx_free(void);
 
 bool fdcan_adapter_diagnostics(fdcan_adapter_bus_t bus,
                                fdcan_adapter_diagnostics_t *diagnostics);

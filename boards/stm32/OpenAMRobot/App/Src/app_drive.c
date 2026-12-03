@@ -101,6 +101,7 @@ void app_drive_init(void)
   time_base_us = 0U;
   memset(&counters, 0, sizeof(counters));
   cycle_counter_start();
+  app_drive_can_init();
   (void)oamr_drive_control_init(&control, OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN, &robot_config, be,
                                 &zlac_config, APP_DRIVE_SAFETY_HOOKS, now_us());
   last_tick_ms = HAL_GetTick();
@@ -131,6 +132,7 @@ void app_drive_tick(void)
       counters.frames_ignored++;
     }
   }
+  app_drive_can_flush(); /* frames left by a full TX FIFO go out first */
   ms = HAL_GetTick();
   if ((uint32_t)(ms - last_tick_ms) < APP_DRIVE_TICK_MS)
   {
@@ -153,6 +155,7 @@ void app_drive_tick(void)
       counters.max_tick_us = us;
     }
   }
+  app_drive_can_flush();
   counters.ticks++;
   counters.tx_blocked = app_drive_can_tx_blocked();
   counters.tx_errors = app_drive_can_tx_errors();
