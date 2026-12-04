@@ -57,6 +57,4 @@ if(OAMR_DRIVE_CAN_NO_OUTPUT)
 endif()
 target_compile_options(oamr_drive PRIVATE -Wextra -Wshadow -Wconversion)
 
-# main.c calls app_drive_init() and app_drive_tick() (fw3-integrate); the
-# standalone wrap of fdcan_adapter_poll() from fw3-drive-a is removed.
 target_link_libraries(oamr_drive PUBLIC m)

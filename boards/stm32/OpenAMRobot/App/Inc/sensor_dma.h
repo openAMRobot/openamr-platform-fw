@@ -50,7 +50,7 @@ bool sensor_dma_configure_tfluna(sensor_dma_channel_t channel,
 bool sensor_dma_init(void);
 
 /* Snapshot DMA cursors and parse available bytes in application context. */
-void sensor_dma_poll(uint32_t now_ms);
+void sensor_dma_poll(uint64_t now_us);
 
 bool sensor_dma_snapshot(sensor_dma_channel_t channel,
                          sensor_dma_snapshot_t *snapshot);

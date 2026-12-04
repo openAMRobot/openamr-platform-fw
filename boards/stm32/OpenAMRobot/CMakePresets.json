@@ -7,7 +7,9 @@
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
             "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
-            "cacheVariables": {}
+            "cacheVariables": {
+                "OAMR_ZLAC_DEVELOPMENT_CALIBRATION": "ON"
+            }
         },
         {
             "name": "Debug",
@@ -32,15 +34,6 @@
             }
         },
         {
-            "name": "zltech_canopen-standalone-Debug",
-            "inherits": "default",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "OAMR_DRIVE_PROFILE": "zltech_canopen",
-                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
-            }
-        },
-        {
             "name": "zltech_canopen-Release",
             "inherits": "default",
             "cacheVariables": {
@@ -49,20 +42,25 @@
             }
         },
         {
-            "name": "zltech_canopen-standalone-Release",
-            "inherits": "default",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release",
-                "OAMR_DRIVE_PROFILE": "zltech_canopen",
-                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
-            }
-        },
-        {
             "name": "zd_pwm_encoder-Release",
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "OAMR_DRIVE_PROFILE": "zd_pwm_encoder"
+            }
+        },
+        {
+            "name": "zltech_canopen-micro-ROS-Release",
+            "inherits": "zltech_canopen-Release",
+            "cacheVariables": {
+                "OAMR_BASE_UROS": "ON"
+            }
+        },
+        {
+            "name": "zd_pwm_encoder-micro-ROS-Release",
+            "inherits": "zd_pwm_encoder-Release",
+            "cacheVariables": {
+                "OAMR_BASE_UROS": "ON"
             }
         }
     ],
@@ -80,20 +78,20 @@
             "configurePreset": "zltech_canopen-Debug"
         },
         {
-            "name": "zltech_canopen-standalone-Debug",
-            "configurePreset": "zltech_canopen-standalone-Debug"
-        },
-        {
             "name": "zltech_canopen-Release",
             "configurePreset": "zltech_canopen-Release"
         },
         {
-            "name": "zltech_canopen-standalone-Release",
-            "configurePreset": "zltech_canopen-standalone-Release"
-        },
-        {
             "name": "zd_pwm_encoder-Release",
             "configurePreset": "zd_pwm_encoder-Release"
+        },
+        {
+            "name": "zltech_canopen-micro-ROS-Release",
+            "configurePreset": "zltech_canopen-micro-ROS-Release"
+        },
+        {
+            "name": "zd_pwm_encoder-micro-ROS-Release",
+            "configurePreset": "zd_pwm_encoder-micro-ROS-Release"
         }
     ]
 }

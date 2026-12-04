@@ -264,6 +264,22 @@ bool oamr_icm_poll(oamr_icm_t *icm, uint64_t now_us)
     {
         return false;
     }
+    /* DS-000347 rev 1.6 p. 69: INT_STATUS clears on read. If another
+     * ready flag appears immediately, discard this ambiguous poll. */
+    if (!read_regs(icm, OAMR_ICM_REG_INT_STATUS, &status, 1u))
+    {
+        icm->latest.seq = ++icm->seq;
+        icm->counters.read_failures++;
+        mark_bad(icm);
+        return true;
+    }
+    if ((status & OAMR_ICM_DATA_RDY_INT) != 0u)
+    {
+        icm->latest.seq = ++icm->seq;
+        icm->counters.invalid_samples++;
+        mark_bad(icm);
+        return true;
+    }
     oamr_icm_read_sample(icm, now_us, OAMR_ICM_STAMP_POLL);
     return true;
 }

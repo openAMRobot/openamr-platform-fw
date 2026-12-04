@@ -32,6 +32,7 @@
 
 #include "app_drive.h"
 #include "app_base_io.h"
+#include "app_time.h"
 #include "oamr/maxsonar_profile.h"
 /* USER CODE END Includes */
 
@@ -92,7 +93,9 @@ UART_HandleTypeDef huart6;
 
 /* USER CODE BEGIN PV */
 static uint32_t diagnostics_reset_flags;
+#ifndef OAMR_BASE_UROS
 static fault_reporter_t fault_reporter;
+#endif
 
 /* USER CODE END PV */
 
@@ -231,6 +234,7 @@ int main(void)
 
   /* Raw DMA may run before the delivered TF-Luna units are confirmed, but
    * sensor_dma_init leaves parsing disabled until explicit configuration. */
+#ifndef OAMR_BASE_UROS
   (void)diagnostics_uart_init(&huart3, diagnostics_reset_flags);
   (void)fault_reporter_init(&fault_reporter, diagnostics_uart_transport_write, NULL);
   if (fault_capture_boot_has_record())
@@ -242,6 +246,7 @@ int main(void)
       (void)fault_reporter_submit(&fault_reporter, &boot_fault, &boot_metadata);
     }
   }
+#endif
   bool sensors_ready = sensor_dma_init();
   if (!sensors_ready)
   {
@@ -259,8 +264,7 @@ int main(void)
     sensors_ready = false;
   }
 
-  /* Start CAN receive/error paths only: FDCAN1/3 are bus-monitoring diagnostics,
-   * FDCAN2 has no scheduled request, and no actuator state is changed. */
+  /* Start CAN transport and its receive, error and TX outcome notifications. */
   bool fdcan_ready = fdcan_adapter_init();
   if (!fdcan_ready)
   {
@@ -271,7 +275,10 @@ int main(void)
   /* Option A drive core (PR 1: no permit provider, the drive stays disabled)
    * and the base I/O glue (lift link, I8 status, micro-ROS when built). */
   app_drive_init();
-  app_base_io_init(diagnostics_reset_flags);
+  if (!app_base_io_init(diagnostics_reset_flags))
+  {
+    Error_Handler();
+  }
   if (!sensors_ready)
   {
     /* Keep the established sensor failure behavior; reporting never replaces it.
@@ -286,16 +293,17 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    sensor_dma_poll(HAL_GetTick());
+    sensor_dma_poll(app_monotonic_us());
     mb7060_sensor_poll();
-    fdcan_adapter_poll(HAL_GetTick());
+#ifndef OAMR_BASE_UROS
+    fdcan_adapter_poll(app_monotonic_us() / 1000U);
     app_drive_tick();
+#endif
     app_base_io_poll();
+#ifndef OAMR_BASE_UROS
     (void)fault_reporter_poll(&fault_reporter);
-    if (!app_base_io_owns_usart3())
-    {
-      diagnostics_uart_poll();
-    }
+    diagnostics_uart_poll();
+#endif
 
     /* USER CODE END WHILE */
 
@@ -451,7 +459,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan1.Init.TxEventsNbr = 0;
   hfdcan1.Init.TxBuffersNbr = 0;
-  hfdcan1.Init.TxFifoQueueElmtsNbr = 8;
+  hfdcan1.Init.TxFifoQueueElmtsNbr = 4;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan1.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
@@ -558,7 +566,7 @@ static void MX_FDCAN3_Init(void)
   hfdcan3.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan3.Init.TxEventsNbr = 0;
   hfdcan3.Init.TxBuffersNbr = 0;
-  hfdcan3.Init.TxFifoQueueElmtsNbr = 8;
+  hfdcan3.Init.TxFifoQueueElmtsNbr = 4;
   hfdcan3.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan3.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan3) != HAL_OK)
@@ -872,6 +880,9 @@ static void MX_USART3_UART_Init(void)
 {
   huart3.Instance = USART3;
   huart3.Init.BaudRate = 115200;
+  /* USER CODE BEGIN USART3_Init 1 */
+  huart3.Init.BaudRate = OAMR_USART3_LAB_BAUD;
+  /* USER CODE END USART3_Init 1 */
   huart3.Init.WordLength = UART_WORDLENGTH_8B;
   huart3.Init.StopBits = UART_STOPBITS_1;
   huart3.Init.Parity = UART_PARITY_NONE;
@@ -1005,13 +1016,13 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_11, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(IMU_CS_GPIO_Port, IMU_CS_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOG, GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
 
   /*Configure GPIO pins : PE2 PE3 PE11 */
-  GPIO_InitStruct.Pin = GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_11;
+  GPIO_InitStruct.Pin = GPIO_PIN_2|GPIO_PIN_3|IMU_CS_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;

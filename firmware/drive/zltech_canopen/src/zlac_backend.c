@@ -15,6 +15,12 @@
 /* CiA 301 NMT command specifiers (000h, DLC 2: specifier, node id). */
 #define ZLAC_NMT_START_REMOTE 0x01u
 #define ZLAC_NMT_ENTER_PRE_OPERATIONAL 0x80u
+/* Opt-in commissioning limits. Retry controller rejections at most twice,
+ * 20 ms apart, within a 300 ms submission window. After acceptance, allow
+ * 300 ms for confirmation. Never resubmit an accepted NMT request. */
+#define ZLAC_NMT_MAX_ATTEMPTS 3u
+#define ZLAC_NMT_RETRY_US UINT64_C(20000)
+#define ZLAC_NMT_WAIT_US UINT64_C(300000)
 
 const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result)
 {
@@ -45,8 +51,16 @@ const char *oamr_zlac_cfg_phase_name(oamr_zlac_cfg_phase_t phase)
         return "READING";
     case OAMR_ZLAC_CFG_WRITING:
         return "WRITING";
-    case OAMR_ZLAC_CFG_STARTED:
-        return "STARTED";
+    case OAMR_ZLAC_CFG_OPERATIONAL:
+        return "OPERATIONAL";
+    case OAMR_ZLAC_CFG_CONFIG_VERIFIED:
+        return "CONFIG_VERIFIED";
+    case OAMR_ZLAC_CFG_START_SUBMITTED:
+        return "START_SUBMITTED";
+    case OAMR_ZLAC_CFG_START_TIMEOUT:
+        return "START_TIMEOUT";
+    case OAMR_ZLAC_CFG_WAIT_PREOP:
+        return "WAIT_PREOP";
     case OAMR_ZLAC_CFG_FAILED:
         return "FAILED";
     case OAMR_ZLAC_CFG_HELD:
@@ -165,6 +179,7 @@ static oamr_status_t restart_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     (void)memset(b->pin_reports, 0, sizeof(b->pin_reports));
     b->first_bad = ZLAC_NO_FIRST_BAD;
     b->readback_reported = false;
+    b->oldest_matching_pin_us = 0u;
     b->readback_restarts += 1u;
     if (oamr_co_upl_init(&b->sched, &ucfg) == OAMR_CO_UPL_NOT_CONFIGURED) {
         b->readback = OAMR_DRIVE_READBACK_NOT_STARTED;
@@ -261,8 +276,13 @@ static void cfg_reset(oamr_zlac_backend_t *b, oamr_zlac_cfg_phase_t phase)
     c->verifying = false;
     c->outstanding = false;
     c->attempt = 0u;
+    c->tx_deferred_us = 0u;
     c->write_rounds = 0u;
     c->decided_cycle = 0u;
+    c->nmt_window_us = 0u;
+    c->nmt_attempt_us = 0u;
+    c->nmt_submitted_us = 0u;
+    c->nmt_attempts = 0u;
 }
 
 static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
@@ -373,6 +393,7 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     uint8_t first_mismatch = ZLAC_NO_FIRST_BAD;
     uint8_t first_other = ZLAC_NO_FIRST_BAD;
     oamr_drive_readback_state_t next;
+    uint64_t oldest = now_us;
     uint8_t i;
 
     if (b->readback == OAMR_DRIVE_READBACK_NOT_STARTED) {
@@ -384,7 +405,13 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     }
     for (i = 0u; i < b->n_pins; ++i) {
         switch (evaluate_pin(b, i, now_us, &b->pin_reports[i])) {
-        case OAMR_ZLAC_PIN_RESULT_MATCH:
+        case OAMR_ZLAC_PIN_RESULT_MATCH: {
+            uint64_t stamp = oamr_co_upl_sample(&b->sched, i)->sample_us;
+            if (stamp < oldest) {
+                oldest = stamp;
+            }
+            break;
+        }
         case OAMR_ZLAC_PIN_RESULT_REPORTED:
             break;
         case OAMR_ZLAC_PIN_RESULT_MISMATCH:
@@ -431,6 +458,7 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
         b->readback_reported = true;
     }
     b->readback = next;
+    b->oldest_matching_pin_us = oldest;
 }
 
 static bool sample_fresh(uint64_t sample_us, uint64_t now_us, uint64_t max_age_us)
@@ -569,6 +597,18 @@ static bool build_steps(oamr_zlac_backend_t *b, uint64_t now_us)
     return true;
 }
 
+static bool ordered_tx_ready(const oamr_zlac_backend_t *b)
+{
+    return b->cfg.ordered_tx_ready == NULL || b->cfg.ordered_tx_ready(b->cfg.send_ctx);
+}
+
+static void tick_readback(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    if (ordered_tx_ready(b)) {
+        oamr_co_upl_tick(&b->sched, now_us);
+    }
+}
+
 static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
 {
     oamr_zlac_cfg_state_t *c = &b->cfgseq;
@@ -582,7 +622,17 @@ static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
         ok = oamr_co_sdo_encode_download_expedited(b->cfg.node_id, st->index, st->subindex,
                                                    st->value, st->size, &f);
     }
-    ok = ok && zlac_send(b, &f);
+    bool ready = ordered_tx_ready(b);
+    ok = ok && ready && zlac_send(b, &f);
+    if (!ok && (!ready || !ordered_tx_ready(b))) {
+        if (c->tx_deferred_us == 0u) {
+            c->tx_deferred_us = now_us;
+        } else if (now_us - c->tx_deferred_us >= b->cfg.sdo_timeout_us) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_TX, st->index, st->subindex, 0u, 0u, now_us);
+        }
+        return;
+    }
+    c->tx_deferred_us = 0u;
     c->attempt = (uint8_t)(c->attempt + 1u);
     if (!ok) {
         if (c->attempt > b->cfg.sdo_retries) {
@@ -635,7 +685,8 @@ static void cfg_on_sdo(oamr_zlac_backend_t *b, const oamr_co_frame_t *f, uint64_
     oamr_zlac_cfg_state_t *c = &b->cfgseq;
     const oamr_zlac_write_step_t *st;
 
-    if (!c->outstanding || c->step >= c->n_steps) {
+    if (!c->outstanding || c->step >= c->n_steps || now_us < c->sent_us ||
+        now_us - c->sent_us >= b->cfg.sdo_timeout_us) {
         c->late_or_wrong += 1u;
         return;
     }
@@ -645,7 +696,8 @@ static void cfg_on_sdo(oamr_zlac_backend_t *b, const oamr_co_frame_t *f, uint64_
         switch (
             oamr_co_sdo_decode_upload_response(f, b->cfg.node_id, st->index, st->subindex, &r)) {
         case OAMR_CO_SDO_RX_OK:
-            if ((r.value & size_mask(st->size)) != (st->value & size_mask(st->size))) {
+            if (!r.size_indicated || r.size != st->size ||
+                (r.value & size_mask(st->size)) != (st->value & size_mask(st->size))) {
                 cfg_fail(b, OAMR_ZLAC_CFG_FAIL_VERIFY, st->index, st->subindex, 0u, r.value,
                          now_us);
                 return;
@@ -682,6 +734,67 @@ static void cfg_on_sdo(oamr_zlac_backend_t *b, const oamr_co_frame_t *f, uint64_
     }
 }
 
+static bool fresh_heartbeat(const oamr_zlac_backend_t *b, oamr_co_nmt_state_t state,
+                            uint64_t now_us)
+{
+    return b->hb.seen && b->hb.last_state == state && now_us >= b->hb.last_seen_us &&
+           now_us - b->hb.last_seen_us < b->cfg.heartbeat_timeout_us;
+}
+
+static void cfg_tick_nmt(oamr_zlac_backend_t *b, bool start, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    oamr_co_nmt_state_t expected = start ? OAMR_CO_NMT_OPERATIONAL :
+                                        OAMR_CO_NMT_PRE_OPERATIONAL;
+    bool submitted = c->nmt_submitted_us != 0u;
+    uint8_t reason;
+
+    if (fresh_heartbeat(b, expected, now_us) &&
+        ((!start && !submitted) ||
+         (submitted && b->hb.last_seen_us > c->nmt_submitted_us &&
+          b->hb.last_seen_us - c->nmt_submitted_us < ZLAC_NMT_WAIT_US))) {
+        c->phase = start ? OAMR_ZLAC_CFG_OPERATIONAL : OAMR_ZLAC_CFG_WRITING;
+        return;
+    }
+    if (submitted) {
+        if (now_us - c->nmt_submitted_us < ZLAC_NMT_WAIT_US) {
+            return;
+        }
+        reason = start ? OAMR_ZLAC_CFG_FAIL_START_CONFIRM : OAMR_ZLAC_CFG_FAIL_PREOP_CONFIRM;
+    } else if (now_us - c->nmt_window_us >= ZLAC_NMT_WAIT_US ||
+               c->nmt_attempts >= ZLAC_NMT_MAX_ATTEMPTS) {
+        reason = OAMR_ZLAC_CFG_FAIL_TX;
+    } else {
+        if (c->nmt_attempts != 0u && now_us - c->nmt_attempt_us < ZLAC_NMT_RETRY_US) {
+            return;
+        }
+        c->nmt_attempts += 1u;
+        c->nmt_attempt_us = now_us;
+        if (send_nmt(b, start ? ZLAC_NMT_START_REMOTE : ZLAC_NMT_ENTER_PRE_OPERATIONAL)) {
+            c->nmt_submitted_us = b->cfg.submission_us != NULL ?
+                b->cfg.submission_us(b->cfg.send_ctx) : now_us;
+            if (start) {
+                c->nmt_start_sent += 1u;
+                c->phase = OAMR_ZLAC_CFG_START_SUBMITTED;
+            } else {
+                c->nmt_preop_sent += 1u;
+            }
+        }
+        return;
+    }
+    cfg_fail(b, reason, 0u, 0u, 0u, 0u, now_us);
+    if (start) {
+        c->phase = OAMR_ZLAC_CFG_START_TIMEOUT;
+    }
+}
+
+static void cfg_open_nmt_window(oamr_zlac_cfg_state_t *c, uint64_t now_us)
+{
+    c->nmt_window_us = now_us;
+    c->nmt_attempts = 0u;
+    c->nmt_submitted_us = 0u;
+}
+
 /* After each completed full read-back cycle in READING: start, write or wait.
  * One write round per configuration; a mismatch after it fails. */
 static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
@@ -694,10 +807,8 @@ static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
     }
     c->decided_cycle = b->sched.cycles;
     if (b->readback == OAMR_DRIVE_READBACK_MATCH) {
-        c->phase = OAMR_ZLAC_CFG_STARTED;
-        if (b->cfg.start_drive_nmt && send_nmt(b, ZLAC_NMT_START_REMOTE)) {
-            c->nmt_start_sent += 1u;
-        }
+        c->phase = OAMR_ZLAC_CFG_CONFIG_VERIFIED;
+        cfg_open_nmt_window(c, now_us);
         return;
     }
     if (!b->cfg.configure_drive || b->readback != OAMR_DRIVE_READBACK_MISMATCH) {
@@ -718,11 +829,8 @@ static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
     c->step = 0u;
     c->verifying = false;
     cfg_step_done(c);
-    c->phase = OAMR_ZLAC_CFG_WRITING;
-    if (b->hb.seen && b->hb.last_state == OAMR_CO_NMT_OPERATIONAL &&
-        send_nmt(b, ZLAC_NMT_ENTER_PRE_OPERATIONAL)) {
-        c->nmt_preop_sent += 1u;
-    }
+    c->phase = OAMR_ZLAC_CFG_WAIT_PREOP;
+    cfg_open_nmt_window(c, now_us);
 }
 
 static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
@@ -736,10 +844,30 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
         return OAMR_STATUS_INVALID;
     }
     if (!b->bus_off) {
-        if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING) {
-            cfg_tick_writing(b, now_us);
-        } else {
-            oamr_co_upl_tick(&b->sched, now_us);
+        switch (b->cfgseq.phase) {
+        case OAMR_ZLAC_CFG_WRITING:
+            if (fresh_heartbeat(b, OAMR_CO_NMT_PRE_OPERATIONAL, now_us)) {
+                cfg_tick_writing(b, now_us);
+            } else {
+                cfg_fail(b, OAMR_ZLAC_CFG_FAIL_PREOP_CONFIRM, 0u, 0u, 0u, 0u, now_us);
+            }
+            break;
+        case OAMR_ZLAC_CFG_WAIT_PREOP:
+            cfg_tick_nmt(b, false, now_us);
+            break;
+        case OAMR_ZLAC_CFG_CONFIG_VERIFIED:
+            if (b->cfg.start_drive_nmt) {
+                cfg_tick_nmt(b, true, now_us);
+                break;
+            }
+            tick_readback(b, now_us);
+            break;
+        case OAMR_ZLAC_CFG_START_SUBMITTED:
+            cfg_tick_nmt(b, true, now_us);
+            break;
+        default:
+            tick_readback(b, now_us);
+            break;
         }
     }
     if (b->cfgseq.phase != OAMR_ZLAC_CFG_WRITING) {
@@ -782,16 +910,27 @@ static uint32_t own_inhibit(const oamr_zlac_backend_t *b, uint64_t now_us)
     if (!b->configured) {
         return OAMR_DRIVE_INHIBIT_CONFIG;
     }
-    if (b->readback != OAMR_DRIVE_READBACK_MATCH) {
+    if (b->cfgseq.phase == OAMR_ZLAC_CFG_HELD || b->cfgseq.phase == OAMR_ZLAC_CFG_FAILED ||
+        b->cfgseq.phase == OAMR_ZLAC_CFG_START_TIMEOUT ||
+        (b->cfg.start_drive_nmt && (b->cfgseq.phase != OAMR_ZLAC_CFG_OPERATIONAL ||
+                                  !fresh_heartbeat(b, OAMR_CO_NMT_OPERATIONAL, now_us)))) {
+        inhibit |= OAMR_DRIVE_INHIBIT_CONFIG;
+    }
+    if (b->readback != OAMR_DRIVE_READBACK_MATCH ||
+        !sample_fresh(b->oldest_matching_pin_us, now_us, b->cfg.readback_max_age_us)) {
         inhibit |= OAMR_DRIVE_INHIBIT_READBACK;
     }
-    if (b->hb_class != OAMR_CO_HB_ALIVE) {
+    if (!b->hb.seen || now_us < b->hb.last_seen_us ||
+        now_us - b->hb.last_seen_us >= b->cfg.heartbeat_timeout_us) {
         inhibit |= OAMR_DRIVE_INHIBIT_HEARTBEAT;
     }
-    if (b->bus_off) {
+    if (b->bus_off || b->bus_start_failed || b->bus_error_passive || b->bus_tx_failed ||
+        b->target_tx_fail_streak >= 3u) {
         inhibit |= OAMR_DRIVE_INHIBIT_BUS;
     }
-    if (b->emcy_active || !b->sw_valid || (b->statusword & OAMR_SW_FAULT) != 0u) {
+    if (b->emcy_active || !b->sw_valid ||
+        !sample_fresh(b->last_sw_us, now_us, b->cfg.feedback_max_age_us) ||
+        (b->statusword & OAMR_SW_FAULT) != 0u) {
         inhibit |= OAMR_DRIVE_INHIBIT_FAULT;
     }
     if (!wheel_valid(b, 0u, now_us) || !wheel_valid(b, 1u, now_us)) {
@@ -858,8 +997,12 @@ static oamr_status_t zlac_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint
     b->last_target_raw[0] = raw[0];
     b->last_target_raw[1] = raw[1];
     if (!zlac_send(b, &f)) {
+        if (!b->bus_off && b->target_tx_fail_streak < 3u) {
+            b->target_tx_fail_streak += 1u;
+        }
         return OAMR_STATUS_ERROR;
     }
+    b->target_tx_fail_streak = 0u;
     b->rpdo_sent += 1u;
     return OAMR_STATUS_OK;
 }
@@ -910,10 +1053,14 @@ static oamr_status_t zlac_state(void *ctx, uint64_t now_us, oamr_drive_backend_s
         st->heartbeat_age_us =
             now_us >= b->hb.last_seen_us ? now_us - b->hb.last_seen_us : UINT64_MAX;
     }
-    st->statusword_valid = b->sw_valid;
+    st->statusword_valid = b->sw_valid &&
+        sample_fresh(b->last_sw_us, now_us, b->cfg.feedback_max_age_us);
     st->statusword = b->statusword;
-    st->cia402_state = b->sw_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
+    st->cia402_state = st->statusword_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
     st->bus_off = b->bus_off;
+    st->bus_start_failed = b->bus_start_failed;
+    st->bus_error_passive = b->bus_error_passive;
+    st->bus_tx_failed = b->bus_tx_failed || b->target_tx_fail_streak >= 3u;
     st->emcy_active = b->emcy_active;
     st->last_emcy_code = b->emcy_code;
     fill_wheel(b, 0u, b->cfg.left_sign, now_us, &st->left);
@@ -952,6 +1099,28 @@ static bool zlac_pop(void *ctx, oamr_drive_fault_report_t *report)
     return true;
 }
 
+static void hold_session(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_co_hb_config_t hcfg = b->hb.cfg;
+
+    b->session_us = now_us;
+    b->session_generation += 1u;
+    b->hb_class = oamr_co_hb_init(&b->hb, &hcfg, now_us);
+    invalidate_feedback(b);
+    cfg_reset(b, OAMR_ZLAC_CFG_HELD);
+    (void)restart_readback(b, now_us);
+}
+
+void oamr_zlac_backend_set_transport_health(oamr_zlac_backend_t *b, bool start_failed,
+                                          bool error_passive, bool tx_failed)
+{
+    if (b != NULL && b->configured) {
+        b->bus_start_failed = start_failed;
+        b->bus_error_passive = error_passive;
+        b->bus_tx_failed = tx_failed;
+    }
+}
+
 void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *b, bool bus_off, uint64_t now_us)
 {
     if (b == NULL || !b->configured) {
@@ -960,13 +1129,12 @@ void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *b, bool bus_off, uint64_
     if (bus_off && !b->bus_off) {
         b->bus_off = true;
         b->bus_off_events += 1u;
-        invalidate_feedback(b);
+        hold_session(b, now_us);
         push_fault(b, OAMR_DRIVE_FAULT_BUS_OFF, now_us, 0u);
     } else if (!bus_off && b->bus_off) {
         b->bus_off = false;
         push_fault(b, OAMR_DRIVE_FAULT_BUS_RECOVERED, now_us, 0u);
-        cfg_reset(b, OAMR_ZLAC_CFG_HELD); /* no automatic re-write or NMT start */
-        (void)restart_readback(b, now_us);
+        hold_session(b, now_us);
     }
 }
 
@@ -992,11 +1160,15 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *b, const oamr_co_frame_t *f
         b->rx_rejected += 1u;
         return false;
     }
+    if (b->bus_off || now_us < b->session_us) {
+        return false;
+    }
     node = b->cfg.node_id;
     if (f->id == OAMR_CO_COB_SDO_TX_BASE + node) {
         if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING) {
             cfg_on_sdo(b, f, now_us);
-        } else {
+        } else if (now_us >= b->sched.sent_us &&
+                   now_us - b->sched.sent_us < b->cfg.sdo_timeout_us) {
             (void)oamr_co_upl_on_frame(&b->sched, f, now_us);
         }
         return true;
@@ -1004,15 +1176,9 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *b, const oamr_co_frame_t *f
     if (f->id == OAMR_CO_COB_HEARTBEAT_BASE + node) {
         uint32_t bootups_before = b->hb.bootups;
         (void)oamr_co_hb_on_frame(&b->hb, f, now_us);
-        if (b->hb.bootups != bootups_before && b->hb_seen_once) {
-            /* The drive restarted: its volatile state is gone. Read back again. */
+        if (b->hb.bootups != bootups_before) {
             push_fault(b, OAMR_DRIVE_FAULT_DRIVE_RESTART, now_us, 0u);
-            invalidate_feedback(b);
-            cfg_reset(b, OAMR_ZLAC_CFG_HELD); /* no automatic re-write or NMT start */
-            (void)restart_readback(b, now_us);
-        }
-        if (b->hb.seen) {
-            b->hb_seen_once = true;
+            hold_session(b, now_us);
         }
         return true;
     }

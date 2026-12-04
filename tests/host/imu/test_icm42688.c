@@ -27,6 +27,7 @@
 typedef struct {
     uint8_t regs[128];
     bool fail_all;
+    bool stuck_ready;
     int fail_after;    /* fail the n-th transfer from now (1-based); 0 = never */
     int transfers;
     bool ignore_writes_to;   /* simulate a register that does not stick */
@@ -46,6 +47,9 @@ static bool fake_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len)
         rx[0] = 0u;
         for (size_t i = 1; i < len; i++) {
             rx[i] = f->regs[(reg + i - 1u) & 0x7Fu];
+        }
+        if (reg == OAMR_ICM_REG_INT_STATUS && !f->stuck_ready) {
+            f->regs[reg] = 0u;
         }
     } else {
         for (size_t i = 1; i < len; i++) {
@@ -249,6 +253,21 @@ static void poll_path(void)
     CHECK(icm.counters.read_failures == 1u);
 }
 
+static void stuck_high_poll_does_not_produce_a_sample(void)
+{
+    fake_t f;
+    oamr_icm_spi_t spi;
+    fake_init(&f, &spi);
+    oamr_icm_t icm;
+    oamr_icm_config_t c = cfg_ok();
+    oamr_icm_sample_t sample;
+    CHECK(oamr_icm_init(&icm, &spi, &c) == OAMR_ICM_OK);
+    f.stuck_ready = true;
+    f.regs[OAMR_ICM_REG_INT_STATUS] = OAMR_ICM_DATA_RDY_INT;
+    CHECK(oamr_icm_poll(&icm, 10000u));
+    CHECK(!oamr_icm_take_sample(&icm, &sample));
+}
+
 int main(void)
 {
     RUN(scaling);
@@ -256,5 +275,6 @@ int main(void)
     RUN(init_ok_and_wrong_id);
     RUN(read_take_once);
     RUN(poll_path);
+    RUN(stuck_high_poll_does_not_produce_a_sample);
     return TEST_END();
 }

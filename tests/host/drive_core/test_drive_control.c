@@ -379,23 +379,41 @@ static void faults_forwarded_once_and_odometry_rebased(void)
     fb.counts.seq = 1u;
     drive_ticks(1, &now, true, cmd);
     fb.counts.seq = 2u;
+    fb.counts.sample_us = now - 1u;
     fb.counts.left = 4096;
     fb.counts.right = 4096;
     drive_ticks(1, &now, true, cmd);
     st = oamr_drive_control_status(&ctl);
     CHECK(fabs(st->pose.x_m - 2.0 * 3.141592653589793 * 0.098) < 1e-5);
+    CHECK(st->odometry_valid);
+    CHECK(st->odometry_sample_us == fb.counts.sample_us);
+    drive_ticks(1, &now, true, cmd);
+    CHECK(st->odometry_valid && st->odometry_sample_us == fb.counts.sample_us);
+    fb.counts.valid = false;
+    drive_ticks(1, &now, true, cmd);
+    CHECK(!st->odometry_valid);
+    fb.counts.valid = true; /* a duplicate cannot restore validity */
+    drive_ticks(1, &now, true, cmd);
+    CHECK(!st->odometry_valid);
     fb.pending[0].kind = OAMR_DRIVE_FAULT_DRIVE_RESTART;
     fb.pending[1].kind = OAMR_DRIVE_FAULT_HEARTBEAT_LOST;
     fb.n_pending = 2u;
+    drive_ticks(1, &now, true, cmd);
+    CHECK(!st->odometry_valid);
     fb.counts.seq = 3u;
     fb.counts.left = 2; /* counters restarted */
     fb.counts.right = 2;
     drive_ticks(1, &now, true, cmd);
-    CHECK(hc.faults == 2u && hc.last_fault == OAMR_DRIVE_FAULT_HEARTBEAT_LOST);
+    CHECK(st->odometry_valid);
+    fb.pending[0].kind = OAMR_DRIVE_FAULT_BUS_OFF;
+    fb.n_pending = 1u;
+    drive_ticks(1, &now, true, cmd);
+    CHECK(!st->odometry_valid);
+    CHECK(hc.faults == 3u && hc.last_fault == OAMR_DRIVE_FAULT_BUS_OFF);
     CHECK(fabs(st->pose.x_m - 2.0 * 3.141592653589793 * 0.098) < 1e-5); /* no backwards jump */
     drive_ticks(3, &now, true, cmd);
-    CHECK(hc.faults == 2u); /* edge, not level */
-    CHECK(st->faults_reported == 2u);
+    CHECK(hc.faults == 3u); /* edge, not level */
+    CHECK(st->faults_reported == 3u);
 }
 
 static void measured_twist_from_feedback(void)

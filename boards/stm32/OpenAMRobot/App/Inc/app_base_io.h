@@ -11,6 +11,7 @@
 #define APP_BASE_IO_H
 
 #include "oamr/base_status.h"
+#include "oamr/lift_aux.h"
 #include "stm32h7xx_hal.h"
 
 #include <stdbool.h>
@@ -20,8 +21,17 @@
 extern "C" {
 #endif
 
-void app_base_io_init(uint32_t reset_flags);
+bool app_base_io_init(uint32_t reset_flags);
 void app_base_io_poll(void);
+/* Foreground-only request for the trusted host integration. No default
+ * caller. An accepted request is queued and can expire before submission. */
+bool app_base_io_request_aux(bool light_on, uint8_t duty, bool getac_enable);
+oamr_lift_aux_report_t app_base_io_aux_report(void);
+#ifdef OAMR_BASE_UROS
+/* Called from PendSV, with higher-priority UART and CAN interrupts enabled. */
+void app_base_io_drive_service(void);
+extern volatile uint32_t app_base_io_max_control_interval_ms;
+#endif
 
 /* USART3 callbacks; only used with OAMR_BASE_UROS. */
 void app_base_io_uart_rx(UART_HandleTypeDef *huart);

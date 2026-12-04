@@ -22,7 +22,9 @@ enable_testing()
 set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 set(OAMR_STRICT -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wpedantic)
 
-add_library(oamr_lift_link STATIC ${REPO_ROOT}/firmware/lift_link/src/lift_link.c)
+add_library(oamr_lift_link STATIC
+    ${REPO_ROOT}/firmware/lift_link/src/lift_link.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_aux.c)
 target_include_directories(oamr_lift_link PUBLIC ${REPO_ROOT}/firmware/lift_link/include ${REPO_ROOT}/firmware/common/include)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oamr_lift_link PRIVATE ${OAMR_STRICT})

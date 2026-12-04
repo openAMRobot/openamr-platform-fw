@@ -488,6 +488,8 @@ static void heartbeat_loss_reported_and_disables(void)
     st = oamr_drive_control_status(&ctl);
     CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     drive_alive = false;
+    run_ticks(4, false, 0.0f, 0.0f); /* position expires before heartbeat */
+    CHECK(!st->odometry_valid);
     run_ticks(30, true, 0.3f, 0.0f); /* 600 ms > 300 ms */
     CHECK(fault_calls[OAMR_DRIVE_FAULT_HEARTBEAT_LOST] == 1u);
     CHECK(fault_calls[OAMR_DRIVE_FAULT_FEEDBACK_LOST] == 1u);
@@ -520,6 +522,10 @@ static void drive_restart_rereads_and_rebases(void)
     boot.data[0] = 0x00u;
     deliver(&boot);
     CHECK(zb.readback_restarts == restarts + 1u);
+    drive_tpdo = false;
+    run_ticks(1, false, 0.0f, 0.0f);
+    CHECK(!oamr_drive_control_status(&ctl)->odometry_valid);
+    drive_tpdo = true;
     pos[0] = 3; /* counters restart near zero */
     pos[1] = -3;
     run_ticks(1, false, 0.0f, 0.0f);
@@ -543,6 +549,7 @@ static void bus_off_and_recovery(void)
     mark = n_trace;
     run_ticks(5, true, 0.3f, 0.0f);
     CHECK(n_trace == mark); /* nothing sent while bus-off */
+    CHECK(!st->odometry_valid);
     CHECK(st->backend.bus_off);
     CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
     CHECK(fault_calls[OAMR_DRIVE_FAULT_BUS_OFF] == 1u);
@@ -552,6 +559,10 @@ static void bus_off_and_recovery(void)
     run_ticks(1, true, 0.3f, 0.0f);
     CHECK(fault_calls[OAMR_DRIVE_FAULT_BUS_RECOVERED] == 1u);
     CHECK(st->state == OAMR_DRIVE_STATE_DISABLED); /* until read-back matches again */
+    run_ticks(200, true, 0.3f, 0.0f);
+    CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+    CHECK(count_nonzero_rpdo(mark) == 0u);
+    CHECK(oamr_zlac_backend_reconfigure(&zb, now));
     run_ticks(200, true, 0.3f, 0.0f);
     CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
 }
@@ -654,10 +665,44 @@ static void bad_backend_config_rejected(void)
 static void tx_failure_counted(void)
 {
     bring_to_motion();
+    make_all_compare();
+    run_ticks(200, true, 0.3f, 0.0f);
+    CHECK(oamr_drive_control_status(&ctl)->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     tx_fail = true;
-    run_ticks(5, false, 0.0f, 0.0f);
-    CHECK(oamr_drive_control_status(&ctl)->backend.tx_failures >= 5u);
+    run_ticks(5, true, 0.3f, 0.0f);
+    const oamr_drive_status_t *st = oamr_drive_control_status(&ctl);
+    CHECK(st->backend.tx_failures >= 5u);
+    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
+    CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
     tx_fail = false;
+    unsigned mark = n_trace;
+    run_ticks(4, false, 0.0f, 0.0f);
+    CHECK(count_nonzero_rpdo(mark) == 0u);
+
+}
+
+static void transport_health_inhibits_and_requires_new_commands(void)
+{
+    bring_to_motion();
+    make_all_compare();
+    run_ticks(200, true, 0.3f, 0.0f);
+    const oamr_drive_status_t *st = oamr_drive_control_status(&ctl);
+    CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+    for (unsigned fault = 0u; fault < 3u; ++fault) {
+        oamr_zlac_backend_set_transport_health(&zb, fault == 0u, fault == 1u, fault == 2u);
+        unsigned mark = n_trace;
+        run_ticks(1, true, 0.3f, 0.0f);
+        CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
+        CHECK(st->backend.bus_start_failed == (fault == 0u));
+        CHECK(st->backend.bus_error_passive == (fault == 1u));
+        CHECK(st->backend.bus_tx_failed == (fault == 2u));
+        CHECK(!st->backend.bus_off);
+        oamr_zlac_backend_set_transport_health(&zb, false, false, false);
+        run_ticks(1, false, 0.0f, 0.0f);
+        CHECK(count_nonzero_rpdo(mark) == 0u);
+        run_ticks(1, true, 0.3f, 0.0f);
+        CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+    }
 }
 
 static void zd_profile_is_not_implemented(void)
@@ -720,6 +765,7 @@ int main(void)
     RUN(implausible_feedback_invalid);
     RUN(bad_backend_config_rejected);
     RUN(tx_failure_counted);
+    RUN(transport_health_inhibits_and_requires_new_commands);
     RUN(zd_profile_is_not_implemented);
     return TEST_END();
 }

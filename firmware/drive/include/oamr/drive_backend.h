@@ -70,6 +70,9 @@ typedef struct {
     uint16_t statusword;
     uint8_t cia402_state;
     bool bus_off;
+    bool bus_start_failed;
+    bool bus_error_passive;
+    bool bus_tx_failed;
     uint32_t drive_fault_code; /* vendor fault code word, 0 = none or unknown */
     bool emcy_active;
     uint16_t last_emcy_code;

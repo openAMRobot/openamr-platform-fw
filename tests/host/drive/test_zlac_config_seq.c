@@ -45,6 +45,9 @@ static unsigned n_trace;
 static oamr_co_frame_t answer;
 static bool have_answer;
 static bool silent;
+static bool hold_preop;
+static unsigned reject_start_attempts;
+static bool wrong_verify_width;
 static uint16_t abort_index; /* download to this index is aborted (0 = none) */
 static uint16_t
     ignore_index; /* download to this index is acked, value dropped */
@@ -118,8 +121,14 @@ static bool model_send(void *ctx, const oamr_co_frame_t *f) {
   }
   if (f->id == 0x000u && f->dlc == 2u && f->data[1] == NODE) {
     if (f->data[0] == 0x01u) {
+      if (reject_start_attempts > 0u) {
+        reject_start_attempts--;
+        return false;
+      }
       nmt_start_rx++;
-      nmt_state = 0x05u;
+      if (!hold_preop) {
+        nmt_state = 0x05u;
+      }
     } else if (f->data[0] == 0x80u) {
       nmt_preop_rx++;
       nmt_state = 0x7Fu;
@@ -142,6 +151,10 @@ static bool model_send(void *ctx, const oamr_co_frame_t *f) {
   }
   if (f->data[0] == 0x40u) {
     uint8_t n = (uint8_t)(4u - e->size);
+    if (wrong_verify_width && downloads_rx > 0u && index == 0x1601u && sub == 0u) {
+      n = 2u; /* the 8-bit count is returned as 16 bits */
+      wrong_verify_width = false;
+    }
     answer.data[0] = (uint8_t)(0x43u | (n << 2));
     answer.data[1] = f->data[1];
     answer.data[2] = f->data[2];
@@ -227,6 +240,9 @@ static void reset(void) {
   n_trace = 0;
   have_answer = false;
   silent = false;
+  hold_preop = false;
+  reject_start_attempts = 0u;
+  wrong_verify_width = false;
   abort_index = 0;
   ignore_index = 0;
   nmt_state = 0x7Fu;
@@ -382,7 +398,7 @@ static void factory_drive_written_verified_then_started(void) {
   nmt_state = 0x05u; /* drive reports operational: backend goes pre-op first */
   start_backend(&c);
   run_ms(5000);
-  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_STARTED);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
   CHECK(zb.readback == OAMR_DRIVE_READBACK_MATCH);
   CHECK(nmt_preop_rx == 1u);
   CHECK(nmt_start_rx == 1u);
@@ -481,6 +497,129 @@ static void verify_mismatch_fails(void) {
   CHECK(count_nmt(0x01u) == 0u);
 }
 
+static void preop_does_not_confirm_start(void) {
+  reset();
+  hold_preop = true;
+  oamr_zlac_config_t c = zcfg();
+  c.configure_drive = true;
+  c.start_drive_nmt = true;
+  c.rulings = test_rulings();
+  start_backend(&c);
+  run_ms(5000);
+  CHECK(nmt_start_rx > 0u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_TIMEOUT);
+  CHECK(zb.cfgseq.fail_reason == OAMR_ZLAC_CFG_FAIL_START_CONFIRM);
+  CHECK(count_nmt(0x01u) == 1u);
+}
+
+static void start_rejections_are_bounded(void) {
+  oamr_zlac_config_t c = zcfg();
+  c.configure_drive = true;
+  c.start_drive_nmt = true;
+  c.rulings = test_rulings();
+  reset();
+  reject_start_attempts = 10u;
+  start_backend(&c);
+  run_ms(5000);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_TIMEOUT);
+  CHECK(zb.cfgseq.fail_reason == OAMR_ZLAC_CFG_FAIL_TX);
+  CHECK(count_nmt(0x01u) == 3u && nmt_start_rx == 0u);
+
+  reset();
+  reject_start_attempts = 2u;
+  start_backend(&c);
+  run_ms(5000);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  CHECK(count_nmt(0x01u) == 3u && nmt_start_rx == 1u);
+}
+
+static void late_and_duplicate_heartbeat(void) {
+  reset();
+  hold_preop = true;
+  oamr_zlac_config_t c = zcfg();
+  c.configure_drive = true;
+  c.start_drive_nmt = true;
+  c.rulings = test_rulings();
+  start_backend(&c);
+  for (unsigned i = 0u; i < 5000u && nmt_start_rx == 0u; ++i) {
+    run_ms(1);
+  }
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_SUBMITTED);
+  const oamr_co_frame_t operational = {.id = 0x700u + NODE, .dlc = 1u,
+                                      .data = {0x05u}};
+  (void)oamr_zlac_backend_on_frame(&zb, &operational, now - 1u);
+  (void)oamr_zlac_backend_ops.poll(&zb, ++now);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_SUBMITTED);
+  now += 100000u;
+  (void)oamr_zlac_backend_on_frame(&zb, &operational, now);
+  (void)oamr_zlac_backend_on_frame(&zb, &operational, now);
+  (void)oamr_zlac_backend_ops.poll(&zb, now);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL && nmt_start_rx == 1u);
+}
+
+static void bootup_discards_outstanding_commissioning(void) {
+  const oamr_zlac_cfg_phase_t phases[] = {
+    OAMR_ZLAC_CFG_READING, OAMR_ZLAC_CFG_WAIT_PREOP, OAMR_ZLAC_CFG_WRITING,
+    OAMR_ZLAC_CFG_CONFIG_VERIFIED, OAMR_ZLAC_CFG_START_SUBMITTED,
+    OAMR_ZLAC_CFG_OPERATIONAL
+  };
+  for (unsigned i = 0u; i < sizeof(phases) / sizeof(phases[0]); ++i) {
+    reset();
+    oamr_zlac_config_t c = zcfg();
+    c.configure_drive = true;
+    c.start_drive_nmt = true;
+    c.rulings = test_rulings();
+    start_backend(&c);
+    for (unsigned t = 0u; t < 5000u && zb.cfgseq.phase != phases[i]; ++t) {
+      run_ms(1);
+    }
+    CHECK(zb.cfgseq.phase == phases[i]);
+    unsigned starts = nmt_start_rx;
+    unsigned downloads = downloads_rx;
+    nmt_state = 0u;
+    now += 1000u;
+    heartbeat();
+    CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_HELD);
+    CHECK(zb.readback == OAMR_DRIVE_READBACK_RUNNING && !zb.sw_valid && !zb.hb.seen);
+    /* A delayed capture from before the boot cannot refresh the session. */
+    const oamr_co_frame_t old_hb = {.id = 0x700u + NODE, .dlc = 1u, .data = {0x05u}};
+    (void)oamr_zlac_backend_on_frame(&zb, &old_hb, now - 1u);
+    CHECK(!zb.hb.seen);
+    nmt_state = 0x7Fu;
+    run_ms(1000);
+    CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_HELD);
+    CHECK(nmt_start_rx == starts && downloads_rx == downloads);
+  }
+}
+
+static void matching_low_bytes_with_wrong_width_fail(void) {
+  reset();
+  wrong_verify_width = true;
+  oamr_zlac_config_t c = zcfg();
+  c.configure_drive = true;
+  c.start_drive_nmt = true;
+  c.rulings = test_rulings();
+  start_backend(&c);
+  run_ms(5000);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_FAILED);
+  CHECK(zb.cfgseq.fail_index == 0x1601u && zb.cfgseq.fail_subindex == 0u);
+  CHECK(zb.cfgseq.fail_reason == OAMR_ZLAC_CFG_FAIL_VERIFY);
+}
+
+static void old_ack_cannot_complete_current_download(void) {
+  reset();
+  oamr_zlac_config_t c = zcfg();
+  c.configure_drive = true;
+  c.rulings = test_rulings();
+  start_backend(&c);
+  CHECK(run_until_writing(2000));
+  now += 1000u;
+  (void)oamr_zlac_backend_ops.poll(&zb, now);
+  CHECK(have_answer && answer.data[0] == 0x60u);
+  (void)oamr_zlac_backend_on_frame(&zb, &answer, now - 1u);
+  CHECK(zb.cfgseq.downloads_ok == 0u);
+}
+
 static void silent_drive_times_out(void) {
   reset();
   oamr_zlac_config_t c = zcfg();
@@ -524,7 +663,7 @@ static void restart_holds_until_reconfigure(void) {
   c.rulings = test_rulings();
   start_backend(&c);
   run_ms(5000);
-  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_STARTED && nmt_start_rx == 1u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL && nmt_start_rx == 1u);
   /* Drive power-cycles: volatile state lost, boot-up, pre-operational. */
   od_factory();
   nmt_state = 0x00u;
@@ -539,7 +678,7 @@ static void restart_holds_until_reconfigure(void) {
   /* Owner's recovery code asks again. */
   CHECK(oamr_zlac_backend_reconfigure(&zb, now));
   run_ms(5000);
-  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_STARTED && nmt_start_rx == 2u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL && nmt_start_rx == 2u);
   /* Bus-off and recovery also hold. */
   oamr_zlac_backend_set_bus_off(&zb, true, now);
   CHECK(!oamr_zlac_backend_reconfigure(&zb, now));
@@ -592,7 +731,7 @@ static void late_and_wrong_answers_counted(void) {
   (void)oamr_zlac_backend_on_frame(&zb, &f, now);
   CHECK(zb.cfgseq.late_or_wrong == before + 1u);
   run_ms(4000);
-  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_STARTED);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_CONFIG_VERIFIED);
   CHECK(count_nmt(0x01u) == 0u); /* start_drive_nmt off */
 }
 
@@ -602,6 +741,12 @@ int main(void) {
   RUN(open_rulings_never_start);
   RUN(write_abort_fails_no_start);
   RUN(verify_mismatch_fails);
+  RUN(preop_does_not_confirm_start);
+  RUN(start_rejections_are_bounded);
+  RUN(late_and_duplicate_heartbeat);
+  RUN(bootup_discards_outstanding_commissioning);
+  RUN(old_ack_cannot_complete_current_download);
+  RUN(matching_low_bytes_with_wrong_width_fail);
   RUN(silent_drive_times_out);
   RUN(mismatch_without_owner_value_fails);
   RUN(restart_holds_until_reconfigure);

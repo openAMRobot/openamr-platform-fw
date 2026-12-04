@@ -35,3 +35,20 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_icm42688 PRIVATE ${OAMR_STRICT} -Wno-float-equal)
 endif()
 add_test(NAME test_icm42688 COMMAND test_icm42688)
+
+set(BOARD "${REPO_ROOT}/boards/stm32/OpenAMRobot")
+add_executable(test_app_imu test_app_imu.c "${BOARD}/App/Src/app_imu.c")
+target_include_directories(test_app_imu PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/fakes"
+    "${BOARD}/App/Inc"
+    "${REPO_ROOT}/firmware/base_status/include"
+    "${REPO_ROOT}/firmware/common/include"
+    "${REPO_ROOT}/firmware/drive/include"
+    "${REPO_ROOT}/firmware/drive_core/include"
+    "${REPO_ROOT}/firmware/lift_link/include")
+target_link_libraries(test_app_imu PRIVATE oamr_imu)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_app_imu PRIVATE ${OAMR_STRICT})
+endif()
+add_test(NAME test_app_imu COMMAND test_app_imu)

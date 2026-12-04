@@ -8,6 +8,7 @@
 # tools/uros/build_libmicroros.sh. OFF keeps Evans's USART3 diagnostics.
 add_library(oamr_base_io STATIC
     ${OAMR_FIRMWARE_ROOT}/lift_link/src/lift_link.c
+    ${OAMR_FIRMWARE_ROOT}/lift_link/src/lift_aux.c
     ${OAMR_FIRMWARE_ROOT}/base_status/src/base_status.c
 )
 target_include_directories(oamr_base_io PUBLIC
@@ -28,6 +29,13 @@ if(NOT OAMR_GIT_DESCRIBE)
     set(OAMR_GIT_DESCRIBE "unknown")
 endif()
 
+set(OAMR_USART3_LAB_BAUD "115200" CACHE STRING "USART3 ST-LINK VCP baud rate")
+if(NOT OAMR_USART3_LAB_BAUD MATCHES "^[1-9][0-9]+$")
+    message(FATAL_ERROR "OAMR_USART3_LAB_BAUD must be a positive decimal baud rate")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    OAMR_USART3_LAB_BAUD=${OAMR_USART3_LAB_BAUD})
+
 option(OAMR_BASE_UROS "micro-ROS node on USART3 (replaces the diagnostics stream)" OFF)
 set(OAMR_UROS_DIR "" CACHE PATH "Output directory of tools/uros/build_libmicroros.sh")
 if(OAMR_BASE_UROS)
@@ -44,6 +52,7 @@ if(OAMR_BASE_UROS)
     # defined before newlib is scanned.
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/uros_platform.c)
     file(GLOB _uros_inc LIST_DIRECTORIES true "${OAMR_UROS_DIR}/include/*")
+    target_compile_definitions(oamr_uros PRIVATE OAMR_UROS_LAB_SERIAL_BUDGET=1)
     target_include_directories(oamr_uros PUBLIC ${OAMR_FIRMWARE_ROOT}/uros/include)
     target_include_directories(oamr_uros SYSTEM PUBLIC ${OAMR_UROS_DIR}/include ${_uros_inc})
     target_link_libraries(oamr_uros PUBLIC oamr_base_io ${OAMR_UROS_DIR}/libmicroros.a)

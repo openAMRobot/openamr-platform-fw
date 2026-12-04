@@ -22,6 +22,9 @@
 #include "stm32h7xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#ifdef OAMR_BASE_UROS
+#include "app_base_io.h"
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -147,6 +150,9 @@ void PendSV_Handler(void)
 
   /* USER CODE END PendSV_IRQn 0 */
   /* USER CODE BEGIN PendSV_IRQn 1 */
+#ifdef OAMR_BASE_UROS
+  app_base_io_drive_service();
+#endif
 
   /* USER CODE END PendSV_IRQn 1 */
 }
@@ -161,6 +167,9 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
+#ifdef OAMR_BASE_UROS
+  SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+#endif
 
   /* USER CODE END SysTick_IRQn 1 */
 }

@@ -72,6 +72,7 @@ typedef struct {
     FDCAN_TxHeaderTypeDef tx_header;
     uint8_t tx_data[8];
     uint32_t tx_free;
+    bool simulate_tx_fifo;
 } fake_bus_t;
 
 FDCAN_HandleTypeDef hfdcan1;
@@ -164,15 +165,15 @@ static void initialize_adapter(void)
     hfdcan1.Init.RxFifo0ElmtSize = FDCAN_DATA_BYTES_8;
     hfdcan2.Init.RxFifo0ElmtSize = FDCAN_DATA_BYTES_8;
     hfdcan3.Init.RxFifo0ElmtSize = FDCAN_DATA_BYTES_8;
-    hfdcan1.Init.TxFifoQueueElmtsNbr = 8u;
+    hfdcan1.Init.TxFifoQueueElmtsNbr = 4u;
     hfdcan2.Init.TxFifoQueueElmtsNbr = 8u;
-    hfdcan3.Init.TxFifoQueueElmtsNbr = 0u;
+    hfdcan3.Init.TxFifoQueueElmtsNbr = 4u;
     hfdcan1.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
     hfdcan2.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
     hfdcan3.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
     hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
     hfdcan2.Init.Mode = FDCAN_MODE_NORMAL;
-    hfdcan3.Init.Mode = FDCAN_MODE_BUS_MONITORING;
+    hfdcan3.Init.Mode = FDCAN_MODE_NORMAL;
     hfdcan1.Init.NominalPrescaler = 6u;
     hfdcan2.Init.NominalPrescaler = 12u;
     hfdcan3.Init.NominalPrescaler = 6u;
@@ -492,6 +493,13 @@ HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(
     call = &calls[call_count - 1u];
     call->argument[0] = header->Identifier;
     call->argument[1] = header->DataLength;
+    if (fake->simulate_tx_fifo) {
+        if (fake->tx_free == 0u) {
+            hfdcan->ErrorCode = HAL_FDCAN_ERROR_FIFO_FULL;
+            return HAL_ERROR;
+        }
+        --fake->tx_free;
+    }
     return fake->tx_status;
 }
 
@@ -504,9 +512,6 @@ uint32_t HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef *hfdcan)
 
 static void common_initialization_order_filters_and_notifications(void)
 {
-    static const call_type_t monitor_order[] = {
-        CALL_FILTER, CALL_GLOBAL, CALL_LINES, CALL_START, CALL_NOTIFY
-    };
     static const call_type_t tx_order[] = {
         CALL_FILTER, CALL_GLOBAL, CALL_LINES, CALL_START, CALL_NOTIFY, CALL_NOTIFY
     };
@@ -517,16 +522,12 @@ static void common_initialization_order_filters_and_notifications(void)
     initialize_adapter();
     for (bus_index = 0u; bus_index < TEST_BUS_COUNT; ++bus_index) {
         const fake_bus_t *fake = &fake_buses[bus_index];
-        const bool has_tx = bus_index != (size_t)FDCAN_ADAPTER_FDCAN3;
-        const call_type_t *order = has_tx ? tx_order : monitor_order;
-        const size_t order_count = has_tx ?
-            sizeof(tx_order) / sizeof(tx_order[0]) :
-            sizeof(monitor_order) / sizeof(monitor_order[0]);
+        const size_t order_count = sizeof(tx_order) / sizeof(tx_order[0]);
         size_t order_index;
 
         for (order_index = 0u; order_index < order_count; ++order_index) {
             CHECK(calls[call_index].bus == (fdcan_adapter_bus_t)bus_index);
-            CHECK(calls[call_index].type == order[order_index]);
+            CHECK(calls[call_index].type == tx_order[order_index]);
             ++call_index;
         }
         CHECK(fake->filter.FilterIndex == 0u);
@@ -537,8 +538,8 @@ static void common_initialization_order_filters_and_notifications(void)
         CHECK(fake->reject_remote_ext == FDCAN_REJECT_REMOTE);
         CHECK(fake->interrupt_line == FDCAN_INTERRUPT_LINE0);
         CHECK(fake->interrupt_lines ==
-              (TEST_NOTIFICATION_MASK | (has_tx ? TEST_TX_MASK : 0u)));
-        CHECK(fake->notification_calls == (has_tx ? 2u : 1u));
+              (TEST_NOTIFICATION_MASK | TEST_TX_MASK));
+        CHECK(fake->notification_calls == 2u);
         CHECK(fake->start_calls == 1u);
         CHECK(fake->stop_calls == 0u);
         CHECK(fake->tx_calls == 0u);
@@ -546,16 +547,18 @@ static void common_initialization_order_filters_and_notifications(void)
         CHECK(diagnostics.started);
         CHECK(diagnostics.start_errors == 0u);
     }
-    CHECK(call_index == 17u);
+    CHECK(call_index == 18u);
 
     CHECK(calls[4].argument[0] == TEST_NOTIFICATION_MASK);
     CHECK(calls[4].argument[1] == 0u);
     CHECK(calls[5].argument[0] == TEST_TX_MASK);
-    CHECK(calls[5].argument[1] == UINT32_C(0xff));
+    CHECK(calls[5].argument[1] == UINT32_C(0x0f));
     CHECK(calls[10].argument[0] == TEST_NOTIFICATION_MASK);
     CHECK(calls[10].argument[1] == 0u);
     CHECK(calls[11].argument[0] == TEST_TX_MASK);
     CHECK(calls[11].argument[1] == UINT32_C(0xff));
+    CHECK(calls[17].argument[0] == TEST_TX_MASK);
+    CHECK(calls[17].argument[1] == UINT32_C(0x0f));
 }
 
 static void fdcan2_filter_is_exact_extended_mask_to_fifo0(void)
@@ -578,7 +581,7 @@ static void fdcan2_filter_is_exact_extended_mask_to_fifo0(void)
     CHECK(hfdcan2.Init.ExtFiltersNbr == 1u);
 }
 
-static void fdcan3_is_diagnostic_standard_receiver_only(void)
+static void fdcan3_keeps_standard_rx_filter_and_enables_tx_notifications(void)
 {
     size_t index;
 
@@ -592,13 +595,12 @@ static void fdcan3_is_diagnostic_standard_receiver_only(void)
         CHECK(fake_buses[index].filter.FilterID1 == 0u);
         CHECK(fake_buses[index].filter.FilterID2 == UINT32_C(0x7ff));
         CHECK(fake_buses[index].non_matching_ext == FDCAN_REJECT);
-        CHECK(handles[index]->Init.Mode == FDCAN_MODE_BUS_MONITORING);
-        CHECK(handles[index]->Init.TxFifoQueueElmtsNbr == 0u);
-        CHECK((fake_buses[index].interrupt_lines & TEST_TX_MASK) == 0u);
-        CHECK(fake_buses[index].notification_calls == 1u);
+        CHECK(handles[index]->Init.Mode == FDCAN_MODE_NORMAL);
+        CHECK(handles[index]->Init.TxFifoQueueElmtsNbr == 4u);
+        CHECK((fake_buses[index].interrupt_lines & TEST_TX_MASK) == TEST_TX_MASK);
+        CHECK(fake_buses[index].notification_calls == 2u);
         CHECK(fake_buses[index].tx_calls == 0u);
     }
-    /* There is deliberately no FDCAN3 TX application API. */
 }
 
 static bool drive_filter_accepts(const FDCAN_FilterTypeDef *f, uint32_t id)
@@ -718,9 +720,8 @@ static void corrected_message_ram_word_layout_is_bounded(void)
         const uint32_t words = ram_layout_words((fdcan_adapter_bus_t)index);
 
         CHECK(start == expected_offsets[index]);
-        /* 1 std filter word (FDCAN2: 2 ext), 16 RX and 8 TX elements of 4 words;
-         * FDCAN3 has no TX elements. */
-        static const uint32_t expected_words[TEST_BUS_COUNT] = {97u, 98u, 65u};
+        /* 1 std filter word (FDCAN2: 2 ext), 16 RX and 4 TX elements of 4 words (FDCAN2 has 8 TX). */
+        static const uint32_t expected_words[TEST_BUS_COUNT] = {81u, 98u, 81u};
         CHECK(words == expected_words[index]);
         CHECK(start <= 2560u);
         CHECK(words <= 2560u - start);
@@ -954,7 +955,7 @@ static void daly_tx_reports_busy_full_and_hal_failure(void)
     CHECK(fake_buses[FDCAN_ADAPTER_FDCAN2].tx_calls == 3u);
 }
 
-static void tx_callbacks_are_scoped_to_fdcan2_and_nonzero_indices(void)
+static void tx_callbacks_keep_bus_and_buffer_outcomes_separate(void)
 {
     fdcan_adapter_diagnostics_t diagnostics;
 
@@ -971,6 +972,31 @@ static void tx_callbacks_are_scoped_to_fdcan2_and_nonzero_indices(void)
     get_diagnostics(FDCAN_ADAPTER_FDCAN2, &diagnostics);
     CHECK(diagnostics.tx_complete == 1u);
     CHECK(diagnostics.tx_aborted == 1u);
+}
+
+static void fdcan3_four_slot_queue_separates_admission_completion_and_abort(void)
+{
+    oamr_can_frame_t frame = {.id = 0x310u, .id_type = OAMR_CAN_ID_STANDARD,
+                              .dlc = 3u, .data = {1u, 70u, 1u}};
+    fdcan_adapter_diagnostics_t drive, aux;
+    initialize_adapter();
+    fake_buses[FDCAN_ADAPTER_FDCAN3].simulate_tx_fifo = true;
+    fake_buses[FDCAN_ADAPTER_FDCAN3].tx_free = hfdcan3.Init.TxFifoQueueElmtsNbr;
+    for (unsigned slot = 0u; slot < 4u; ++slot) {
+        CHECK(fdcan_adapter_send_aux_frame(&frame) == OAMR_STATUS_OK);
+    }
+    CHECK(fdcan_adapter_send_aux_frame(&frame) == OAMR_STATUS_OVERFLOW);
+    get_diagnostics(FDCAN_ADAPTER_FDCAN3, &aux);
+    CHECK(aux.tx_submitted == 4u && aux.tx_complete == 0u && aux.tx_aborted == 0u);
+    fdcan_adapter_tx_complete(&hfdcan3, 0x5u);
+    fdcan_adapter_tx_aborted(&hfdcan3, 0xau);
+    get_diagnostics(FDCAN_ADAPTER_FDCAN3, &aux);
+    get_diagnostics(FDCAN_ADAPTER_FDCAN1, &drive);
+    CHECK(aux.tx_submitted == 4u && aux.tx_complete == 2u && aux.tx_aborted == 2u);
+    CHECK(drive.tx_submitted == 0u && drive.tx_complete == 0u && drive.tx_aborted == 0u);
+    frame.id = 0x210u;
+    CHECK(fdcan_adapter_send_aux_frame(&frame) == OAMR_STATUS_INVALID);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_calls == 5u);
 }
 
 static void failed_notification_start_stops_bus_and_isolates_other_buses(void)
@@ -1078,11 +1104,26 @@ static void receive_and_diagnostics_restore_primask(void)
     CHECK(fdcan_test_primask == 0u);
 }
 
+static void receive_capture_continues_across_hal_tick_rollover(void)
+{
+    oamr_can_frame_t before, after;
+    initialize_adapter();
+    fake_now_ms = UINT32_MAX;
+    inject_standard(FDCAN_ADAPTER_FDCAN1, 0x181u, 8u, 0x10u);
+    fdcan_adapter_rx_fifo0(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &before) == OAMR_STATUS_OK);
+    fake_now_ms = 1u;
+    inject_standard(FDCAN_ADAPTER_FDCAN1, 0x181u, 8u, 0x20u);
+    fdcan_adapter_rx_fifo0(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &after) == OAMR_STATUS_OK);
+    CHECK(after.timestamp_us == before.timestamp_us + 2000u);
+}
+
 int main(void)
 {
     RUN(common_initialization_order_filters_and_notifications);
     RUN(fdcan2_filter_is_exact_extended_mask_to_fifo0);
-    RUN(fdcan3_is_diagnostic_standard_receiver_only);
+    RUN(fdcan3_keeps_standard_rx_filter_and_enables_tx_notifications);
     RUN(fdcan1_accepts_node1_cobids_only);
     RUN(fdcan1_drive_tx_path);
     RUN(fdcan1_tx_refused_in_bus_monitoring);
@@ -1095,12 +1136,14 @@ int main(void)
     RUN(rx_hal_error_does_not_enqueue_or_unbind_drain);
     RUN(daly_tx_copies_exact_classical_extended_request);
     RUN(daly_tx_reports_busy_full_and_hal_failure);
-    RUN(tx_callbacks_are_scoped_to_fdcan2_and_nonzero_indices);
+    RUN(tx_callbacks_keep_bus_and_buffer_outcomes_separate);
+    RUN(fdcan3_four_slot_queue_separates_admission_completion_and_abort);
     RUN(failed_notification_start_stops_bus_and_isolates_other_buses);
     RUN(bus_off_immediately_gates_normal_daly_tx);
     RUN(recovery_restarts_at_exact_100_ms_without_early_attempt);
     RUN(successful_restart_reopens_transport_tx_not_safety);
     RUN(receive_and_diagnostics_restore_primask);
+    RUN(receive_capture_continues_across_hal_tick_rollover);
 
     return TEST_END();
 }
