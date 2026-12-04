@@ -45,6 +45,7 @@ add_library(oamr_common STATIC
     ${OAMR_FIRMWARE_ROOT}/common/src/freshness.c
     ${OAMR_FIRMWARE_ROOT}/common/src/bounded_queue.c
     ${OAMR_FIRMWARE_ROOT}/transport/src/fdcan_recovery.c
+    ${OAMR_FIRMWARE_ROOT}/transport/src/can_tx_queue.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/reset_cause.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/fault_record.c
     ${OAMR_FIRMWARE_ROOT}/diagnostics/src/diagnostic_tx.c
@@ -58,6 +59,7 @@ target_include_directories(oamr_common PUBLIC
 )
 add_library(oamr_sensor_bridge STATIC
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/mb7060.c
+    ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/maxsonar_profile.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/tfluna.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/sensor_scheduler.c
     ${OAMR_FIRMWARE_ROOT}/sensor_bridge/src/dma_cursor.c

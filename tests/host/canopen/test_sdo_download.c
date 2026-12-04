@@ -29,10 +29,47 @@ static void sdo_download_codec_only(void)
     CHECK(!oamr_co_sdo_encode_download_expedited(5, 0x2FFF, 1, 0, 4, NULL));
 }
 
+static void sdo_download_response_decode(void)
+{
+    oamr_co_frame_t f;
+    uint32_t code = 0;
+    memset(&f, 0, sizeof(f));
+    f.id = 0x585u;
+    f.dlc = 8;
+    const uint8_t ok[8] = {0x60, 0xFF, 0x2F, 0x01, 0, 0, 0, 0};
+    memcpy(f.data, ok, 8);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, &code), OAMR_CO_SDO_DL_OK);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 2, &code),
+             OAMR_CO_SDO_DL_WRONG_OBJECT);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 6, 0x2FFF, 1, &code),
+             OAMR_CO_SDO_DL_NOT_FOR_US);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(NULL, 5, 0x2FFF, 1, &code),
+             OAMR_CO_SDO_DL_NOT_FOR_US);
+    f.extended = true;
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, &code),
+             OAMR_CO_SDO_DL_NOT_FOR_US);
+    f.extended = false;
+    f.dlc = 4;
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, &code),
+             OAMR_CO_SDO_DL_MALFORMED);
+    f.dlc = 8;
+    f.data[0] = 0x43; /* an upload answer is not a download answer */
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, &code),
+             OAMR_CO_SDO_DL_UNEXPECTED_CS);
+    const uint8_t ab[8] = {0x80, 0xFF, 0x2F, 0x01, 0x30, 0x00, 0x09, 0x06};
+    memcpy(f.data, ab, 8);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, &code), OAMR_CO_SDO_DL_ABORT);
+    CHECK_EQ(code, 0x06090030u);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFF, 1, NULL), OAMR_CO_SDO_DL_ABORT);
+    CHECK_EQ(oamr_co_sdo_decode_download_response(&f, 5, 0x2FFE, 1, &code),
+             OAMR_CO_SDO_DL_WRONG_OBJECT);
+}
+
 int main(void)
 {
     static const th_case cases[] = {
         {"sdo_download_codec_only", sdo_download_codec_only},
+        {"sdo_download_response_decode", sdo_download_response_decode},
     };
     return th_run("sdo_download", cases, sizeof(cases) / sizeof(cases[0]));
 }

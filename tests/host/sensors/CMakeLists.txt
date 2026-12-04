@@ -39,6 +39,7 @@ endfunction()
 
 add_library(oamr_sensor_bridge STATIC
     ../../../firmware/sensor_bridge/src/mb7060.c
+    ../../../firmware/sensor_bridge/src/maxsonar_profile.c
     ../../../firmware/sensor_bridge/src/tfluna.c
     ../../../firmware/sensor_bridge/src/sensor_scheduler.c
     ../../../firmware/sensor_bridge/src/dma_cursor.c
@@ -58,6 +59,7 @@ function(oamr_add_host_test target)
 endfunction()
 
 oamr_add_host_test(test_mb7060 test_mb7060.c)
+oamr_add_host_test(test_maxsonar_profile test_maxsonar_profile.c)
 oamr_add_host_test(test_tfluna test_tfluna.c)
 oamr_add_host_test(test_sensor_scheduler test_sensor_scheduler.c)
 oamr_add_host_test(test_mb7060_adapter

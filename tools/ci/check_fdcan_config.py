@@ -40,7 +40,7 @@ def main() -> int:
         if value("RxFifo0ElmtsNbr") != 16:
             errors.append(f"FDCAN{bus} unexpected RX FIFO capacity")
         tx = value("TxFifoQueueElmtsNbr")
-        expected_tx = 8 if bus == 2 else 0
+        expected_tx = 8  # FDCAN1/3 normal mode with TX FIFO (firmware owner to approve)
         if tx != expected_tx:
             errors.append(f"FDCAN{bus} TX capacity {tx}, expected {expected_tx}")
         # Current 8-byte RX/TX elements: std 1, ext 2, RX 18, TX 18 words each.

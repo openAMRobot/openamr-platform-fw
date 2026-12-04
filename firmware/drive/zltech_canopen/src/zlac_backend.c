@@ -3,6 +3,8 @@
 
 #include "oamr/co_cobid.h"
 #include "oamr/co_nmt_emcy.h"
+#include "oamr/co_sdo.h"
+#include "oamr/co_sdo_download.h"
 #include "oamr/zlac_telemetry.h"
 
 #include <math.h>
@@ -10,6 +12,9 @@
 #include <string.h>
 
 #define ZLAC_NO_FIRST_BAD 0xFFu
+/* CiA 301 NMT command specifiers (000h, DLC 2: specifier, node id). */
+#define ZLAC_NMT_START_REMOTE 0x01u
+#define ZLAC_NMT_ENTER_PRE_OPERATIONAL 0x80u
 
 const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result)
 {
@@ -26,6 +31,26 @@ const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result)
         return "UNVERIFIED";
     case OAMR_ZLAC_PIN_RESULT_PENDING:
         return "PENDING";
+    case OAMR_ZLAC_PIN_RESULT_REPORTED:
+        return "REPORTED";
+    default:
+        return "unknown";
+    }
+}
+
+const char *oamr_zlac_cfg_phase_name(oamr_zlac_cfg_phase_t phase)
+{
+    switch (phase) {
+    case OAMR_ZLAC_CFG_READING:
+        return "READING";
+    case OAMR_ZLAC_CFG_WRITING:
+        return "WRITING";
+    case OAMR_ZLAC_CFG_STARTED:
+        return "STARTED";
+    case OAMR_ZLAC_CFG_FAILED:
+        return "FAILED";
+    case OAMR_ZLAC_CFG_HELD:
+        return "HELD";
     default:
         return "unknown";
     }
@@ -85,7 +110,8 @@ static bool zlac_send(void *ctx, const oamr_co_frame_t *frame)
     return ok;
 }
 
-/* Every SDO request goes through here: only initiate-upload (40h) passes. */
+/* Every request of the read-back scheduler goes through here: only
+ * initiate-upload (40h) passes. Downloads are sent only by cfg_send_current. */
 static bool zlac_send_sdo(void *ctx, const oamr_co_frame_t *frame)
 {
     oamr_zlac_backend_t *b = (oamr_zlac_backend_t *)ctx;
@@ -148,6 +174,97 @@ static oamr_status_t restart_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     return OAMR_STATUS_OK;
 }
 
+static bool size_valid(uint8_t size)
+{
+    return size == 1u || size == 2u || size == 4u;
+}
+
+static uint32_t size_mask(uint8_t size)
+{
+    return size >= 4u ? 0xFFFFFFFFu : ((1u << (8u * size)) - 1u);
+}
+
+static bool ruled_value_valid(const oamr_zlac_ruled_value_t *v)
+{
+    return !v->enabled || (size_valid(v->size) && (v->value & ~size_mask(v->size)) == 0u);
+}
+
+static bool rulings_valid(const oamr_zlac_rulings_t *r)
+{
+    return ruled_value_valid(&r->comm_loss_ms) && ruled_value_valid(&r->heartbeat_ms) &&
+           ruled_value_valid(&r->x0_stop_reaction) && ruled_value_valid(&r->x0_function) &&
+           (r->statusword_size == 0u || r->statusword_size == 2u || r->statusword_size == 4u) &&
+           (r->speed_resolution_subindex == 0u ||
+            ((r->speed_resolution_subindex == 5u || r->speed_resolution_subindex == 6u) &&
+             size_valid(r->speed_resolution_size) &&
+             (r->speed_resolution_value & ~size_mask(r->speed_resolution_size)) == 0u));
+}
+
+static void rule_write(oamr_zlac_pin_t *pin, const oamr_zlac_ruled_value_t *v)
+{
+    if (v->enabled) {
+        pin->kind = OAMR_ZLAC_PIN_COMPARE;
+        pin->size = v->size;
+        pin->mask = size_mask(v->size);
+        pin->expected = v->value;
+        pin->write = true;
+    }
+}
+
+/* Apply the named ruling options to the private copy of the pinned table.
+ * Entries are found by index and sub-index; an option for an entry that is
+ * not PENDING in the table is ignored (the ruling is already in the table). */
+static void apply_rulings(oamr_zlac_backend_t *b)
+{
+    const oamr_zlac_rulings_t *r = &b->cfg.rulings;
+    uint8_t i;
+
+    for (i = 0u; i < b->n_pins; ++i) {
+        oamr_zlac_pin_t *pin = &b->pin_table[i];
+        if (pin->kind != OAMR_ZLAC_PIN_PENDING) {
+            continue;
+        }
+        if (pin->index == 0x2000u && pin->subindex == 0u) {
+            rule_write(pin, &r->comm_loss_ms);
+        } else if (pin->index == 0x1017u && pin->subindex == 0u) {
+            rule_write(pin, &r->heartbeat_ms);
+        } else if (pin->index == 0x2026u && pin->subindex == 3u) {
+            rule_write(pin, &r->x0_stop_reaction);
+        } else if (pin->index == 0x2030u && pin->subindex == 2u) {
+            rule_write(pin, &r->x0_function);
+        } else if (pin->index == 0x6041u && pin->subindex == 0u && r->statusword_size != 0u) {
+            pin->kind = OAMR_ZLAC_PIN_COMPARE; /* width only: every value matches */
+            pin->size = r->statusword_size;
+            pin->mask = 0u;
+            pin->expected = 0u;
+        } else if (pin->index == 0x2026u && (pin->subindex == 5u || pin->subindex == 6u) &&
+                   r->speed_resolution_subindex != 0u) {
+            if (pin->subindex == r->speed_resolution_subindex) {
+                pin->kind = OAMR_ZLAC_PIN_COMPARE;
+                pin->size = r->speed_resolution_size;
+                pin->mask = size_mask(r->speed_resolution_size);
+                pin->expected = r->speed_resolution_value;
+            } else {
+                pin->kind = OAMR_ZLAC_PIN_REPORT;
+            }
+        }
+    }
+}
+
+static void cfg_reset(oamr_zlac_backend_t *b, oamr_zlac_cfg_phase_t phase)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+
+    c->phase = phase;
+    c->n_steps = 0u;
+    c->step = 0u;
+    c->verifying = false;
+    c->outstanding = false;
+    c->attempt = 0u;
+    c->write_rounds = 0u;
+    c->decided_cycle = 0u;
+}
+
 static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
 {
     oamr_zlac_backend_t *b = (oamr_zlac_backend_t *)ctx;
@@ -163,12 +280,21 @@ static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
     if (!config_valid(cfg)) {
         return OAMR_STATUS_INVALID;
     }
-    b->cfg = *cfg;
-    b->pins = oamr_zlac_pinned_table(&b->n_pins);
-    if (b->n_pins == 0u || b->n_pins > OAMR_ZLAC_PINNED_MAX ||
-        b->n_pins > OAMR_CO_UPL_MAX_ENTRIES) {
+    if (!rulings_valid(&cfg->rulings)) {
         return OAMR_STATUS_INVALID;
     }
+    b->cfg = *cfg;
+    {
+        const oamr_zlac_pin_t *table = oamr_zlac_pinned_table(&b->n_pins);
+        if (b->n_pins == 0u || b->n_pins > OAMR_ZLAC_PINNED_MAX ||
+            b->n_pins > OAMR_CO_UPL_MAX_ENTRIES) {
+            return OAMR_STATUS_INVALID;
+        }
+        (void)memcpy(b->pin_table, table, (size_t)b->n_pins * sizeof(table[0]));
+    }
+    apply_rulings(b);
+    b->pins = b->pin_table;
+    cfg_reset(b, OAMR_ZLAC_CFG_READING);
     for (i = 0u; i < b->n_pins; ++i) {
         b->objects[i].index = b->pins[i].index;
         b->objects[i].subindex = b->pins[i].subindex;
@@ -190,7 +316,17 @@ static oamr_status_t zlac_configure(void *ctx, uint64_t now_us)
     if (b == NULL || !b->configured) {
         return OAMR_STATUS_INVALID;
     }
+    cfg_reset(b, OAMR_ZLAC_CFG_READING);
     return restart_readback(b, now_us);
+}
+
+bool oamr_zlac_backend_reconfigure(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    if (b == NULL || !b->configured || b->bus_off) {
+        return false;
+    }
+    cfg_reset(b, OAMR_ZLAC_CFG_READING);
+    return restart_readback(b, now_us) == OAMR_STATUS_OK;
 }
 
 static oamr_zlac_pin_result_t evaluate_pin(const oamr_zlac_backend_t *b, uint8_t i,
@@ -213,7 +349,9 @@ static oamr_zlac_pin_result_t evaluate_pin(const oamr_zlac_backend_t *b, uint8_t
         r->value = s->value;
         r->size = s->size;
     }
-    if (pin->kind != OAMR_ZLAC_PIN_COMPARE) {
+    if (pin->kind == OAMR_ZLAC_PIN_REPORT) {
+        r->result = OAMR_ZLAC_PIN_RESULT_REPORTED;
+    } else if (pin->kind != OAMR_ZLAC_PIN_COMPARE) {
         r->result = OAMR_ZLAC_PIN_RESULT_PENDING;
     } else if (!fresh) {
         r->result = OAMR_ZLAC_PIN_RESULT_UNVERIFIED;
@@ -247,6 +385,7 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     for (i = 0u; i < b->n_pins; ++i) {
         switch (evaluate_pin(b, i, now_us, &b->pin_reports[i])) {
         case OAMR_ZLAC_PIN_RESULT_MATCH:
+        case OAMR_ZLAC_PIN_RESULT_REPORTED:
             break;
         case OAMR_ZLAC_PIN_RESULT_MISMATCH:
         case OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH:
@@ -311,6 +450,281 @@ static bool wheel_valid(const oamr_zlac_backend_t *b, uint8_t w, uint64_t now_us
     return rpm <= b->cfg.max_feedback_rpm;
 }
 
+/* ---- Configuration sequence (options configure_drive, start_drive_nmt) ---- */
+
+static bool send_nmt(oamr_zlac_backend_t *b, uint8_t specifier)
+{
+    oamr_co_frame_t f;
+
+    (void)memset(&f, 0, sizeof(f));
+    f.id = OAMR_CO_COB_NMT;
+    f.dlc = 2u;
+    f.data[0] = specifier;
+    f.data[1] = b->cfg.node_id;
+    return zlac_send(b, &f);
+}
+
+static void cfg_fail(oamr_zlac_backend_t *b, uint8_t reason, uint16_t index, uint8_t sub,
+                     uint32_t abort_code, uint32_t read_value, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+
+    c->phase = OAMR_ZLAC_CFG_FAILED;
+    c->outstanding = false;
+    c->failures += 1u;
+    c->fail_reason = reason;
+    c->fail_index = index;
+    c->fail_subindex = sub;
+    c->fail_abort_code = abort_code;
+    c->fail_read_value = read_value;
+    push_fault(b, OAMR_DRIVE_FAULT_READBACK, now_us, ((uint32_t)index << 8) | (uint32_t)sub);
+}
+
+static bool is_pdo_map(uint16_t index)
+{
+    return (index >= 0x1600u && index <= 0x17FFu) || (index >= 0x1A00u && index <= 0x1BFFu);
+}
+
+static bool add_step(oamr_zlac_cfg_state_t *c, uint16_t index, uint8_t sub, uint8_t size,
+                     uint32_t value)
+{
+    if (c->n_steps >= OAMR_ZLAC_MAX_WRITE_STEPS) {
+        return false;
+    }
+    c->steps[c->n_steps].index = index;
+    c->steps[c->n_steps].subindex = sub;
+    c->steps[c->n_steps].size = size;
+    c->steps[c->n_steps].value = value;
+    c->n_steps = (uint8_t)(c->n_steps + 1u);
+    return true;
+}
+
+static bool mapping_queued(const oamr_zlac_cfg_state_t *c, uint16_t index)
+{
+    uint8_t i;
+
+    for (i = 0u; i < c->n_steps; ++i) {
+        if (c->steps[i].index == index) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A PDO mapping is rewritten as a whole (CiA 301): count 0, entries, count. */
+static bool add_mapping(oamr_zlac_backend_t *b, uint16_t index)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    const oamr_zlac_pin_t *count = NULL;
+    uint8_t i;
+
+    for (i = 0u; i < b->n_pins; ++i) {
+        if (b->pins[i].index == index && b->pins[i].subindex == 0u && b->pins[i].write) {
+            count = &b->pins[i];
+        }
+    }
+    if (count == NULL || !add_step(c, index, 0u, count->size, 0u)) {
+        return false;
+    }
+    for (i = 0u; i < b->n_pins; ++i) {
+        const oamr_zlac_pin_t *p = &b->pins[i];
+        if (p->index == index && p->subindex != 0u) {
+            if (!p->write || !add_step(c, index, p->subindex, p->size, p->expected)) {
+                return false;
+            }
+        }
+    }
+    return add_step(c, index, 0u, count->size, count->expected);
+}
+
+/* Build the write list from the last full read-back cycle. Returns false
+ * (sequence failed) when a differing entry has no owner value. */
+static bool build_steps(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    uint8_t i;
+
+    c->n_steps = 0u;
+    for (i = 0u; i < b->n_pins; ++i) {
+        const oamr_zlac_pin_t *p = &b->pins[i];
+        oamr_zlac_pin_result_t r = b->pin_reports[i].result;
+        if (r != OAMR_ZLAC_PIN_RESULT_MISMATCH && r != OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH) {
+            continue;
+        }
+        if (!p->write || r == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_NOT_WRITABLE, p->index, p->subindex, 0u,
+                     b->pin_reports[i].value, now_us);
+            return false;
+        }
+        if (is_pdo_map(p->index)) {
+            if (!mapping_queued(c, p->index) && !add_mapping(b, p->index)) {
+                cfg_fail(b, OAMR_ZLAC_CFG_FAIL_STEPS, p->index, p->subindex, 0u, 0u, now_us);
+                return false;
+            }
+        } else if (!add_step(c, p->index, p->subindex, p->size, p->expected)) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_STEPS, p->index, p->subindex, 0u, 0u, now_us);
+            return false;
+        }
+    }
+    return true;
+}
+
+static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    const oamr_zlac_write_step_t *st = &c->steps[c->step];
+    oamr_co_frame_t f;
+    bool ok;
+
+    if (c->verifying) {
+        ok = oamr_co_sdo_encode_upload_request(b->cfg.node_id, st->index, st->subindex, &f);
+    } else {
+        ok = oamr_co_sdo_encode_download_expedited(b->cfg.node_id, st->index, st->subindex,
+                                                   st->value, st->size, &f);
+    }
+    ok = ok && zlac_send(b, &f);
+    c->attempt = (uint8_t)(c->attempt + 1u);
+    if (!ok) {
+        if (c->attempt > b->cfg.sdo_retries) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_TX, st->index, st->subindex, 0u, 0u, now_us);
+        }
+        return;
+    }
+    if (c->verifying) {
+        b->sdo_requests_sent += 1u;
+    } else {
+        c->downloads_sent += 1u;
+    }
+    c->outstanding = true;
+    c->sent_us = now_us;
+}
+
+static void cfg_tick_writing(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+
+    if (c->outstanding) {
+        if (now_us >= c->sent_us && now_us - c->sent_us < b->cfg.sdo_timeout_us) {
+            return;
+        }
+        c->outstanding = false;
+        if (c->attempt > b->cfg.sdo_retries) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_TIMEOUT, c->steps[c->step].index,
+                     c->steps[c->step].subindex, 0u, 0u, now_us);
+            return;
+        }
+    }
+    if (c->step >= c->n_steps) {
+        /* Every write read back equal: read the whole table again. */
+        c->phase = OAMR_ZLAC_CFG_READING;
+        c->decided_cycle = 0u;
+        (void)restart_readback(b, now_us);
+        return;
+    }
+    cfg_send_current(b, now_us);
+}
+
+static void cfg_step_done(oamr_zlac_cfg_state_t *c)
+{
+    c->outstanding = false;
+    c->attempt = 0u;
+}
+
+static void cfg_on_sdo(oamr_zlac_backend_t *b, const oamr_co_frame_t *f, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    const oamr_zlac_write_step_t *st;
+
+    if (!c->outstanding || c->step >= c->n_steps) {
+        c->late_or_wrong += 1u;
+        return;
+    }
+    st = &c->steps[c->step];
+    if (c->verifying) {
+        oamr_co_sdo_response_t r;
+        switch (
+            oamr_co_sdo_decode_upload_response(f, b->cfg.node_id, st->index, st->subindex, &r)) {
+        case OAMR_CO_SDO_RX_OK:
+            if ((r.value & size_mask(st->size)) != (st->value & size_mask(st->size))) {
+                cfg_fail(b, OAMR_ZLAC_CFG_FAIL_VERIFY, st->index, st->subindex, 0u, r.value,
+                         now_us);
+                return;
+            }
+            c->verify_ok += 1u;
+            c->verifying = false;
+            cfg_step_done(c);
+            c->step = (uint8_t)(c->step + 1u);
+            return;
+        case OAMR_CO_SDO_RX_ABORT:
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_ABORT, st->index, st->subindex, r.abort_code, 0u,
+                     now_us);
+            return;
+        default:
+            c->late_or_wrong += 1u;
+            return;
+        }
+    } else {
+        uint32_t code = 0u;
+        switch (oamr_co_sdo_decode_download_response(f, b->cfg.node_id, st->index,
+                                                     st->subindex, &code)) {
+        case OAMR_CO_SDO_DL_OK:
+            c->downloads_ok += 1u;
+            c->verifying = true;
+            cfg_step_done(c);
+            return;
+        case OAMR_CO_SDO_DL_ABORT:
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_ABORT, st->index, st->subindex, code, 0u, now_us);
+            return;
+        default:
+            c->late_or_wrong += 1u;
+            return;
+        }
+    }
+}
+
+/* After each completed full read-back cycle in READING: start, write or wait.
+ * One write round per configuration; a mismatch after it fails. */
+static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+
+    if (c->phase != OAMR_ZLAC_CFG_READING || b->sched.cycles == 0u ||
+        b->sched.cycles == c->decided_cycle) {
+        return;
+    }
+    c->decided_cycle = b->sched.cycles;
+    if (b->readback == OAMR_DRIVE_READBACK_MATCH) {
+        c->phase = OAMR_ZLAC_CFG_STARTED;
+        if (b->cfg.start_drive_nmt && send_nmt(b, ZLAC_NMT_START_REMOTE)) {
+            c->nmt_start_sent += 1u;
+        }
+        return;
+    }
+    if (!b->cfg.configure_drive || b->readback != OAMR_DRIVE_READBACK_MISMATCH) {
+        return; /* PENDING or UNVERIFIED: keep reading and reporting */
+    }
+    if (c->write_rounds > 0u) {
+        uint8_t i = b->first_bad;
+        bool known = i < b->n_pins;
+        cfg_fail(b, OAMR_ZLAC_CFG_FAIL_VERIFY, known ? b->pins[i].index : 0u,
+                 known ? b->pins[i].subindex : 0u, 0u, known ? b->pin_reports[i].value : 0u,
+                 now_us);
+        return;
+    }
+    if (!build_steps(b, now_us) || c->n_steps == 0u) {
+        return;
+    }
+    c->write_rounds = (uint8_t)(c->write_rounds + 1u);
+    c->step = 0u;
+    c->verifying = false;
+    cfg_step_done(c);
+    c->phase = OAMR_ZLAC_CFG_WRITING;
+    if (b->hb.seen && b->hb.last_state == OAMR_CO_NMT_OPERATIONAL &&
+        send_nmt(b, ZLAC_NMT_ENTER_PRE_OPERATIONAL)) {
+        c->nmt_preop_sent += 1u;
+    }
+}
+
 static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
 {
     oamr_zlac_backend_t *b = (oamr_zlac_backend_t *)ctx;
@@ -322,9 +736,16 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
         return OAMR_STATUS_INVALID;
     }
     if (!b->bus_off) {
-        oamr_co_upl_tick(&b->sched, now_us);
+        if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING) {
+            cfg_tick_writing(b, now_us);
+        } else {
+            oamr_co_upl_tick(&b->sched, now_us);
+        }
     }
-    evaluate_readback(b, now_us);
+    if (b->cfgseq.phase != OAMR_ZLAC_CFG_WRITING) {
+        evaluate_readback(b, now_us);
+        cfg_decide(b, now_us);
+    }
 
     cls = oamr_co_hb_classify(&b->hb, now_us);
     if (cls == OAMR_CO_HB_LOST && b->hb_class != OAMR_CO_HB_LOST) {
@@ -544,6 +965,7 @@ void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *b, bool bus_off, uint64_
     } else if (!bus_off && b->bus_off) {
         b->bus_off = false;
         push_fault(b, OAMR_DRIVE_FAULT_BUS_RECOVERED, now_us, 0u);
+        cfg_reset(b, OAMR_ZLAC_CFG_HELD); /* no automatic re-write or NMT start */
         (void)restart_readback(b, now_us);
     }
 }
@@ -572,7 +994,11 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *b, const oamr_co_frame_t *f
     }
     node = b->cfg.node_id;
     if (f->id == OAMR_CO_COB_SDO_TX_BASE + node) {
-        (void)oamr_co_upl_on_frame(&b->sched, f, now_us);
+        if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING) {
+            cfg_on_sdo(b, f, now_us);
+        } else {
+            (void)oamr_co_upl_on_frame(&b->sched, f, now_us);
+        }
         return true;
     }
     if (f->id == OAMR_CO_COB_HEARTBEAT_BASE + node) {
@@ -582,6 +1008,7 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *b, const oamr_co_frame_t *f
             /* The drive restarted: its volatile state is gone. Read back again. */
             push_fault(b, OAMR_DRIVE_FAULT_DRIVE_RESTART, now_us, 0u);
             invalidate_feedback(b);
+            cfg_reset(b, OAMR_ZLAC_CFG_HELD); /* no automatic re-write or NMT start */
             (void)restart_readback(b, now_us);
         }
         if (b->hb.seen) {

@@ -32,6 +32,7 @@
 
 #include "app_drive.h"
 #include "app_base_io.h"
+#include "oamr/maxsonar_profile.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -246,7 +247,13 @@ int main(void)
   {
     diagnostics_uart_report_startup_failure("sensor_dma", huart2.ErrorCode | huart6.ErrorCode);
   }
-  if (sensors_ready && !mb7060_sensor_init(MB7060_READING_TIMEOUT_US, MB7060_INTER_SENSOR_GAP_US))
+  /* Fitted sonar: MB1240 (oamr/maxsonar_profile.h). Its reading period is
+   * unset until the owner fills it, so the provisional timeout applies. */
+  if (sensors_ready &&
+      !mb7060_sensor_init(oamr_maxsonar_reading_timeout_us(&oamr_maxsonar_mb1240,
+                                                           MB7060_INTER_SENSOR_GAP_US,
+                                                           MB7060_READING_TIMEOUT_US),
+                          MB7060_INTER_SENSOR_GAP_US))
   {
     diagnostics_uart_report_startup_failure("mb7060", 1U);
     sensors_ready = false;
@@ -421,7 +428,7 @@ static void MX_FDCAN1_Init(void)
   /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan1.Init.Mode = FDCAN_MODE_BUS_MONITORING;
+  hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan1.Init.AutoRetransmission = ENABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
   hfdcan1.Init.ProtocolException = DISABLE;
@@ -444,7 +451,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan1.Init.TxEventsNbr = 0;
   hfdcan1.Init.TxBuffersNbr = 0;
-  hfdcan1.Init.TxFifoQueueElmtsNbr = 0;
+  hfdcan1.Init.TxFifoQueueElmtsNbr = 8;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan1.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
@@ -452,8 +459,8 @@ static void MX_FDCAN1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
-  /* Diagnostic-only bus monitoring is intentional until exact CANopen filters
-   * are approved. No FDCAN1 transmission API is provided by the application. */
+  /* Normal mode with an 8-element TX FIFO (firmware owner to approve). The
+   * acceptance filters are set by App/Src/fdcan_adapter.c. */
   /* USER CODE END FDCAN1_Init 2 */
 
 }
@@ -528,7 +535,7 @@ static void MX_FDCAN3_Init(void)
   /* USER CODE END FDCAN3_Init 1 */
   hfdcan3.Instance = FDCAN3;
   hfdcan3.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan3.Init.Mode = FDCAN_MODE_BUS_MONITORING;
+  hfdcan3.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan3.Init.AutoRetransmission = ENABLE;
   hfdcan3.Init.TransmitPause = DISABLE;
   hfdcan3.Init.ProtocolException = DISABLE;
@@ -551,7 +558,7 @@ static void MX_FDCAN3_Init(void)
   hfdcan3.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan3.Init.TxEventsNbr = 0;
   hfdcan3.Init.TxBuffersNbr = 0;
-  hfdcan3.Init.TxFifoQueueElmtsNbr = 0;
+  hfdcan3.Init.TxFifoQueueElmtsNbr = 8;
   hfdcan3.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan3.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan3) != HAL_OK)
@@ -559,8 +566,8 @@ static void MX_FDCAN3_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN3_Init 2 */
-  /* Diagnostic-only bus monitoring is intentional until exact CANopen filters
-   * are approved. No FDCAN3 transmission API is provided by the application. */
+  /* Normal mode with an 8-element TX FIFO (firmware owner to approve). The
+   * acceptance filters are set by App/Src/fdcan_adapter.c. */
   /* USER CODE END FDCAN3_Init 2 */
 
 }

@@ -10,9 +10,18 @@
  *     table (oamr/zlac_pinned_table.h), one at a time, continuously;
  *   - one RPDO1 frame (300h + node, 8 bytes: left I32, right I32 in drive
  *     target units) per call of set_wheel_velocities(), all zero while the
- *     backend's own inhibit is non-zero.
- * It never sends an SDO download, an NMT command or a controlword. Those are
- * lane H and live behind oamr/drive_safety_hooks.h.
+ *     backend's own inhibit is non-zero;
+ *   - with configure_drive on: SDO expedited downloads (600h + node, byte 0 =
+ *     2Fh, 2Bh or 23h) of pinned entries that have an owner value (write =
+ *     true) or a ruling switched on, only when the read-back found them
+ *     different, each followed by an upload of the same object; before the
+ *     first write an NMT enter-pre-operational (000h, 80h node) if the drive
+ *     reports operational (CiA 301: PDO mapping is written pre-operational);
+ *   - with start_drive_nmt on: NMT start remote node (000h, 01h node) once a
+ *     full read-back cycle is MATCH.
+ * It never sends a controlword (6040h), any other NMT command, a store
+ * (2010h) or a target other than the RPDO. The CiA 402 enable transition
+ * and the reaction to link loss are lane H, behind oamr/drive_safety_hooks.h.
  *
  * What it reads: SDO upload answers (580h + node), heartbeat (700h + node),
  * EMCY (80h + node), TPDO0 positions (180h + node), TPDO1 velocities
@@ -21,7 +30,13 @@
  *
  * Without NMT start the drive stays pre-operational: it ignores the RPDO and
  * sends no TPDO, so the wheel feedback is never valid and the backend stays
- * inhibited (FEEDBACK) on a real drive. That is the PR 1 behaviour.
+ * inhibited (FEEDBACK) on a real drive. With every option off the backend
+ * behaves as the read-only PR 1 backend.
+ *
+ * Rulings: the pinned entries awaiting an owner ruling stay PENDING unless
+ * the matching member of oamr_zlac_rulings_t is set. All are off by default
+ * (zeroed config). While any entry is PENDING the read-back is never MATCH,
+ * so the NMT start is never sent.
  */
 
 #include "oamr/co_frame.h"
@@ -38,7 +53,27 @@
 extern "C" {
 #endif
 
-/* Every field has no default; 0 (or 0 sign) is rejected by init. */
+/* One ruled value: off (enabled = false) by default. size 1, 2 or 4. */
+typedef struct {
+    bool enabled;
+    uint8_t size;
+    uint32_t value;
+} oamr_zlac_ruled_value_t;
+
+/* Named options for the pinned entries awaiting a ruling. Zero = all open. */
+typedef struct {
+    oamr_zlac_ruled_value_t comm_loss_ms;     /* 2000h:00, written and compared. TODO(Evans) */
+    oamr_zlac_ruled_value_t heartbeat_ms;     /* 1017h:00, written and compared. TODO(Evans) */
+    oamr_zlac_ruled_value_t x0_stop_reaction; /* 2026h:03, written and compared. TODO(Evans) */
+    oamr_zlac_ruled_value_t x0_function;      /* 2030h:02, written and compared. TODO(Evans) */
+    uint8_t statusword_size;           /* 6041h width: 0 open, else 2 or 4; size check only */
+    uint8_t speed_resolution_subindex; /* 2026h: 0 open, else 5 or 6; the other is reported */
+    uint8_t speed_resolution_size;     /* 1, 2 or 4 when the sub-index is set */
+    uint32_t speed_resolution_value;   /* compared, never written */
+} oamr_zlac_rulings_t;
+
+/* Every field above `configure_drive` has no default; 0 (or 0 sign) is
+ * rejected by init. The options below are off when zeroed. */
 typedef struct {
     uint8_t node_id;            /* 1..127; rc.2 hardware fact H2: 1 */
     int8_t left_sign;           /* +1/-1: drive-positive = robot forward. TODO(Evans) bench */
@@ -53,7 +88,66 @@ typedef struct {
     float max_feedback_rpm;        /* |606Ch| above this is implausible. Proposed 1100 */
     oamr_co_send_fn send;
     void *send_ctx;
+    /* Options (firmware owner to approve), off when zeroed. */
+    bool configure_drive; /* write differing owner-valued entries, read each back */
+    bool start_drive_nmt; /* NMT start remote node after a full read-back MATCH */
+    oamr_zlac_rulings_t rulings;
 } oamr_zlac_config_t;
+
+/* Configuration sequence. */
+typedef enum {
+    OAMR_ZLAC_CFG_READING = 0, /* waiting for a full read-back cycle */
+    OAMR_ZLAC_CFG_WRITING,     /* downloads with read-back in progress */
+    OAMR_ZLAC_CFG_STARTED,     /* read-back MATCH; NMT start sent if enabled */
+    OAMR_ZLAC_CFG_FAILED,      /* a write or its read-back failed, or a mismatch
+                                  that cannot be written; until reconfigure() */
+    OAMR_ZLAC_CFG_HELD         /* drive restart or bus-off recovery seen: read-back
+                                  runs and reports, no write and no NMT start until
+                                  oamr_zlac_backend_reconfigure() (recovery is the
+                                  owner's decision, lane H) */
+} oamr_zlac_cfg_phase_t;
+
+#define OAMR_ZLAC_MAX_WRITE_STEPS 48u
+
+typedef struct {
+    uint16_t index;
+    uint8_t subindex;
+    uint8_t size;
+    uint32_t value;
+} oamr_zlac_write_step_t;
+
+typedef struct {
+    oamr_zlac_cfg_phase_t phase;
+    oamr_zlac_write_step_t steps[OAMR_ZLAC_MAX_WRITE_STEPS];
+    uint8_t n_steps;
+    uint8_t step;
+    bool verifying;   /* download acknowledged, upload of the same object out */
+    bool outstanding; /* a request is on the bus */
+    uint8_t attempt;
+    uint64_t sent_us;
+    uint8_t write_rounds; /* write rounds in this configuration (at most 1) */
+    uint32_t decided_cycle;
+    /* Counters and the last failure, for the status line. */
+    uint32_t downloads_sent;
+    uint32_t downloads_ok;
+    uint32_t verify_ok;
+    uint32_t failures;
+    uint32_t late_or_wrong;
+    uint32_t nmt_start_sent;
+    uint32_t nmt_preop_sent;
+    uint16_t fail_index;
+    uint8_t fail_subindex;
+    uint8_t fail_reason; /* OAMR_ZLAC_CFG_FAIL_* */
+    uint32_t fail_abort_code;
+    uint32_t fail_read_value;
+} oamr_zlac_cfg_state_t;
+
+#define OAMR_ZLAC_CFG_FAIL_ABORT 1u        /* drive aborted a download or its upload */
+#define OAMR_ZLAC_CFG_FAIL_TIMEOUT 2u      /* no answer after sdo_retries */
+#define OAMR_ZLAC_CFG_FAIL_VERIFY 3u       /* read back differs from the written value */
+#define OAMR_ZLAC_CFG_FAIL_NOT_WRITABLE 4u /* mismatch on an entry with no owner value */
+#define OAMR_ZLAC_CFG_FAIL_TX 5u           /* send failed after sdo_retries */
+#define OAMR_ZLAC_CFG_FAIL_STEPS 6u        /* write list longer than the step table */
 
 #define OAMR_ZLAC_FAULT_QUEUE 8u
 
@@ -63,7 +157,8 @@ typedef enum {
     OAMR_ZLAC_PIN_RESULT_MISMATCH,
     OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH,
     OAMR_ZLAC_PIN_RESULT_UNVERIFIED, /* no valid fresh read */
-    OAMR_ZLAC_PIN_RESULT_PENDING     /* read (or not) and reported; ruling open */
+    OAMR_ZLAC_PIN_RESULT_PENDING,    /* read (or not) and reported; ruling open */
+    OAMR_ZLAC_PIN_RESULT_REPORTED    /* read and reported, not compared (ruled out) */
 } oamr_zlac_pin_result_t;
 
 typedef struct {
@@ -83,8 +178,10 @@ typedef struct {
 typedef struct {
     bool configured;
     oamr_zlac_config_t cfg;
-    const oamr_zlac_pin_t *pins;
+    const oamr_zlac_pin_t *pins; /* points at pin_table (rulings applied) */
     uint8_t n_pins;
+    oamr_zlac_pin_t pin_table[OAMR_ZLAC_PINNED_MAX];
+    oamr_zlac_cfg_state_t cfgseq;
     oamr_co_object_t objects[OAMR_ZLAC_PINNED_MAX];
     oamr_co_upl_t sched;
     uint32_t sched_cycles_at_start;
@@ -143,6 +240,13 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *backend, const oamr_co_fram
 void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *backend, bool bus_off, uint64_t now_us);
 
 const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result);
+const char *oamr_zlac_cfg_phase_name(oamr_zlac_cfg_phase_t phase);
+
+/* Start the configuration sequence again (read-back, writes if enabled, NMT
+ * start if enabled). configure() starts it at boot; after a drive restart or
+ * a bus-off recovery only the owner's recovery code calls it. Returns false
+ * while bus-off or not configured. */
+bool oamr_zlac_backend_reconfigure(oamr_zlac_backend_t *backend, uint64_t now_us);
 const char *oamr_drive_readback_name(oamr_drive_readback_state_t state);
 
 #ifdef __cplusplus

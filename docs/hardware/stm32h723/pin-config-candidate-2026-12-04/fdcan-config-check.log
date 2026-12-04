@@ -1,0 +1,4 @@
+FDCAN1: words [0,361)
+FDCAN2: words [512,946)
+FDCAN3: words [1024,1385)
+PASS: candidate FDCAN timing/TX/message-RAM policy (source only; not hardware validation)

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* SDO expedited download encoder; see oamr/co_sdo_download.h. Not part of the
+/* SDO expedited download encoder and response decoder; see oamr/co_sdo_download.h. Not part of the
  * read-only library. */
 #include "oamr/co_sdo_download.h"
 
@@ -31,4 +31,42 @@ bool oamr_co_sdo_encode_download_expedited(uint8_t node_id, uint16_t index, uint
     out->data[3] = subindex;
     oamr_co_put_le32(&out->data[4], value);
     return true;
+}
+
+oamr_co_sdo_dl_rx_t oamr_co_sdo_decode_download_response(const oamr_co_frame_t *f,
+                                                         uint8_t node_id, uint16_t index,
+                                                         uint8_t subindex, uint32_t *abort_code)
+{
+    if (f == 0 || !oamr_co_node_id_valid(node_id) || f->extended ||
+        f->id != OAMR_CO_COB_SDO_TX_BASE + node_id)
+    {
+        return OAMR_CO_SDO_DL_NOT_FOR_US;
+    }
+    if (f->dlc != 8u)
+    {
+        return OAMR_CO_SDO_DL_MALFORMED;
+    }
+    const uint16_t echo_index = (uint16_t)(f->data[1] | ((uint16_t)f->data[2] << 8));
+    const uint8_t echo_sub = f->data[3];
+    if (f->data[0] == 0x80u)
+    {
+        if (echo_index != index || echo_sub != subindex)
+        {
+            return OAMR_CO_SDO_DL_WRONG_OBJECT;
+        }
+        if (abort_code != 0)
+        {
+            *abort_code = oamr_co_get_le32(&f->data[4]);
+        }
+        return OAMR_CO_SDO_DL_ABORT;
+    }
+    if (f->data[0] != 0x60u)
+    {
+        return OAMR_CO_SDO_DL_UNEXPECTED_CS;
+    }
+    if (echo_index != index || echo_sub != subindex)
+    {
+        return OAMR_CO_SDO_DL_WRONG_OBJECT;
+    }
+    return OAMR_CO_SDO_DL_OK;
 }

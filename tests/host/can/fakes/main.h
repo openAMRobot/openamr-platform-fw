@@ -122,6 +122,14 @@ typedef struct {
 #define FDCAN_ESI_ACTIVE UINT32_C(0)
 #define FDCAN_NO_TX_EVENTS UINT32_C(0)
 
+#define FDCAN_DLC_BYTES_0 UINT32_C(0)
+#define FDCAN_DLC_BYTES_1 UINT32_C(1)
+#define FDCAN_DLC_BYTES_2 UINT32_C(2)
+#define FDCAN_DLC_BYTES_3 UINT32_C(3)
+#define FDCAN_DLC_BYTES_4 UINT32_C(4)
+#define FDCAN_DLC_BYTES_5 UINT32_C(5)
+#define FDCAN_DLC_BYTES_6 UINT32_C(6)
+#define FDCAN_DLC_BYTES_7 UINT32_C(7)
 #define FDCAN_DLC_BYTES_8 UINT32_C(8)
 #define FDCAN_DLC_BYTES_12 UINT32_C(9)
 #define FDCAN_DLC_BYTES_64 UINT32_C(15)
@@ -195,6 +203,7 @@ HAL_StatusTypeDef HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef *hfdcan,
 HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(
     FDCAN_HandleTypeDef *hfdcan, const FDCAN_TxHeaderTypeDef *header,
     const uint8_t *data);
+uint32_t HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef *hfdcan);
 
 #ifdef __cplusplus
 }
