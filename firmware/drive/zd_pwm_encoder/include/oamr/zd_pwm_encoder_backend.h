@@ -69,6 +69,8 @@ typedef struct {
     uint32_t late_steps;     /* step interval above 1.5 x control period */
     uint64_t command_timeout_us;
     bool outputs_enabled;
+    oamr_zd_output_state_t output_state; /* NOT_READY until the startup disable is
+                                            confirmed; UNCERTAIN after a failure */
 } oamr_zd_backend_status_t;
 
 typedef struct {
@@ -96,6 +98,14 @@ bool oamr_zd_backend_config_valid(const oamr_zd_backend_config_t *config);
  * provider. Default false. false forces every output inactive at once. */
 void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool enabled,
                                     uint64_t now_us);
+
+/* The existing authorised rearm path, for the same caller as
+ * oamr_zd_backend_enable_outputs() (the owner's permit provider); no other
+ * caller and no automatic call. Leaves the output latch (NOT_READY,
+ * UNCERTAIN) only after the adapter confirms a disable of both wheels.
+ * Outputs stay disabled; enabling is a separate call. OK when ready. */
+oamr_status_t oamr_zd_backend_rearm_outputs(oamr_zd_pwm_encoder_backend_t *backend,
+                                            uint64_t now_us);
 
 /* Exact boundary for the legacy timeout baseline: fresh while
  * now - command < timeout. command_us == 0 (none) and a clock going back are

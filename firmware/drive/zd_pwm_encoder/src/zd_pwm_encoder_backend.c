@@ -38,6 +38,7 @@ static oamr_status_t zd_init(void *ctx, const void *config, uint64_t now_us)
 {
     oamr_zd_pwm_encoder_backend_t *b = self(ctx);
     const oamr_zd_backend_config_t *c = (const oamr_zd_backend_config_t *)config;
+    oamr_status_t out_s;
     uint32_t calls;
     uint8_t w;
 
@@ -55,13 +56,19 @@ static oamr_status_t zd_init(void *ctx, const void *config, uint64_t now_us)
         (void)oamr_zd_quad_init(&b->quad[w], &c->quad[w]);
         (void)oamr_zd_wheel_init(&b->wheel[w], &c->wheel[w]);
     }
-    if (oamr_zd_output_init(&b->out, &c->output, c->pwm_period, c->wheel[0].tuning.pwm_max,
-                            c->motor_invert[0], c->motor_invert[1], now_us) != OAMR_STATUS_OK) {
+    out_s = oamr_zd_output_init(&b->out, &c->output, c->pwm_period, c->wheel[0].tuning.pwm_max,
+                                c->motor_invert[0], c->motor_invert[1], now_us);
+    if (out_s == OAMR_STATUS_INVALID) {
         return OAMR_STATUS_INVALID;
     }
     b->st.command_timeout_us = c->command_timeout_us;
+    /* Encoders stay observable when the output is not ready (bench
+     * hand-turn test); the output itself refuses every request. */
     b->configured = true;
-    return OAMR_STATUS_OK;
+    b->st.output_state = b->out.state;
+    /* Startup disable not confirmed: the failure is propagated. The drive
+     * core then latches CONFIG inhibit for the life of this image. */
+    return (out_s == OAMR_STATUS_OK) ? OAMR_STATUS_OK : OAMR_STATUS_ERROR;
 }
 
 static oamr_status_t zd_configure(void *ctx, uint64_t now_us)
@@ -158,6 +165,7 @@ static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64
         }
     }
     b->st.outputs_enabled = b->out.enabled;
+    b->st.output_state = b->out.state;
     return result;
 }
 
@@ -193,6 +201,12 @@ static oamr_status_t zd_read_state(void *ctx, uint64_t now_us, oamr_drive_backen
     fill_wheel(b, 1u, now_us, &state->right);
     if (!state->left.valid || !state->right.valid) {
         state->inhibit |= OAMR_DRIVE_INHIBIT_FEEDBACK;
+    }
+    if (b->out.state != OAMR_ZD_OUT_READY) {
+        /* Output adapter not confirmed (startup disable failed, or an apply
+         * or disable failed later): reported as an output failure, the
+         * Option B counterpart of a transmit failure. */
+        state->inhibit |= OAMR_DRIVE_INHIBIT_BUS;
     }
     state->frames_sent = b->out.requests;
     state->tx_failures = b->out.adapter_failures;
@@ -244,7 +258,21 @@ void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool
     if (backend != NULL && backend->configured) {
         oamr_zd_output_enable(&backend->out, enabled, now_us);
         backend->st.outputs_enabled = backend->out.enabled;
+        backend->st.output_state = backend->out.state;
     }
+}
+
+oamr_status_t oamr_zd_backend_rearm_outputs(oamr_zd_pwm_encoder_backend_t *backend,
+                                            uint64_t now_us)
+{
+    oamr_status_t s;
+    if (backend == NULL || !backend->configured) {
+        return OAMR_STATUS_INVALID;
+    }
+    s = oamr_zd_output_rearm(&backend->out, now_us);
+    backend->st.outputs_enabled = backend->out.enabled;
+    backend->st.output_state = backend->out.state;
+    return s;
 }
 
 bool oamr_zd_command_fresh(uint64_t timeout_us, uint64_t command_us, uint64_t now_us)

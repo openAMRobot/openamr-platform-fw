@@ -67,7 +67,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_zlac_backend COMMAND test_zlac_backend)
 
-foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend)
+foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
+        test_zd_output_integrity)
     add_executable(${t} ${t}.c)
     target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
     target_link_libraries(${t} PRIVATE oamr_drive_all)
