@@ -1,0 +1,1 @@
+38a246d845d5ead9d64054cdc29a76d45d2d0541f7735c02feec3958e163e161  /home/evans/work/pin-config-package-2026-12-04/source/boards/stm32/OpenAMRobot/OpenAMRobot.ioc
