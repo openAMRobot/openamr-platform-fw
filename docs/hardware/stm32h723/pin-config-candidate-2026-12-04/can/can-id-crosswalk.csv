@@ -1,0 +1,20 @@
+Bus,Direction,COB-ID,Protocol role,Current implementation status,Approval status
+CAN1,H723 to ZLAC,0x000,NMT,Required production implementation not yet complete,PROPOSED; V4.2 review required
+CAN1,H723 to ZLAC,0x301,RPDO wheel velocity targets,Backend encoding exists; board permission provider unregistered; targets zero,PROPOSED
+CAN1,H723 to ZLAC,0x601,SDO request,Upload requests only in reviewed backend,PROPOSED
+CAN1,ZLAC to H723,0x581,SDO response,Read-back processing present,PROPOSED
+CAN1,ZLAC to H723,0x701,ZLAC heartbeat,Consumer processing present,PROPOSED
+CAN1,ZLAC to H723,0x081,EMCY,Decode and retained diagnostics present,PROPOSED
+CAN1,ZLAC to H723,0x181,Position feedback,Decoder present; physical validity unverified,PROPOSED
+CAN1,ZLAC to H723,0x281,Velocity feedback,Decoder present; physical validity unverified,PROPOSED
+CAN1,ZLAC to H723,0x381,Statusword feedback,Decoder present; width/ruling open,PROPOSED; V4.2 review required
+CAN3,H723 to CTL-017,0x000,NMT,Base command implementation not present,PROPOSED
+CAN3,H723 to CTL-017,0x210,RPDO lift command,Encoder exists; no lift motion and no host request path,PROPOSED; no motion enabled
+CAN3,H723 to CTL-017,0x310,RPDO auxiliary request,Encoder exists; no host request path,PROPOSED
+CAN3,H723 to CTL-017,0x610,SDO request,Required production implementation not yet complete,PROPOSED
+CAN3,CTL-017 to H723,0x190,Lift status TPDO1,Decoder present; no physical proof,PROPOSED
+CAN3,CTL-017 to H723,0x290,Lift status TPDO2,Decoder present; no physical proof,PROPOSED
+CAN3,CTL-017 to H723,0x590,SDO response,Required production implementation not yet complete,PROPOSED
+CAN3,CTL-017 to H723,0x710,CTL-017 heartbeat,Decoder present; no physical proof,PROPOSED
+CAN3,CTL-017 to H723,0x090,EMCY,Decoder present; no physical proof,PROPOSED
+CAN3,H723 to CTL-017,0x701,Base heartbeat consumed,Producer behavior not implemented in reviewed base path,PROPOSED
