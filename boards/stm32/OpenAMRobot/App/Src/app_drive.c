@@ -78,6 +78,7 @@ static const oamr_zlac_config_t zlac_config = {
     .send = app_drive_can_send,
     .send_ctx = &control_tick_us,
     .submission_us = submission_us,
+    .ordered_tx_ready = app_drive_can_ordered_ready,
 };
 
 static oamr_zlac_backend_t backend;

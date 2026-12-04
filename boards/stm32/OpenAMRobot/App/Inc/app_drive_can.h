@@ -32,6 +32,7 @@ void app_drive_can_init(void);
 
 /* oamr_co_send_fn for the backend. ctx points to the current control tick timestamp. */
 bool app_drive_can_send(void *ctx, const oamr_co_frame_t *frame);
+bool app_drive_can_ordered_ready(void *ctx);
 
 /* Submit queued frames to the output adapter (call once per main loop). */
 void app_drive_can_flush(uint64_t now_us, bool allowed);

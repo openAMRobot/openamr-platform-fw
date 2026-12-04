@@ -275,6 +275,7 @@ static void cfg_reset(oamr_zlac_backend_t *b, oamr_zlac_cfg_phase_t phase)
     c->verifying = false;
     c->outstanding = false;
     c->attempt = 0u;
+    c->tx_deferred_us = 0u;
     c->write_rounds = 0u;
     c->decided_cycle = 0u;
     c->nmt_window_us = 0u;
@@ -587,6 +588,18 @@ static bool build_steps(oamr_zlac_backend_t *b, uint64_t now_us)
     return true;
 }
 
+static bool ordered_tx_ready(const oamr_zlac_backend_t *b)
+{
+    return b->cfg.ordered_tx_ready == NULL || b->cfg.ordered_tx_ready(b->cfg.send_ctx);
+}
+
+static void tick_readback(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    if (ordered_tx_ready(b)) {
+        oamr_co_upl_tick(&b->sched, now_us);
+    }
+}
+
 static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
 {
     oamr_zlac_cfg_state_t *c = &b->cfgseq;
@@ -600,7 +613,17 @@ static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
         ok = oamr_co_sdo_encode_download_expedited(b->cfg.node_id, st->index, st->subindex,
                                                    st->value, st->size, &f);
     }
-    ok = ok && zlac_send(b, &f);
+    bool ready = ordered_tx_ready(b);
+    ok = ok && ready && zlac_send(b, &f);
+    if (!ok && (!ready || !ordered_tx_ready(b))) {
+        if (c->tx_deferred_us == 0u) {
+            c->tx_deferred_us = now_us;
+        } else if (now_us - c->tx_deferred_us >= b->cfg.sdo_timeout_us) {
+            cfg_fail(b, OAMR_ZLAC_CFG_FAIL_TX, st->index, st->subindex, 0u, 0u, now_us);
+        }
+        return;
+    }
+    c->tx_deferred_us = 0u;
     c->attempt = (uint8_t)(c->attempt + 1u);
     if (!ok) {
         if (c->attempt > b->cfg.sdo_retries) {
@@ -828,13 +851,13 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
                 cfg_tick_nmt(b, true, now_us);
                 break;
             }
-            oamr_co_upl_tick(&b->sched, now_us);
+            tick_readback(b, now_us);
             break;
         case OAMR_ZLAC_CFG_START_SUBMITTED:
             cfg_tick_nmt(b, true, now_us);
             break;
         default:
-            oamr_co_upl_tick(&b->sched, now_us);
+            tick_readback(b, now_us);
             break;
         }
     }

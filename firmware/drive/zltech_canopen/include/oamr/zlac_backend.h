@@ -92,6 +92,9 @@ typedef struct {
     void *send_ctx;
     /* Optional clock sample immediately after the controller accepts NMT. */
     uint64_t (*submission_us)(void *ctx);
+    /* Optional board preflight for ordered SDOs. False leaves the current
+     * request with the sequencer while a stop or a full FIFO delays it. */
+    bool (*ordered_tx_ready)(void *ctx);
     /* Options (firmware owner to approve), off when zeroed. */
     bool configure_drive; /* write differing owner-valued entries, read each back */
     bool start_drive_nmt; /* NMT start remote node after a full read-back MATCH */
@@ -133,6 +136,7 @@ typedef struct {
     bool outstanding; /* a request is on the bus */
     uint8_t attempt;
     uint64_t sent_us;
+    uint64_t tx_deferred_us;
     uint8_t write_rounds; /* write rounds in this configuration (at most 1) */
     uint32_t decided_cycle;
     uint64_t nmt_window_us;

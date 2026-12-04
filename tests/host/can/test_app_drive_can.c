@@ -46,6 +46,11 @@ oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame)
     return OAMR_STATUS_OK;
 }
 
+uint32_t fdcan_adapter_drive_tx_free(void)
+{
+    return fifo_blocked || fake_fdcan1.TXBRP != 0u ? 0u : 1u;
+}
+
 uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *handle)
 {
     (void)handle;

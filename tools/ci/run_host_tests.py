@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_SUFFIXES = {".c", ".h"}
 WARNING_RE = re.compile(r"(?:^|[\s:])warning(?:\s+[A-Za-z]+\d+)?\s*:", re.IGNORECASE)
-CTEST_RESULT_RE = re.compile(r"^\d+% tests passed,.*$", re.MULTILINE)
+CTEST_RESULT_RE = re.compile(r"^\d+% tests passed(?:,.*| out of \d+)$", re.MULTILINE)
 PROTECTED_SOURCE_DIRS = tuple(
     ROOT / name for name in (".github", "boards", "configs", "docs", "firmware", "tests", "tools")
 )

@@ -77,6 +77,16 @@ static oamr_status_t submit(const oamr_can_frame_t *frame)
   return st;
 }
 
+bool app_drive_can_ordered_ready(void *ctx)
+{
+  (void)ctx;
+  if ((target_pending && !target_nonzero) || cancel_commissioning)
+  {
+    return false;
+  }
+  return app_drive_can_no_output() || fdcan_adapter_drive_tx_free() > 0U;
+}
+
 bool app_drive_can_send(void *ctx, const oamr_co_frame_t *frame)
 {
   oamr_can_frame_t raw = {0};
