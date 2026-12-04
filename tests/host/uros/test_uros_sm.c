@@ -66,26 +66,26 @@ static void runs_publishes_and_pings_once_per_second(void)
 static void destroys_on_loss_and_reconnects(void)
 {
     oamr_uros_sm_t m = running();
-    unsigned failed = 0u;
-    for (unsigned i = 0u; m.state == OAMR_UROS_RUN && i < 10u * OAMR_UROS_PING_PERIODS; i++)
-    {
-        if (oamr_uros_sm_step(&m) == OAMR_UROS_DO_PUBLISH_PING)
-        {
-            oamr_uros_sm_ping(&m, false);
-            failed++;
+    for (unsigned restart = 1u; restart <= 4u; restart++) {
+        unsigned failed = 0u;
+        for (unsigned i = 0u; m.state == OAMR_UROS_RUN && i < 10u * OAMR_UROS_PING_PERIODS; i++) {
+            if (oamr_uros_sm_step(&m) == OAMR_UROS_DO_PUBLISH_PING) {
+                oamr_uros_sm_ping(&m, false);
+                failed++;
+            }
+            CHECK(failed <= OAMR_UROS_PING_LOSS);
         }
-        CHECK(failed <= OAMR_UROS_PING_LOSS);
+        CHECK(failed == OAMR_UROS_PING_LOSS && m.state == OAMR_UROS_DESTROY);
+        CHECK(m.losses == restart);
+        CHECK(oamr_uros_sm_step(&m) == OAMR_UROS_DO_DESTROY);
+        oamr_uros_sm_destroyed(&m);
+        CHECK(m.state == OAMR_UROS_WAIT_AGENT);
+        CHECK(oamr_uros_sm_step(&m) == OAMR_UROS_DO_PING);
+        oamr_uros_sm_ping(&m, true);
+        CHECK(oamr_uros_sm_step(&m) == OAMR_UROS_DO_CREATE);
+        oamr_uros_sm_created(&m, true);
+        CHECK(m.state == OAMR_UROS_RUN && m.sessions == restart + 1u);
     }
-    CHECK(failed == OAMR_UROS_PING_LOSS && m.state == OAMR_UROS_DESTROY && m.losses == 1u);
-    CHECK(oamr_uros_sm_step(&m) == OAMR_UROS_DO_DESTROY);
-    oamr_uros_sm_destroyed(&m);
-    CHECK(m.state == OAMR_UROS_WAIT_AGENT);
-    /* the agent is back */
-    CHECK(oamr_uros_sm_step(&m) == OAMR_UROS_DO_PING);
-    oamr_uros_sm_ping(&m, true);
-    (void)oamr_uros_sm_step(&m);
-    oamr_uros_sm_created(&m, true);
-    CHECK(m.state == OAMR_UROS_RUN && m.sessions == 2u && m.losses == 1u);
 }
 
 static void one_answered_ping_clears_the_loss_count(void)

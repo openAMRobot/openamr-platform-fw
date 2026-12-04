@@ -68,6 +68,7 @@ static bool s_sub_ok;
 static rclc_executor_t s_exec;
 static bool s_exec_ok;
 static bool s_support_ok;
+static bool s_transport_open;
 static bool s_node_ok;
 
 static uint64_t s_due_us[PUB_N];
@@ -115,11 +116,13 @@ static void *a_zalloc(size_t n, size_t size, void *state)
 static bool t_open(struct uxrCustomTransport *t)
 {
     (void)t;
-    return (s_tr.open == NULL) || s_tr.open(s_tr.ctx);
+    s_transport_open = (s_tr.open == NULL) || s_tr.open(s_tr.ctx);
+    return s_transport_open;
 }
 static bool t_close(struct uxrCustomTransport *t)
 {
     (void)t;
+    s_transport_open = false;
     return (s_tr.close == NULL) || s_tr.close(s_tr.ctx);
 }
 static size_t t_write(struct uxrCustomTransport *t, const uint8_t *buf, size_t len, uint8_t *err)
@@ -253,6 +256,9 @@ static void destroy_entities(void)
         }
         s_support_ok = false;
     }
+    if (s_transport_open) {
+        (void)t_close(NULL);
+    }
     oamr_arena_reset(&s_arena);
 }
 
@@ -291,6 +297,8 @@ static bool create_entities(void)
     static rcl_allocator_t alloc;
     alloc = rcl_get_default_allocator();
     if (rclc_support_init(&s_support, 0, NULL, &alloc) != RCL_RET_OK) {
+        /* The pinned rclc can fail after rcl_init, during clock setup. */
+        s_support_ok = rcl_context_is_valid(&s_support.context);
         return false;
     }
     s_support_ok = true;
@@ -602,6 +610,10 @@ void oamr_uros_app_step(const oamr_uros_snapshot_t *snapshot, uint32_t spin_time
         break;
     case OAMR_UROS_DO_CREATE:
         oamr_uros_sm_created(&s_sm, create_entities());
+        if (s_sm.state == OAMR_UROS_DESTROY) {
+            destroy_entities();
+            oamr_uros_sm_destroyed(&s_sm);
+        }
         break;
     case OAMR_UROS_DO_PUBLISH:
     case OAMR_UROS_DO_PUBLISH_PING:

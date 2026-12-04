@@ -150,30 +150,51 @@ static void fill_inputs(oamr_bs_inputs_t *in, uint64_t now)
 #define UROS_RX_RING 2048U
 static uint8_t rx_ring[UROS_RX_RING];
 static volatile uint16_t rx_head;
-static uint16_t rx_tail;
+static volatile uint16_t rx_tail;
 static uint8_t rx_byte;
 static volatile uint32_t rx_overruns;
 static volatile uint32_t uart_errors;
-
-static bool t_open(void *ctx)
-{
-  (void)ctx;
-  rx_head = 0U;
-  rx_tail = 0U;
-  return HAL_UART_Receive_IT(&huart3, &rx_byte, 1U) == HAL_OK;
-}
+static volatile bool uart_open;
+static volatile bool rx_failed;
 
 static bool t_close(void *ctx)
 {
   (void)ctx;
-  return HAL_UART_AbortReceive(&huart3) == HAL_OK;
+  HAL_NVIC_DisableIRQ(USART3_IRQn);
+  uart_open = false;
+  HAL_StatusTypeDef result = HAL_UART_AbortReceive(&huart3);
+  __HAL_UART_SEND_REQ(&huart3, UART_RXDATA_FLUSH_REQUEST);
+  __HAL_UART_CLEAR_FLAG(&huart3, UART_CLEAR_PEF | UART_CLEAR_FEF |
+                        UART_CLEAR_NEF | UART_CLEAR_OREF);
+  HAL_NVIC_ClearPendingIRQ(USART3_IRQn);
+  rx_head = 0U;
+  rx_tail = 0U;
+  rx_failed = false;
+  return result == HAL_OK;
+}
+
+static bool t_open(void *ctx)
+{
+  if (!t_close(ctx))
+  {
+    return false;
+  }
+  if (HAL_UART_Receive_IT(&huart3, &rx_byte, 1U) != HAL_OK)
+  {
+    (void)t_close(ctx);
+    return false;
+  }
+  uart_open = true;
+  HAL_NVIC_EnableIRQ(USART3_IRQn);
+  return true;
 }
 
 static size_t t_write(void *ctx, const uint8_t *buf, size_t len, uint8_t *err)
 {
   (void)ctx;
   /* Blocking transmit with a bound: 115200 baud is ~11.5 bytes/ms. */
-  if (HAL_UART_Transmit(&huart3, (uint8_t *)(uintptr_t)buf, (uint16_t)len,
+  if (!uart_open || rx_failed ||
+      HAL_UART_Transmit(&huart3, (uint8_t *)(uintptr_t)buf, (uint16_t)len,
                         (uint32_t)(len / 8U) + 5U) != HAL_OK)
   {
     *err = 1U;
@@ -187,12 +208,18 @@ static size_t t_read(void *ctx, uint8_t *buf, size_t len, int timeout, uint8_t *
   uint32_t start = HAL_GetTick();
   size_t n = 0U;
   (void)ctx;
-  (void)err;
   for (;;)
   {
+    if (!uart_open || rx_failed)
+    {
+      *err = 1U;
+      return 0U;
+    }
     while ((n < len) && (rx_tail != rx_head))
     {
+      __DMB();
       buf[n++] = rx_ring[rx_tail];
+      __DMB();
       rx_tail = (uint16_t)((rx_tail + 1U) % UROS_RX_RING);
     }
     if ((n > 0U) || (timeout <= 0) || ((HAL_GetTick() - start) >= (uint32_t)timeout))
@@ -205,7 +232,7 @@ static size_t t_read(void *ctx, uint8_t *buf, size_t len, int timeout, uint8_t *
 void app_base_io_uart_rx(UART_HandleTypeDef *huart)
 {
   uint16_t next;
-  if ((huart == NULL) || (huart->Instance != USART3))
+  if ((huart == NULL) || (huart->Instance != USART3) || !uart_open)
   {
     return;
   }
@@ -213,23 +240,33 @@ void app_base_io_uart_rx(UART_HandleTypeDef *huart)
   if (next != rx_tail)
   {
     rx_ring[rx_head] = rx_byte;
+    __DMB();
     rx_head = next;
   }
   else
   {
     rx_overruns++;
+    rx_failed = true;
+    return;
   }
-  (void)HAL_UART_Receive_IT(&huart3, &rx_byte, 1U);
+  if (HAL_UART_Receive_IT(&huart3, &rx_byte, 1U) != HAL_OK)
+  {
+    uart_errors++;
+    rx_failed = true;
+  }
 }
 
 void app_base_io_uart_error(UART_HandleTypeDef *huart)
 {
-  if ((huart == NULL) || (huart->Instance != USART3))
+  if ((huart == NULL) || (huart->Instance != USART3) || !uart_open)
   {
     return;
   }
+  /* Some HAL errors leave RxState busy. Let session teardown abort reception
+   * outside the IRQ before any rearm. */
   uart_errors++;
-  (void)HAL_UART_Receive_IT(&huart3, &rx_byte, 1U);
+  rx_failed = true;
+  HAL_NVIC_DisableIRQ(USART3_IRQn);
 }
 
 bool app_base_io_owns_usart3(void)
@@ -265,7 +302,7 @@ bool app_base_io_owns_usart3(void)
 }
 #endif
 
-void app_base_io_init(uint32_t reset_flags)
+bool app_base_io_init(uint32_t reset_flags)
 {
   static const oamr_reset_flag_definitions_t definitions = {
     .power_on = RCC_RSR_PORRSTF,
@@ -322,7 +359,10 @@ void app_base_io_init(uint32_t reset_flags)
     cfg.range[OAMR_UROS_RANGE_TOF_FRONT].min_range_m = 0.2F;
     cfg.range[OAMR_UROS_RANGE_TOF_REAR].min_range_m = 0.2F;
     cfg.on_cmd_vel = on_cmd_vel;
-    (void)oamr_uros_app_init(&cfg, &tr);
+    if (!t_close(NULL) || !oamr_uros_app_init(&cfg, &tr))
+    {
+      return false;
+    }
   }
 #endif
 #ifdef OAMR_BASE_UROS
@@ -331,6 +371,7 @@ void app_base_io_init(uint32_t reset_flags)
   HAL_NVIC_SetPriority(PendSV_IRQn, (1U << __NVIC_PRIO_BITS) - 1U, 0U);
 #endif
   initialised = true;
+  return true;
 }
 
 void app_base_io_poll(void)

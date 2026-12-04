@@ -92,7 +92,9 @@ UART_HandleTypeDef huart6;
 
 /* USER CODE BEGIN PV */
 static uint32_t diagnostics_reset_flags;
+#ifndef OAMR_BASE_UROS
 static fault_reporter_t fault_reporter;
+#endif
 
 /* USER CODE END PV */
 
@@ -231,6 +233,7 @@ int main(void)
 
   /* Raw DMA may run before the delivered TF-Luna units are confirmed, but
    * sensor_dma_init leaves parsing disabled until explicit configuration. */
+#ifndef OAMR_BASE_UROS
   (void)diagnostics_uart_init(&huart3, diagnostics_reset_flags);
   (void)fault_reporter_init(&fault_reporter, diagnostics_uart_transport_write, NULL);
   if (fault_capture_boot_has_record())
@@ -242,6 +245,7 @@ int main(void)
       (void)fault_reporter_submit(&fault_reporter, &boot_fault, &boot_metadata);
     }
   }
+#endif
   bool sensors_ready = sensor_dma_init();
   if (!sensors_ready)
   {
@@ -271,7 +275,10 @@ int main(void)
   /* Option A drive core (PR 1: no permit provider, the drive stays disabled)
    * and the base I/O glue (lift link, I8 status, micro-ROS when built). */
   app_drive_init();
-  app_base_io_init(diagnostics_reset_flags);
+  if (!app_base_io_init(diagnostics_reset_flags))
+  {
+    Error_Handler();
+  }
   if (!sensors_ready)
   {
     /* Keep the established sensor failure behavior; reporting never replaces it.
@@ -293,11 +300,10 @@ int main(void)
     app_drive_tick();
 #endif
     app_base_io_poll();
+#ifndef OAMR_BASE_UROS
     (void)fault_reporter_poll(&fault_reporter);
-    if (!app_base_io_owns_usart3())
-    {
-      diagnostics_uart_poll();
-    }
+    diagnostics_uart_poll();
+#endif
 
     /* USER CODE END WHILE */
 

@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-void app_base_io_init(uint32_t reset_flags);
+bool app_base_io_init(uint32_t reset_flags);
 void app_base_io_poll(void);
 #ifdef OAMR_BASE_UROS
 /* Called from PendSV, with higher-priority UART and CAN interrupts enabled. */
