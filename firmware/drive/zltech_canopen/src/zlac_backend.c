@@ -179,6 +179,7 @@ static oamr_status_t restart_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     (void)memset(b->pin_reports, 0, sizeof(b->pin_reports));
     b->first_bad = ZLAC_NO_FIRST_BAD;
     b->readback_reported = false;
+    b->oldest_matching_pin_us = 0u;
     b->readback_restarts += 1u;
     if (oamr_co_upl_init(&b->sched, &ucfg) == OAMR_CO_UPL_NOT_CONFIGURED) {
         b->readback = OAMR_DRIVE_READBACK_NOT_STARTED;
@@ -392,6 +393,7 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     uint8_t first_mismatch = ZLAC_NO_FIRST_BAD;
     uint8_t first_other = ZLAC_NO_FIRST_BAD;
     oamr_drive_readback_state_t next;
+    uint64_t oldest = now_us;
     uint8_t i;
 
     if (b->readback == OAMR_DRIVE_READBACK_NOT_STARTED) {
@@ -403,7 +405,13 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
     }
     for (i = 0u; i < b->n_pins; ++i) {
         switch (evaluate_pin(b, i, now_us, &b->pin_reports[i])) {
-        case OAMR_ZLAC_PIN_RESULT_MATCH:
+        case OAMR_ZLAC_PIN_RESULT_MATCH: {
+            uint64_t stamp = oamr_co_upl_sample(&b->sched, i)->sample_us;
+            if (stamp < oldest) {
+                oldest = stamp;
+            }
+            break;
+        }
         case OAMR_ZLAC_PIN_RESULT_REPORTED:
             break;
         case OAMR_ZLAC_PIN_RESULT_MISMATCH:
@@ -450,6 +458,7 @@ static void evaluate_readback(oamr_zlac_backend_t *b, uint64_t now_us)
         b->readback_reported = true;
     }
     b->readback = next;
+    b->oldest_matching_pin_us = oldest;
 }
 
 static bool sample_fresh(uint64_t sample_us, uint64_t now_us, uint64_t max_age_us)
@@ -907,7 +916,8 @@ static uint32_t own_inhibit(const oamr_zlac_backend_t *b, uint64_t now_us)
                                   !fresh_heartbeat(b, OAMR_CO_NMT_OPERATIONAL, now_us)))) {
         inhibit |= OAMR_DRIVE_INHIBIT_CONFIG;
     }
-    if (b->readback != OAMR_DRIVE_READBACK_MATCH) {
+    if (b->readback != OAMR_DRIVE_READBACK_MATCH ||
+        !sample_fresh(b->oldest_matching_pin_us, now_us, b->cfg.readback_max_age_us)) {
         inhibit |= OAMR_DRIVE_INHIBIT_READBACK;
     }
     if (!b->hb.seen || now_us < b->hb.last_seen_us ||
@@ -917,7 +927,9 @@ static uint32_t own_inhibit(const oamr_zlac_backend_t *b, uint64_t now_us)
     if (b->bus_off) {
         inhibit |= OAMR_DRIVE_INHIBIT_BUS;
     }
-    if (b->emcy_active || !b->sw_valid || (b->statusword & OAMR_SW_FAULT) != 0u) {
+    if (b->emcy_active || !b->sw_valid ||
+        !sample_fresh(b->last_sw_us, now_us, b->cfg.feedback_max_age_us) ||
+        (b->statusword & OAMR_SW_FAULT) != 0u) {
         inhibit |= OAMR_DRIVE_INHIBIT_FAULT;
     }
     if (!wheel_valid(b, 0u, now_us) || !wheel_valid(b, 1u, now_us)) {
@@ -1036,9 +1048,10 @@ static oamr_status_t zlac_state(void *ctx, uint64_t now_us, oamr_drive_backend_s
         st->heartbeat_age_us =
             now_us >= b->hb.last_seen_us ? now_us - b->hb.last_seen_us : UINT64_MAX;
     }
-    st->statusword_valid = b->sw_valid;
+    st->statusword_valid = b->sw_valid &&
+        sample_fresh(b->last_sw_us, now_us, b->cfg.feedback_max_age_us);
     st->statusword = b->statusword;
-    st->cia402_state = b->sw_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
+    st->cia402_state = st->statusword_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
     st->bus_off = b->bus_off;
     st->emcy_active = b->emcy_active;
     st->last_emcy_code = b->emcy_code;

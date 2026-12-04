@@ -211,6 +211,7 @@ typedef struct {
     uint32_t session_generation;
     uint32_t bootups_seen;
     oamr_drive_readback_state_t readback;
+    uint64_t oldest_matching_pin_us;
     oamr_zlac_pin_report_t pin_reports[OAMR_ZLAC_PINNED_MAX];
     uint8_t first_bad;
     bool readback_reported;

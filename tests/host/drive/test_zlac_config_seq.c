@@ -557,6 +557,41 @@ static void late_and_duplicate_heartbeat(void) {
   CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL && nmt_start_rx == 1u);
 }
 
+static void bootup_discards_outstanding_commissioning(void) {
+  const oamr_zlac_cfg_phase_t phases[] = {
+    OAMR_ZLAC_CFG_READING, OAMR_ZLAC_CFG_WAIT_PREOP, OAMR_ZLAC_CFG_WRITING,
+    OAMR_ZLAC_CFG_CONFIG_VERIFIED, OAMR_ZLAC_CFG_START_SUBMITTED,
+    OAMR_ZLAC_CFG_OPERATIONAL
+  };
+  for (unsigned i = 0u; i < sizeof(phases) / sizeof(phases[0]); ++i) {
+    reset();
+    oamr_zlac_config_t c = zcfg();
+    c.configure_drive = true;
+    c.start_drive_nmt = true;
+    c.rulings = test_rulings();
+    start_backend(&c);
+    for (unsigned t = 0u; t < 5000u && zb.cfgseq.phase != phases[i]; ++t) {
+      run_ms(1);
+    }
+    CHECK(zb.cfgseq.phase == phases[i]);
+    unsigned starts = nmt_start_rx;
+    unsigned downloads = downloads_rx;
+    nmt_state = 0u;
+    now += 1000u;
+    heartbeat();
+    CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_HELD);
+    CHECK(zb.readback == OAMR_DRIVE_READBACK_RUNNING && !zb.sw_valid && !zb.hb.seen);
+    /* A delayed capture from before the boot cannot refresh the session. */
+    const oamr_co_frame_t old_hb = {.id = 0x700u + NODE, .dlc = 1u, .data = {0x05u}};
+    (void)oamr_zlac_backend_on_frame(&zb, &old_hb, now - 1u);
+    CHECK(!zb.hb.seen);
+    nmt_state = 0x7Fu;
+    run_ms(1000);
+    CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_HELD);
+    CHECK(nmt_start_rx == starts && downloads_rx == downloads);
+  }
+}
+
 static void matching_low_bytes_with_wrong_width_fail(void) {
   reset();
   wrong_verify_width = true;
@@ -709,6 +744,7 @@ int main(void) {
   RUN(preop_does_not_confirm_start);
   RUN(start_rejections_are_bounded);
   RUN(late_and_duplicate_heartbeat);
+  RUN(bootup_discards_outstanding_commissioning);
   RUN(old_ack_cannot_complete_current_download);
   RUN(matching_low_bytes_with_wrong_width_fail);
   RUN(silent_drive_times_out);
