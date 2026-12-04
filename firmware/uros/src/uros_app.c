@@ -448,11 +448,11 @@ static void fill_aux(const oamr_bs_aux_t *a, uint64_t now_us)
     m->reserved_inputs.size = 0u;
 }
 
-static void fill_odom(const oamr_uros_odom_t *o, uint64_t now_us)
+static void fill_odom(const oamr_uros_odom_t *o)
 {
     nav_msgs__msg__Odometry *m = &s_odom_msg;
     double half = o->yaw_rad * 0.5;
-    stamp(&m->header.stamp, o->stamp_us != 0u ? o->stamp_us : now_us);
+    stamp(&m->header.stamp, o->stamp_us);
     m->pose.pose.position.x = o->x_m;
     m->pose.pose.position.y = o->y_m;
     m->pose.pose.position.z = 0.0;
@@ -498,7 +498,7 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
     /* Odometry and IMU are published only while valid: no message is better
      * than a stale one (the consumers judge age from the stamp). */
     if (snap->odom.valid && due(PUB_ODOM, now, s_cfg.odom_period_ms)) {
-        fill_odom(&snap->odom, now);
+        fill_odom(&snap->odom);
         (void)PUB(PUB_ODOM, &s_odom_msg);
     }
     if (snap->imu.valid && due(PUB_IMU, now, s_cfg.imu_period_ms)) {

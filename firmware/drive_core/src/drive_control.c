@@ -138,6 +138,7 @@ static void handle_faults(oamr_drive_control_t *control)
             report.kind == OAMR_DRIVE_FAULT_BUS_RECOVERED ||
             report.kind == OAMR_DRIVE_FAULT_BUS_OFF) {
             oamr_odometry_reset_reference(&control->odometry);
+            control->status.odometry_valid = false;
             if (control->build_profile == OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN &&
                 control->command_us <= report.at_us) {
                 oamr_drive_control_invalidate_command(control);
@@ -155,7 +156,12 @@ static void update_odometry(oamr_drive_control_t *control)
     const oamr_drive_backend_ops_t *ops = control->backend.ops;
 
     if (ops->read_odometry_counts(control->backend.ctx, &counts) != OAMR_STATUS_OK ||
-        !counts.valid || counts.seq == 0u || counts.seq == control->last_counts_seq) {
+        !counts.valid || counts.seq == 0u) {
+        control->status.odometry_valid = false;
+        oamr_odometry_reset_reference(&control->odometry);
+        return;
+    }
+    if (counts.seq == control->last_counts_seq) {
         return;
     }
     control->last_counts_seq = counts.seq;
@@ -164,6 +170,7 @@ static void update_odometry(oamr_drive_control_t *control)
         control->status.odometry_jumps += 1u;
     }
     control->status.pose = control->odometry.pose;
+    control->status.odometry_sample_us = counts.sample_us;
     control->status.odometry_valid = control->odometry.have_reference;
 }
 

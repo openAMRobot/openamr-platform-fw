@@ -488,6 +488,8 @@ static void heartbeat_loss_reported_and_disables(void)
     st = oamr_drive_control_status(&ctl);
     CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     drive_alive = false;
+    run_ticks(4, false, 0.0f, 0.0f); /* position expires before heartbeat */
+    CHECK(!st->odometry_valid);
     run_ticks(30, true, 0.3f, 0.0f); /* 600 ms > 300 ms */
     CHECK(fault_calls[OAMR_DRIVE_FAULT_HEARTBEAT_LOST] == 1u);
     CHECK(fault_calls[OAMR_DRIVE_FAULT_FEEDBACK_LOST] == 1u);
@@ -520,6 +522,10 @@ static void drive_restart_rereads_and_rebases(void)
     boot.data[0] = 0x00u;
     deliver(&boot);
     CHECK(zb.readback_restarts == restarts + 1u);
+    drive_tpdo = false;
+    run_ticks(1, false, 0.0f, 0.0f);
+    CHECK(!oamr_drive_control_status(&ctl)->odometry_valid);
+    drive_tpdo = true;
     pos[0] = 3; /* counters restart near zero */
     pos[1] = -3;
     run_ticks(1, false, 0.0f, 0.0f);
@@ -543,6 +549,7 @@ static void bus_off_and_recovery(void)
     mark = n_trace;
     run_ticks(5, true, 0.3f, 0.0f);
     CHECK(n_trace == mark); /* nothing sent while bus-off */
+    CHECK(!st->odometry_valid);
     CHECK(st->backend.bus_off);
     CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
     CHECK(fault_calls[OAMR_DRIVE_FAULT_BUS_OFF] == 1u);

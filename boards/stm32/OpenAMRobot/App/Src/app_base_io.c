@@ -377,7 +377,7 @@ void app_base_io_poll(void)
       snap.aux = &aux;
     }
     snap.odom.valid = d->odometry_valid;
-    snap.odom.stamp_us = now;
+    snap.odom.stamp_us = d->odometry_sample_us;
     snap.odom.x_m = d->pose.x_m;
     snap.odom.y_m = d->pose.y_m;
     snap.odom.yaw_rad = d->pose.yaw_rad;

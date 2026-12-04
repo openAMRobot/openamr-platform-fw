@@ -75,6 +75,7 @@ typedef struct {
     oamr_twist_t measured;         /* from both wheels' feedback */
     oamr_pose2d_t pose;
     bool odometry_valid;
+    uint64_t odometry_sample_us; /* capture time of the position pair */
     uint32_t ticks;
     uint32_t disabled_ticks;
     uint32_t commands_rejected;    /* non-finite or out-of-order stamps */
