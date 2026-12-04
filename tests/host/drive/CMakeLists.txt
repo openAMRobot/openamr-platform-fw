@@ -78,3 +78,7 @@ foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
     endif()
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# Option B no-output trace for review (prints the adapter log; not a test).
+add_executable(zd_no_output_trace zd_no_output_trace.c)
+target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)

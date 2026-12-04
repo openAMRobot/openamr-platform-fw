@@ -23,6 +23,32 @@ owner's permit provider calls it, and no code in this repository calls it in
 an image. Option B has **no brake**: zero command means zero duty and
 direction NONE, so the ZBLD coasts. That is not a stop function.
 
+## Output integrity, readiness and encoder plausibility
+
+- The output keeps two states per wheel: what was requested and what the
+  adapter confirmed. If the startup disable is not confirmed, the output
+  stays NOT_READY and `oamr_zd_app_init` returns an error. A failed apply or
+  disable latches UNCERTAIN: both wheels are disabled, every request and
+  enable is refused, and only `oamr_zd_backend_rearm_outputs()` clears it,
+  after a fresh confirmed disable of both wheels. The caller is the same as
+  for the enable boundary. Break before make compares against the confirmed
+  direction.
+- Readiness is reported as separate fields (`oamr_zd_app_readiness()`, the
+  `ready` member of the debug snapshot, and the `app_zd_readiness` RAM block
+  in the board image). The fields are the app-init result, the encoder source
+  (real or fake) and its readiness, observation freshness per wheel, the
+  output state, whether the output is real, the enable boundary, and whether
+  a permit provider is present and granting.
+- ENCODER_SUSPECT: when a wheel's confirmed output is non-zero and no encoder
+  edge arrives for `encoder_suspect_window_us`, the wheel latches with the
+  cause. A count jump or a raw value beyond the timer width latches it as
+  well. The wheel output is held at zero, the feedback reads not valid, a
+  FEEDBACK_LOST fault carries the cause, and the rearm clears it. The window
+  `OAMR_ZD_DEV_ENCODER_SUSPECT_WINDOW_US` (500 ms) is a development
+  parameter. Nobody has tuned it: TODO(Evans), set it from the measured
+  breakaway time.
+- Lab measurement sheet: [option-b-measurement-sheet.md](option-b-measurement-sheet.md).
+
 ## What is where
 
 | Part | Path | Runs on |
