@@ -6,6 +6,9 @@
  * create the entities, run, tear down after three missed pings, retry.
  * Message memory is static; rcl's own allocations go to the arena.
  */
+#if defined(__unix__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "oamr/uros_app.h"
 
 #include "oamr/uros_alloc.h"
@@ -13,6 +16,9 @@
 
 #include <math.h>
 #include <string.h>
+#if defined(__unix__)
+#include <time.h>
+#endif
 
 #include <geometry_msgs/msg/twist.h>
 #include <nav_msgs/msg/odometry.h>
@@ -25,6 +31,11 @@
 #include <rmw_microros/rmw_microros.h>
 #include <sensor_msgs/msg/imu.h>
 #include <sensor_msgs/msg/range.h>
+#ifdef OAMR_UROS_ZD
+#include <geometry_msgs/msg/vector3.h>
+#include <sensor_msgs/msg/magnetic_field.h>
+#include <std_msgs/msg/float32_multi_array.h>
+#endif
 #include <uxr/client/profile/transport/custom/custom_transport.h>
 
 #ifndef OAMR_UROS_RELIABLE_ACK_MS
@@ -41,8 +52,23 @@ enum {
     PUB_ODOM,
     PUB_IMU,
     PUB_RANGE0,
+#ifdef OAMR_UROS_ZD
+    PUB_MAG = PUB_RANGE0 + OAMR_UROS_RANGE_COUNT,
+    PUB_DBG_LEFT,
+    PUB_DBG_RIGHT,
+    PUB_DBG_PWM,
+    PUB_N
+#else
     PUB_N = PUB_RANGE0 + OAMR_UROS_RANGE_COUNT
+#endif
 };
+
+#ifdef OAMR_UROS_ZD
+/* Option B: /cmd_vel, /debug/tune, /debug/enc_cal. */
+#define SUB_N 3u
+#else
+#define SUB_N 1u
+#endif
 
 static const char *const k_range_topic[OAMR_UROS_RANGE_COUNT] = {
     "tof/front",           "tof/rear",           "ultrasonic/front_left",
@@ -69,6 +95,17 @@ static rcl_publisher_t s_pub[PUB_N];
 static bool s_pub_ok[PUB_N];
 static rcl_subscription_t s_sub;
 static bool s_sub_ok;
+#ifdef OAMR_UROS_ZD
+static rcl_subscription_t s_sub_tune;
+static bool s_sub_tune_ok;
+static rcl_subscription_t s_sub_cal;
+static bool s_sub_cal_ok;
+static geometry_msgs__msg__Twist s_tune_msg;
+static std_msgs__msg__Float32MultiArray s_cal_msg;
+static float s_cal_buf[OAMR_UROS_ENC_CAL_MAX];
+static sensor_msgs__msg__MagneticField s_mag_msg;
+static geometry_msgs__msg__Vector3 s_dbg_msg[3];
+#endif
 static rclc_executor_t s_exec;
 static bool s_exec_ok;
 static bool s_support_ok;
@@ -154,6 +191,18 @@ static void set_str(rosidl_runtime_c__String *s, const char *text)
     s->capacity = s->size + 1u;
 }
 
+#if defined(__unix__)
+/* The existing host SIL callers use POSIX monotonic capture timestamps. */
+static uint64_t host_monotonic_us(void)
+{
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+        return 0u;
+    }
+    return (uint64_t)time.tv_sec * 1000000u + (uint64_t)time.tv_nsec / 1000u;
+}
+#endif
+
 static void sync_time(void)
 {
     if (rmw_uros_sync_session(s_cfg.ping_timeout_ms) == RMW_RET_OK &&
@@ -193,6 +242,18 @@ static void messages_init(void)
     (void)memset(&s_odom_msg, 0, sizeof(s_odom_msg));
     (void)memset(&s_imu_msg, 0, sizeof(s_imu_msg));
     (void)memset(s_range_msg, 0, sizeof(s_range_msg));
+#ifdef OAMR_UROS_ZD
+    (void)memset(&s_mag_msg, 0, sizeof(s_mag_msg));
+    (void)memset(s_dbg_msg, 0, sizeof(s_dbg_msg));
+    (void)memset(&s_tune_msg, 0, sizeof(s_tune_msg));
+    (void)memset(&s_cal_msg, 0, sizeof(s_cal_msg));
+    set_str(&s_mag_msg.header.frame_id, "imu_link");
+    /* Covariance unknown: element 0 = -1 (REP 145 convention). */
+    s_mag_msg.magnetic_field_covariance[0] = -1.0;
+    s_cal_msg.data.data = s_cal_buf;
+    s_cal_msg.data.capacity = OAMR_UROS_ENC_CAL_MAX;
+    s_cal_msg.data.size = 0u;
+#endif
     set_str(&s_status_msg.header.frame_id, "base_link");
     set_str(&s_status_msg.controller_id, s_cfg.controller_id);
     set_str(&s_status_msg.firmware_version, s_cfg.firmware_version);
@@ -216,21 +277,68 @@ static void messages_init(void)
     }
 }
 
+#ifdef OAMR_UROS_ZD
+static void twist6(const geometry_msgs__msg__Twist *t, double v[6]);
+#endif
+
 static void on_twist(const void *msgin)
 {
     const geometry_msgs__msg__Twist *t = (const geometry_msgs__msg__Twist *)msgin;
     if (t == NULL) {
         return;
     }
+#ifdef OAMR_UROS_ZD
+    if (s_cfg.on_cmd_vel_full != NULL) {
+        double v[6];
+        twist6(t, v);
+        s_cfg.on_cmd_vel_full(v, s_cfg.cmd_ctx);
+    }
+#endif
     if (!isfinite(t->linear.x) || !isfinite(t->angular.z)) {
         s_cmd_bad++;
         return;
     }
     s_cmd_rx++;
+#ifdef OAMR_UROS_ZD
+    if (s_cfg.on_cmd_vel_full != NULL) {
+        return; /* already handed over above */
+    }
+#endif
     if (s_cfg.on_cmd_vel != NULL) {
         s_cfg.on_cmd_vel((float)t->linear.x, (float)t->angular.z, s_cfg.cmd_ctx);
     }
 }
+
+#ifdef OAMR_UROS_ZD
+static void twist6(const geometry_msgs__msg__Twist *t, double v[6])
+{
+    v[0] = t->linear.x;
+    v[1] = t->linear.y;
+    v[2] = t->linear.z;
+    v[3] = t->angular.x;
+    v[4] = t->angular.y;
+    v[5] = t->angular.z;
+}
+
+static void on_tune(const void *msgin)
+{
+    double v[6];
+    if ((msgin != NULL) && (s_cfg.on_tune != NULL)) {
+        twist6((const geometry_msgs__msg__Twist *)msgin, v);
+        s_cfg.on_tune(v, s_cfg.cmd_ctx);
+    }
+}
+
+static void on_enc_cal(const void *msgin)
+{
+    const std_msgs__msg__Float32MultiArray *m = (const std_msgs__msg__Float32MultiArray *)msgin;
+    if ((m != NULL) && (s_cfg.on_enc_cal != NULL)) {
+        uint32_t n = (m->data.size > OAMR_UROS_ENC_CAL_MAX) ? OAMR_UROS_ENC_CAL_MAX
+                                                             : (uint32_t)m->data.size;
+        s_cfg.on_enc_cal(m->data.data, n, s_cfg.cmd_ctx);
+    }
+}
+#endif
 
 /* ---- entities ---- */
 static void destroy_entities(void)
@@ -254,6 +362,20 @@ static void destroy_entities(void)
         }
         s_sub_ok = false;
     }
+#ifdef OAMR_UROS_ZD
+    if (s_sub_tune_ok) {
+        if (rcl_subscription_fini(&s_sub_tune, &s_node) != RCL_RET_OK) {
+            s_fini_errors++;
+        }
+        s_sub_tune_ok = false;
+    }
+    if (s_sub_cal_ok) {
+        if (rcl_subscription_fini(&s_sub_cal, &s_node) != RCL_RET_OK) {
+            s_fini_errors++;
+        }
+        s_sub_cal_ok = false;
+    }
+#endif
     for (i = 0u; i < (uint32_t)PUB_N; ++i) {
         if (s_pub_ok[i]) {
             if (rcl_publisher_fini(&s_pub[i], &s_node) != RCL_RET_OK) {
@@ -356,8 +478,42 @@ static bool create_entities(void)
         return false;
     }
     s_sub_ok = true;
+#ifdef OAMR_UROS_ZD
+    /* /imu/mag exists for compatibility with the legacy topic set; it is
+     * published only while the snapshot holds real data (none on this
+     * board: H5, no magnetometer). The debug topics are best effort, as in
+     * the legacy firmware. */
+    if ((s_cfg.mag_period_ms != 0u) &&
+        !pub_init(PUB_MAG, ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, MagneticField),
+                  "imu/mag", false)) {
+        return false;
+    }
+    if (s_cfg.debug_period_ms != 0u) {
+        static const char *const dbg_topic[3] = {"debug/left", "debug/right", "debug/pwm"};
+        for (i = 0u; i < 3u; ++i) {
+            if (!pub_init(PUB_DBG_LEFT + i, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3),
+                          dbg_topic[i], false)) {
+                return false;
+            }
+        }
+    }
+    s_sub_tune = rcl_get_zero_initialized_subscription();
+    if (rclc_subscription_init_default(&s_sub_tune, &s_node,
+                                       ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist),
+                                       "debug/tune") != RCL_RET_OK) {
+        return false;
+    }
+    s_sub_tune_ok = true;
+    s_sub_cal = rcl_get_zero_initialized_subscription();
+    if (rclc_subscription_init_default(
+            &s_sub_cal, &s_node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray),
+            "debug/enc_cal") != RCL_RET_OK) {
+        return false;
+    }
+    s_sub_cal_ok = true;
+#endif
     s_exec = rclc_executor_get_zero_initialized_executor();
-    if (rclc_executor_init(&s_exec, &s_support.context, 1u, &alloc) != RCL_RET_OK) {
+    if (rclc_executor_init(&s_exec, &s_support.context, SUB_N, &alloc) != RCL_RET_OK) {
         return false;
     }
     s_exec_ok = true;
@@ -365,6 +521,14 @@ static bool create_entities(void)
         RCL_RET_OK) {
         return false;
     }
+#ifdef OAMR_UROS_ZD
+    if ((rclc_executor_add_subscription(&s_exec, &s_sub_tune, &s_tune_msg, on_tune,
+                                        ON_NEW_DATA) != RCL_RET_OK) ||
+        (rclc_executor_add_subscription(&s_exec, &s_sub_cal, &s_cal_msg, on_enc_cal,
+                                        ON_NEW_DATA) != RCL_RET_OK)) {
+        return false;
+    }
+#endif
     (void)memset(s_due_us, 0, sizeof(s_due_us));
     return true;
 }
@@ -558,6 +722,26 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
             (void)PUB(PUB_RANGE0 + i, r);
         }
     }
+#ifdef OAMR_UROS_ZD
+    if (snap->mag.valid && due(PUB_MAG, now, s_cfg.mag_period_ms) &&
+        oamr_uros_time_sample(&s_time, true, snap->mag.stamp_us, now,
+                             &s_last_sample_us[PUB_MAG], &epoch_sample)) {
+        stamp(&s_mag_msg.header.stamp, epoch_sample);
+        s_mag_msg.magnetic_field.x = (double)snap->mag.field_t[0];
+        s_mag_msg.magnetic_field.y = (double)snap->mag.field_t[1];
+        s_mag_msg.magnetic_field.z = (double)snap->mag.field_t[2];
+        (void)PUB(PUB_MAG, &s_mag_msg);
+    }
+    if (snap->debug_valid && due(PUB_DBG_LEFT, now, s_cfg.debug_period_ms)) {
+        const oamr_uros_vec3_t *v[3] = {&snap->debug_left, &snap->debug_right, &snap->debug_pwm};
+        for (i = 0u; i < 3u; ++i) {
+            s_dbg_msg[i].x = v[i]->x;
+            s_dbg_msg[i].y = v[i]->y;
+            s_dbg_msg[i].z = v[i]->z;
+            (void)PUB(PUB_DBG_LEFT + i, &s_dbg_msg[i]);
+        }
+    }
+#endif
 #undef PUB
     s_pub_ok_acc += ok;
     s_pub_fail_acc += failed;
@@ -577,10 +761,18 @@ bool oamr_uros_app_init(const oamr_uros_config_t *config, const oamr_uros_transp
     (void)memset(s_last_sample_us, 0, sizeof(s_last_sample_us));
     if ((config == NULL) || (transport == NULL) || (transport->write == NULL) ||
         (transport->read == NULL) || (config->node_name == NULL) ||
-        (config->monotonic_us == NULL) || (config->status_period_ms == 0u) || (config->aux_period_ms == 0u)) {
+        (config->status_period_ms == 0u) || (config->aux_period_ms == 0u)) {
         return false;
     }
     s_cfg = *config;
+#if defined(__unix__)
+    if (s_cfg.monotonic_us == NULL) {
+        s_cfg.monotonic_us = host_monotonic_us;
+    }
+#endif
+    if (s_cfg.monotonic_us == NULL) {
+        return false;
+    }
 #if defined(OAMR_UROS_ZD) && defined(OAMR_UROS_LAB_SERIAL_BUDGET)
     /* Limit the optional legacy debug topics on STM32 USART3. A zero
      * period still disables them. Other transports keep their settings. */

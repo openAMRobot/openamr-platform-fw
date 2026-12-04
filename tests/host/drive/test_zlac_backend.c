@@ -705,8 +705,10 @@ static void transport_health_inhibits_and_requires_new_commands(void)
     }
 }
 
-static void zd_profile_is_not_implemented(void)
+static void zd_profile_without_config_is_inhibited(void)
 {
+    /* The zd_pwm_encoder slot now has a backend (tests/host/drive/
+     * test_zd_backend.c). Without its config it must stay inhibited. */
     oamr_zd_pwm_encoder_backend_t zd;
     oamr_drive_control_config_t c = ccfg();
     oamr_drive_backend_t be = {&oamr_zd_pwm_encoder_ops, &zd};
@@ -719,7 +721,7 @@ static void zd_profile_is_not_implemented(void)
     (void)oamr_drive_control_set_command(&ctl, &(oamr_twist_t){0.2f, 0.0f}, 10u);
     CHECK(oamr_drive_control_tick(&ctl, 20u) == OAMR_STATUS_OK);
     st = oamr_drive_control_status(&ctl);
-    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_NOT_IMPLEMENTED) != 0u);
+    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_CONFIG) != 0u);
     CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
     CHECK(st->mismatch == OAMR_DRIVE_MISMATCH_BACKEND_CONFIG);
     CHECK(zd.calls > 0u);
@@ -766,6 +768,6 @@ int main(void)
     RUN(bad_backend_config_rejected);
     RUN(tx_failure_counted);
     RUN(transport_health_inhibits_and_requires_new_commands);
-    RUN(zd_profile_is_not_implemented);
+    RUN(zd_profile_without_config_is_inhibited);
     return TEST_END();
 }

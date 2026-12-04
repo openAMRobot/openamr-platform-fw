@@ -274,8 +274,9 @@ int main(void)
   diagnostics_uart_report_boot(sensors_ready, fdcan_ready);
   /* Option A drive core (PR 1: no permit provider, the drive stays disabled)
    * and the base I/O glue (lift link, I8 status, micro-ROS when built). */
+  uint64_t drive_init_us = app_monotonic_us();
   app_drive_init();
-  if (!app_base_io_init(diagnostics_reset_flags))
+  if (!app_base_io_init(diagnostics_reset_flags, drive_init_us))
   {
     Error_Handler();
   }

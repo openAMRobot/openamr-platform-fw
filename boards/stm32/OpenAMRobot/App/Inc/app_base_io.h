@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-bool app_base_io_init(uint32_t reset_flags);
+bool app_base_io_init(uint32_t reset_flags, uint64_t drive_init_us);
 void app_base_io_poll(void);
 /* Foreground-only request for the trusted host integration. No default
  * caller. An accepted request is queued and can expire before submission. */

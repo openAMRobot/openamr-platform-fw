@@ -62,6 +62,15 @@ if(OAMR_BASE_UROS)
         -Wl,--wrap=_malloc_r,--wrap=_calloc_r,--wrap=_realloc_r,--wrap=_free_r)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OAMR_BASE_UROS=1
         OAMR_FIRMWARE_VERSION="${OAMR_GIT_DESCRIBE}")
+    if(OAMR_DRIVE_PROFILE STREQUAL "zd_pwm_encoder")
+        # Option B topic set: needs the libmicroros of colcon-zd.meta
+        # (14 publishers, 3 subscriptions).
+        if(NOT EXISTS "${OAMR_UROS_DIR}/pins.stamp")
+            message(FATAL_ERROR "OAMR_UROS_DIR has no pins.stamp")
+        endif()
+        target_compile_definitions(oamr_uros PUBLIC OAMR_UROS_ZD=1)
+        target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OAMR_UROS_ZD=1)
+    endif()
     message(STATUS "Base I/O: micro-ROS on USART3 (${OAMR_UROS_DIR})")
 else()
     message(STATUS "Base I/O: lift link and status only; USART3 diagnostics stream")

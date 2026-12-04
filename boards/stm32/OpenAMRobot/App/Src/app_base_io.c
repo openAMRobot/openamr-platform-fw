@@ -4,6 +4,9 @@
 #include "app_imu.h"
 
 #include "app_drive.h"
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+#include "app_drive_zd.h"
+#endif
 #include "fdcan_adapter.h"
 #include "main.h"
 #include "mb7060_sensor.h"
@@ -38,6 +41,9 @@ static uint32_t reset_raw;
 static uint32_t reset_causes;
 static volatile bool initialised;
 static oamr_drive_status_t drive_snapshot;
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+static uint64_t zd_clock_origin_us;
+#endif
 static oamr_icm_sample_t imu_sample;
 static oamr_bs_sensor_t imu_status;
 
@@ -260,6 +266,35 @@ static void on_cmd_vel(float linear_mps, float angular_rps, void *ctx)
   __set_PRIMASK(primask);
 }
 
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+static void on_cmd_vel_full(const double twist[6], void *ctx)
+{
+  (void)ctx;
+  uint32_t basepri = __get_BASEPRI();
+  __set_BASEPRI_MAX(((1U << __NVIC_PRIO_BITS) - 1U) << (8U - __NVIC_PRIO_BITS));
+  app_drive_zd_cmd_vel(twist);
+  __set_BASEPRI(basepri);
+}
+
+static void on_tune(const double twist[6], void *ctx)
+{
+  (void)ctx;
+  uint32_t basepri = __get_BASEPRI();
+  __set_BASEPRI_MAX(((1U << __NVIC_PRIO_BITS) - 1U) << (8U - __NVIC_PRIO_BITS));
+  app_drive_zd_tune(twist);
+  __set_BASEPRI(basepri);
+}
+
+static void on_enc_cal(const float *data, uint32_t n, void *ctx)
+{
+  (void)ctx;
+  uint32_t basepri = __get_BASEPRI();
+  __set_BASEPRI_MAX(((1U << __NVIC_PRIO_BITS) - 1U) << (8U - __NVIC_PRIO_BITS));
+  app_drive_zd_enc_cal(data, n);
+  __set_BASEPRI(basepri);
+}
+#endif
+
 static oamr_uros_snapshot_t snap;
 #else
 void app_base_io_uart_rx(UART_HandleTypeDef *huart)
@@ -278,7 +313,7 @@ bool app_base_io_owns_usart3(void)
 }
 #endif
 
-bool app_base_io_init(uint32_t reset_flags)
+bool app_base_io_init(uint32_t reset_flags, uint64_t drive_init_us)
 {
   static const oamr_reset_flag_definitions_t definitions = {
     .power_on = RCC_RSR_PORRSTF,
@@ -295,6 +330,11 @@ bool app_base_io_init(uint32_t reset_flags)
   };
   oamr_reset_cause_t cause;
 
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+  zd_clock_origin_us = drive_init_us;
+#else
+  (void)drive_init_us;
+#endif
   reset_raw = reset_flags;
   reset_causes = 0U;
   if (oamr_reset_cause_decode(reset_flags, &definitions, &cause) == OAMR_STATUS_OK)
@@ -336,6 +376,15 @@ bool app_base_io_init(uint32_t reset_flags)
     cfg.range[OAMR_UROS_RANGE_TOF_FRONT].min_range_m = 0.2F;
     cfg.range[OAMR_UROS_RANGE_TOF_REAR].min_range_m = 0.2F;
     cfg.on_cmd_vel = on_cmd_vel;
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+    /* Option B lab topic set. Node name is this board's, not the Teensy's:
+     * the lab host sees a different controller (USART3, 115200 baud). */
+    cfg.controller_id = "stm32h723_base_zd";
+    cfg.on_cmd_vel_full = on_cmd_vel_full;
+    cfg.on_tune = on_tune;
+    cfg.on_enc_cal = on_enc_cal;
+    cfg.debug_period_ms = OAMR_H723_DEBUG_PERIOD_MS;
+#endif
     if (!t_close(NULL) || !oamr_uros_app_init(&cfg, &tr))
     {
       return false;
@@ -446,6 +495,19 @@ void app_base_io_poll(void)
 #ifdef OAMR_BASE_UROS
   __set_PRIMASK(primask);
 #endif
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+  /* Option B timestamps start at its own app_drive_init. Translate at the
+   * shared boundary, preserving zero as the no-sample/no-command sentinel. */
+  if (drive_snapshot.command_us != 0U)
+  {
+    drive_snapshot.command_us += zd_clock_origin_us - 1U;
+  }
+  if (drive_snapshot.odometry_sample_us != 0U)
+  {
+    drive_snapshot.odometry_sample_us += zd_clock_origin_us - 1U;
+  }
+#endif
+
 
 #ifdef OAMR_BASE_UROS
   {
@@ -500,6 +562,25 @@ void app_base_io_poll(void)
         snap.range[i].stamp_us = stamp;
       }
     }
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
+    {
+      oamr_zd_debug_t dbg;
+      uint32_t basepri = __get_BASEPRI();
+      __set_BASEPRI_MAX(((1U << __NVIC_PRIO_BITS) - 1U) << (8U - __NVIC_PRIO_BITS));
+      app_drive_zd_debug(&dbg);
+      __set_BASEPRI(basepri);
+      snap.debug_valid = true;
+      snap.debug_left.x = (double)dbg.wheel[0].target_rpm;
+      snap.debug_left.y = (double)dbg.wheel[0].measured_rpm;
+      snap.debug_left.z = (double)dbg.wheel[0].counts;
+      snap.debug_right.x = (double)dbg.wheel[1].target_rpm;
+      snap.debug_right.y = (double)dbg.wheel[1].measured_rpm;
+      snap.debug_right.z = (double)dbg.wheel[1].counts;
+      snap.debug_pwm.x = (double)dbg.pwm[0];
+      snap.debug_pwm.y = (double)dbg.pwm[1];
+      snap.debug_pwm.z = 0.0;
+    }
+#endif
     bool connected = oamr_uros_app_connected();
     oamr_uros_app_step(&snap, 0U);
     if (connected && !oamr_uros_app_connected())
@@ -510,6 +591,12 @@ void app_base_io_poll(void)
       app_drive_host_link_lost();
 #endif
     }
+#if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD)
+    uint32_t basepri = __get_BASEPRI();
+    __set_BASEPRI_MAX(((1U << __NVIC_PRIO_BITS) - 1U) << (8U - __NVIC_PRIO_BITS));
+    app_drive_zd_host_link(oamr_uros_app_connected());
+    __set_BASEPRI(basepri);
+#endif
   }
 #else
   {

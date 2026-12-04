@@ -33,3 +33,11 @@ The board's transport and epoch synchronization execute in foreground. The
 FDCAN capture with the HAL mock. Portable tests exercise pre-sync, stale,
 future, duplicate, reconnect, and backward epoch steps. Live agent clock
 steps and serial deadline measurements require independent QA.
+
+The preliminary Option B integration preserves the Option B core's clock.
+Shared board glue translates Option B's capture and command timestamps
+using the board time sampled immediately before its drive initialization.
+For Option B the translation is at HAL tick resolution and may differ by
+one tick if initialization crosses a tick before it records its origin.
+Option A, the SPI4 IMU, CAN capture and ROS platform time use the shared
+board clock directly.
