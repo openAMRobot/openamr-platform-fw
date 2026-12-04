@@ -30,7 +30,7 @@ static mb7060_channel_t channels[MB7060_SENSOR_COUNT] =
 };
 static oamr_sensor_scheduler_t scheduler;
 static uint8_t pulse_sensor = MB7060_SENSOR_COUNT;
-static uint32_t timer_epoch;
+static uint64_t timer_epoch; /* microseconds: TIM13 runs at 1 MHz */
 static uint16_t timer_last;
 
 #ifdef MB7060_SENSOR_HOST_TEST
@@ -51,13 +51,28 @@ void mb7060_test_inject_rx_byte(UART_HandleTypeDef *uart, uint8_t byte)
 
 uint64_t mb7060_sensor_now_us(void)
 {
+  /* TIM13 counts 1 MHz ticks (MX_TIM13_Init: 48 MHz / 48), so the extended
+   * tick count is the time in microseconds. The 16-bit counter is extended
+   * by the wrapped difference; callers must read it at least once per
+   * 65.5 ms (the scheduler poll and every receive do). It runs from the
+   * main loop and from the UART receive interrupt, so the update is one
+   * critical section: an interrupt between the counter read and the store
+   * would otherwise add a false 65.5 ms. */
+  uint64_t now_us;
+#ifndef MB7060_SENSOR_HOST_TEST
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+#endif
   uint16_t counter = (uint16_t)__HAL_TIM_GET_COUNTER(&htim13);
-  uint32_t epoch = timer_epoch;
   uint16_t elapsed = (uint16_t)(counter - timer_last);
 
-  timer_epoch = epoch + elapsed;
+  timer_epoch += elapsed;
   timer_last = counter;
-  return ((uint64_t)timer_epoch * UINT64_C(1000000)) + counter;
+  now_us = timer_epoch;
+#ifndef MB7060_SENSOR_HOST_TEST
+  __set_PRIMASK(primask);
+#endif
+  return now_us;
 }
 
 static bool mb7060_start_rx(mb7060_channel_t *channel)
