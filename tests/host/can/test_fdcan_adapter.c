@@ -1251,6 +1251,52 @@ static void rx_capture_time_handles_counter_wrap_and_bus_rate(void)
     CHECK(frame.timestamp_us == app_monotonic_us());
 }
 
+/* FDCAN3 allow-list: RPDO2 0x310 always; the NMT start 0x000 [01 10] only
+ * with OAMR_LIFT_NODE_NMT_START; never another node, command or RPDO1. */
+static void fdcan3_allow_list_nmt_start_for_lift_node_only(void)
+{
+    oamr_can_frame_t start = {.id = 0x000u, .id_type = OAMR_CAN_ID_STANDARD,
+                              .dlc = 2u, .data = {0x01u, 0x10u}};
+    oamr_can_frame_t other;
+    unsigned int expected_calls = 0u;
+
+    initialize_adapter();
+#if OAMR_LIFT_NODE_NMT_START
+    CHECK(fdcan_adapter_send_aux_frame(&start) == OAMR_STATUS_OK);
+    expected_calls++;
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_header.Identifier == 0x000u);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_header.DataLength == FDCAN_DLC_BYTES_2);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_data[0] == 0x01u);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_data[1] == 0x10u);
+#else
+    CHECK(fdcan_adapter_send_aux_frame(&start) == OAMR_STATUS_INVALID);
+#endif
+    other = start;
+    other.data[1] = 0x00u; /* all nodes */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.data[1] = 0x11u; /* another node */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.data[0] = 0x80u; /* enter PRE-OPERATIONAL */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.data[0] = 0x81u; /* reset node */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.dlc = 3u;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.id_type = OAMR_CAN_ID_EXTENDED;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.id_type = OAMR_CAN_ID_STANDARD;
+    other.id = 0x210u; /* RPDO1 LiftCommand */
+    other.dlc = 3u;
+    other.data[0] = 1u;
+    other.data[1] = 1u;
+    other.data[2] = 0u;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_calls == expected_calls);
+}
+
 /* One interrupt empties the whole 16-element hardware FIFO (bounded). */
 static void rx_callback_drains_full_hardware_fifo(void)
 {
@@ -1314,6 +1360,7 @@ int main(void)
     RUN(rx_frames_keep_capture_time_not_callback_time);
     RUN(rx_capture_time_handles_counter_wrap_and_bus_rate);
     RUN(rx_callback_drains_full_hardware_fifo);
+    RUN(fdcan3_allow_list_nmt_start_for_lift_node_only);
 
     return TEST_END();
 }

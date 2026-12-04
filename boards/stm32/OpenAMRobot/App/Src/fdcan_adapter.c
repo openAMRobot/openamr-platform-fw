@@ -420,9 +420,19 @@ oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame)
 oamr_status_t fdcan_adapter_send_aux_frame(const oamr_can_frame_t *frame)
 {
   fdcan_adapter_state_t *state = &buses[FDCAN_ADAPTER_FDCAN3];
-  /* CTL-017 object dictionary at 7a0434b, section 5: only RPDO2 is routed. */
-  if (frame == NULL || frame->id != 0x310U || frame->dlc != 3U ||
-      frame->data[0] > 1U || frame->data[1] > 100U || frame->data[2] > 1U)
+  /* CTL-017 object dictionary at 7a0434b, section 5: RPDO2 0x310 is routed.
+   * With OAMR_LIFT_NODE_NMT_START the one NMT frame "start remote node
+   * 0x10" (0x000 [01 10]) is routed too: no other NMT command, no other
+   * node, never RPDO1 0x210. */
+  bool aux_command = frame != NULL && frame->id == 0x310U && frame->dlc == 3U &&
+                     frame->data[0] <= 1U && frame->data[1] <= 100U && frame->data[2] <= 1U;
+  bool lift_nmt_start = false;
+#if OAMR_LIFT_NODE_NMT_START
+  lift_nmt_start = frame != NULL && frame->id == 0x000U && frame->dlc == 2U &&
+                   frame->data[0] == 0x01U && frame->data[1] == 0x10U;
+#endif
+  if (frame == NULL || frame->id_type != OAMR_CAN_ID_STANDARD ||
+      (!aux_command && !lift_nmt_start))
   {
     fdcan_adapter_increment(&state->diagnostics.tx_rejected);
     return OAMR_STATUS_INVALID;

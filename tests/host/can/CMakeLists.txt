@@ -101,6 +101,23 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_fdcan_adapter.c")
         oamr_fdcan_adapter
         oamr_fdcan_recovery
     )
+
+    # Same adapter built as in a development image (OAMR_LIFT_NODE_NMT_START on).
+    add_library(oamr_fdcan_adapter_nmt STATIC "${OAMR_CAN_ADAPTER_SOURCE}"
+        "${OAMR_CAN_ROOT}/boards/stm32/OpenAMRobot/App/Src/app_time.c")
+    target_include_directories(oamr_fdcan_adapter_nmt PUBLIC
+        "${OAMR_CAN_ROOT}/firmware/common/include"
+        "${OAMR_CAN_ROOT}/firmware/transport/include"
+        "${OAMR_CAN_ROOT}/boards/stm32/OpenAMRobot/App/Inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fakes"
+    )
+    target_compile_definitions(oamr_fdcan_adapter_nmt PUBLIC OAMR_LIFT_NODE_NMT_START=1)
+    oamr_enable_strict_warnings(oamr_fdcan_adapter_nmt)
+    oamr_add_can_test(test_fdcan_adapter_nmt test_fdcan_adapter.c)
+    target_link_libraries(test_fdcan_adapter_nmt PRIVATE
+        oamr_fdcan_adapter_nmt
+        oamr_fdcan_recovery
+    )
 endif()
 
 oamr_add_can_test(test_app_drive_can test_app_drive_can.c

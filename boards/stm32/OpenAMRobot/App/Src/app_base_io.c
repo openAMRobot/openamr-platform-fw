@@ -343,6 +343,12 @@ bool app_base_io_init(uint32_t reset_flags, uint64_t drive_init_us)
     reset_causes = cause.causes;
   }
   (void)oamr_lift_link_init(&lift, &lift_cfg);
+#if OAMR_LIFT_NODE_NMT_START
+  /* TODO(Evans): decision pending (see fdcan_adapter.h). Development images
+   * start the CTL-017 node (bounded, node 0x10 only) so it leaves
+   * PRE-OPERATIONAL. */
+  oamr_lift_link_enable_nmt_start(&lift, true);
+#endif
   /* boot_id: no RNG or persistent counter yet; the free-running cycle
    * counter at this point differs between boots only by chance.
    * TODO(Evans): boot counter in backup SRAM. */
@@ -473,6 +479,16 @@ void app_base_io_poll(void)
   }
   now = app_monotonic_us();
   oamr_lift_link_poll(&lift, now);
+#if OAMR_LIFT_NODE_NMT_START
+  if (aux_bus_ready())
+  {
+    oamr_can_frame_t nmt;
+    if (oamr_lift_link_nmt_start_due(&lift, now, &nmt))
+    {
+      (void)fdcan_adapter_send_aux_frame(&nmt);
+    }
+  }
+#endif
   oamr_lift_aux_set_bus(&lift_aux, aux_bus_ready(), now);
   oamr_lift_aux_step(&lift_aux, now, aux_submit, NULL);
   aux_abort_stale(now);

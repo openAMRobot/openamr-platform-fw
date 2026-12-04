@@ -18,6 +18,19 @@ extern "C" {
  * FIFO0 of every bus (main.c RxFifo0ElmtsNbr), so no frame waits in hardware
  * for the next interrupt. Bounded: at most this many HAL reads per call. */
 #define FDCAN_ADAPTER_POLL_LIMIT 16U
+/* OAMR_LIFT_NODE_NMT_START: send the bounded CiA 301 NMT "start remote node"
+ * 0x000 [01 10] to the CTL-017 lift node (node 0x10 only) after its boot-up or
+ * PRE-OPERATIONAL heartbeat, and route exactly that frame on FDCAN3.
+ * Default ON in development images (OAMR_ZLAC_DEVELOPMENT_CALIBRATION), OFF
+ * otherwise; override with -DOAMR_LIFT_NODE_NMT_START=0 or =1.
+ * TODO(Evans): decide whether the base is the lift node's NMT master. */
+#ifndef OAMR_LIFT_NODE_NMT_START
+#if defined(OAMR_ZLAC_DEVELOPMENT_CALIBRATION)
+#define OAMR_LIFT_NODE_NMT_START 1
+#else
+#define OAMR_LIFT_NODE_NMT_START 0
+#endif
+#endif
 /* FDCAN kernel clock (.ioc RCC.FDCANFreq_Value, PLL source) and the RX
  * timestamp counter prescaler: one counter unit is 16 nominal bit times
  * (32 us at 500 kbit/s, 64 us at 250 kbit/s; the 16-bit counter wraps after
