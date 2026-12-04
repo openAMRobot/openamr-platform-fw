@@ -74,9 +74,8 @@ enum {
 static const char *const k_range_topic[OAMR_UROS_RANGE_COUNT] = {
     "tof/front",           "tof/rear",           "ultrasonic/front_left",
     "ultrasonic/front_right", "ultrasonic/rear_left", "ultrasonic/rear_right"};
-static const char *const k_range_frame[OAMR_UROS_RANGE_COUNT] = {
-    "tof_front_link",           "tof_rear_link",           "ultrasonic_front_left_link",
-    "ultrasonic_front_right_link", "ultrasonic_rear_left_link", "ultrasonic_rear_right_link"};
+/* Host URDF link names (oamr/uros_range.h). */
+static const char *const k_range_frame[OAMR_UROS_RANGE_COUNT] = OAMR_UROS_RANGE_FRAMES;
 
 static uint8_t s_arena_mem[OAMR_UROS_ARENA_BYTES] __attribute__((aligned(8)));
 static oamr_arena_t s_arena;

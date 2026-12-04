@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Range sensor metadata and the published value rule for the
+ * Range sensor metadata, frame names and the published value rule for the
  * six sensor_msgs/Range topics of the base controller. Header only and free
  * of micro-ROS types so the host tests check exactly what the board and the
  * SIL node publish.
+ *
+ * Frame names are the host URDF link names (openamr-platform-sw
+ * openamrobot_description config/sensor_frames.yaml and sensors.xacro, as in
+ * platform-sw #215): tof_front, tof_rear, us_front_left, us_front_right,
+ * us_rear_left, us_rear_right.
  *
  * Limits, from the vendor datasheets (document, page):
  * - Benewake TF-Luna, PD-TF-Luna-Datasheet-A05, page 1 "Operating range":
@@ -39,6 +44,18 @@ extern "C" {
 
 #define OAMR_UROS_RANGE_RADIATION_ULTRASOUND 0u
 #define OAMR_UROS_RANGE_RADIATION_INFRARED 1u
+
+/* Frame ids in OAMR_UROS_RANGE_* order: the host URDF link names. */
+#define OAMR_UROS_RANGE_FRAMES                                                   \
+    {"tof_front",      "tof_rear",     "us_front_left",                         \
+     "us_front_right", "us_rear_left", "us_rear_right"}
+
+/* Frame id of Range index i (OAMR_UROS_RANGE_*), NULL when out of range. */
+static inline const char *oamr_uros_range_frame(unsigned int i)
+{
+    static const char *const k_frames[OAMR_UROS_RANGE_COUNT] = OAMR_UROS_RANGE_FRAMES;
+    return (i < OAMR_UROS_RANGE_COUNT) ? k_frames[i] : (const char *)0;
+}
 
 /* Datasheet metadata of the fitted sensors: two TF-Luna, four MB1240. */
 static inline void oamr_uros_range_meta_defaults(oamr_uros_range_meta_t meta[OAMR_UROS_RANGE_COUNT])

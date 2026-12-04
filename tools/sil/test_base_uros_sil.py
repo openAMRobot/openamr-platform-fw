@@ -242,6 +242,12 @@ def test_imu_and_range(world):
     out = echo_once("/tof/front", "--qos-reliability best_effort")
     assert float(field(out, "range")) == pytest.approx(1.0), out
     assert float(field(out, "min_range")) == pytest.approx(0.2)
+    assert float(field(out, "max_range")) == pytest.approx(8.0)
+    assert field(out, "frame_id") == "tof_front", out
+    out = echo_once("/ultrasonic/front_left", "--qos-reliability best_effort")
+    assert field(out, "frame_id") == "us_front_left", out
+    assert float(field(out, "range")) == pytest.approx(1.2), out
+    assert float(field(out, "max_range")) == pytest.approx(7.65)
 
 
 def test_range_unknown_is_nan_not_inf(world):

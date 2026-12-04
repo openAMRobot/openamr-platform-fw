@@ -8,6 +8,22 @@
 
 static oamr_uros_range_meta_t meta[OAMR_UROS_RANGE_COUNT];
 
+static void frames_are_host_urdf_links(void)
+{
+    static const char *const expected[OAMR_UROS_RANGE_COUNT] = {
+        "tof_front", "tof_rear", "us_front_left", "us_front_right", "us_rear_left", "us_rear_right"};
+    static const char *const k_table[OAMR_UROS_RANGE_COUNT] = OAMR_UROS_RANGE_FRAMES;
+    unsigned int i;
+
+    for (i = 0u; i < OAMR_UROS_RANGE_COUNT; ++i) {
+        CHECK(strcmp(oamr_uros_range_frame(i), expected[i]) == 0);
+        CHECK(strcmp(k_table[i], expected[i]) == 0);
+    }
+    CHECK(strcmp(oamr_uros_range_frame(OAMR_UROS_RANGE_US_FL), "us_front_left") == 0);
+    CHECK(strcmp(oamr_uros_range_frame(OAMR_UROS_RANGE_US_RR), "us_rear_right") == 0);
+    CHECK(oamr_uros_range_frame(OAMR_UROS_RANGE_COUNT) == NULL);
+}
+
 static void every_sensor_has_datasheet_limits(void)
 {
     unsigned int i;
@@ -62,6 +78,7 @@ static void stale_or_invalid_sample_is_nan_never_inf(void)
 
 int main(void)
 {
+    RUN(frames_are_host_urdf_links);
     RUN(every_sensor_has_datasheet_limits);
     RUN(fresh_valid_sample_publishes_finite_range);
     RUN(stale_or_invalid_sample_is_nan_never_inf);
