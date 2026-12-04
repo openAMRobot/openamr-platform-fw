@@ -21,7 +21,8 @@ bool oamr_zd_backend_config_valid(const oamr_zd_backend_config_t *c)
     uint8_t w;
     if (c == NULL || c->read_counter == NULL || c->output.apply == NULL ||
         c->output.disable_all == NULL || c->pwm_period == 0u || c->control_period_us == 0u ||
-        c->command_timeout_us == 0u || !isfinite(c->gear_ratio) || c->gear_ratio <= 0.0f) {
+        c->command_timeout_us == 0u || !isfinite(c->gear_ratio) || c->gear_ratio <= 0.0f ||
+        c->encoder_suspect_window_us < 2u * c->control_period_us) {
         return false;
     }
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
@@ -38,6 +39,7 @@ static oamr_status_t zd_init(void *ctx, const void *config, uint64_t now_us)
 {
     oamr_zd_pwm_encoder_backend_t *b = self(ctx);
     const oamr_zd_backend_config_t *c = (const oamr_zd_backend_config_t *)config;
+    oamr_status_t out_s;
     uint32_t calls;
     uint8_t w;
 
@@ -55,13 +57,19 @@ static oamr_status_t zd_init(void *ctx, const void *config, uint64_t now_us)
         (void)oamr_zd_quad_init(&b->quad[w], &c->quad[w]);
         (void)oamr_zd_wheel_init(&b->wheel[w], &c->wheel[w]);
     }
-    if (oamr_zd_output_init(&b->out, &c->output, c->pwm_period, c->wheel[0].tuning.pwm_max,
-                            c->motor_invert[0], c->motor_invert[1], now_us) != OAMR_STATUS_OK) {
+    out_s = oamr_zd_output_init(&b->out, &c->output, c->pwm_period, c->wheel[0].tuning.pwm_max,
+                                c->motor_invert[0], c->motor_invert[1], now_us);
+    if (out_s == OAMR_STATUS_INVALID) {
         return OAMR_STATUS_INVALID;
     }
     b->st.command_timeout_us = c->command_timeout_us;
+    /* Encoders stay observable when the output is not ready (bench
+     * hand-turn test); the output itself refuses every request. */
     b->configured = true;
-    return OAMR_STATUS_OK;
+    b->st.output_state = b->out.state;
+    /* Startup disable not confirmed: the failure is propagated. The drive
+     * core then latches CONFIG inhibit for the life of this image. */
+    return (out_s == OAMR_STATUS_OK) ? OAMR_STATUS_OK : OAMR_STATUS_ERROR;
 }
 
 static oamr_status_t zd_configure(void *ctx, uint64_t now_us)
@@ -80,6 +88,34 @@ static oamr_status_t zd_configure(void *ctx, uint64_t now_us)
     return OAMR_STATUS_OK;
 }
 
+static void mark_suspect(oamr_zd_pwm_encoder_backend_t *b, uint8_t w, uint32_t cause,
+                         uint64_t now_us)
+{
+    if (b->st.suspect[w] == 0u) {
+        b->st.suspect_events += 1u;
+        b->fault_pending[w] = true;
+        b->fault_at_us[w] = now_us;
+    }
+    b->st.suspect[w] |= cause;
+}
+
+/* Output driven with no edge for the window. Called after the outputs of
+ * the tick are known (end of zd_set) and in poll. */
+static void check_no_edge(oamr_zd_pwm_encoder_backend_t *b, uint8_t w, uint64_t now_us)
+{
+    uint64_t since;
+    if (!b->driven[w]) {
+        return;
+    }
+    since = b->driven_since_us[w];
+    if (b->quad[w].last_edge_us != UINT64_MAX && b->quad[w].last_edge_us > since) {
+        since = b->quad[w].last_edge_us;
+    }
+    if (now_us >= since && (now_us - since) >= b->cfg.encoder_suspect_window_us) {
+        mark_suspect(b, w, OAMR_ZD_SUSPECT_NO_EDGE, now_us);
+    }
+}
+
 static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
 {
     oamr_zd_pwm_encoder_backend_t *b = self(ctx);
@@ -94,6 +130,13 @@ static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
         oamr_zd_quad_result_t r = OAMR_ZD_QUAD_INVALID;
         if (ok) {
             r = oamr_zd_quad_update(&b->quad[w], raw, now_us);
+            if (r == OAMR_ZD_QUAD_JUMP) {
+                mark_suspect(b, w, OAMR_ZD_SUSPECT_JUMP, now_us);
+            }
+            if (b->quad[w].width_violations != b->seen_width_violations[w]) {
+                b->seen_width_violations[w] = b->quad[w].width_violations;
+                mark_suspect(b, w, OAMR_ZD_SUSPECT_WRAP_ANOMALY, now_us);
+            }
         } else {
             b->st.counter_read_failures += 1u;
             oamr_zd_quad_reseed(&b->quad[w]);
@@ -109,11 +152,15 @@ static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
                 b->st.valid[w] = false;
             }
         }
+        check_no_edge(b, w, now_us);
+        if (b->st.suspect[w] != 0u) {
+            b->st.valid[w] = false; /* reported as feedback not valid */
+        }
         if (!b->st.valid[w]) {
             b->st.measured_rpm[w] = 0.0f;
         }
         b->st.position[w] = b->quad[w].position;
-        if (b->was_valid[w] && !b->st.valid[w]) {
+        if (b->was_valid[w] && !b->st.valid[w] && b->st.suspect[w] == 0u) {
             b->fault_pending[w] = true;
             b->fault_at_us[w] = now_us;
         }
@@ -151,13 +198,28 @@ static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64
     b->st.steps += 1u;
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
         float pwm = oamr_zd_wheel_step(&b->wheel[w], target[w], b->st.measured_rpm[w]);
+        if (b->st.suspect[w] != 0u) {
+            /* ENCODER_SUSPECT: the wheel loop output is held at zero until
+             * rearm; the integrator does not wind up meanwhile. */
+            oamr_zd_wheel_reset(&b->wheel[w]);
+            pwm = 0.0f;
+        }
         b->st.target_rpm[w] = b->wheel[w].dbg.target_rpm;
         b->st.pwm[w] = pwm;
         if (oamr_zd_output_set(&b->out, w, pwm, now_us) != OAMR_STATUS_OK) {
             result = OAMR_STATUS_ERROR;
         }
     }
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        bool driven = b->out.state == OAMR_ZD_OUT_READY && b->out.confirmed_valid[w] &&
+                      b->out.confirmed[w].compare != 0u;
+        if (driven && !b->driven[w]) {
+            b->driven_since_us[w] = now_us;
+        }
+        b->driven[w] = driven;
+    }
     b->st.outputs_enabled = b->out.enabled;
+    b->st.output_state = b->out.state;
     return result;
 }
 
@@ -193,6 +255,12 @@ static oamr_status_t zd_read_state(void *ctx, uint64_t now_us, oamr_drive_backen
     fill_wheel(b, 1u, now_us, &state->right);
     if (!state->left.valid || !state->right.valid) {
         state->inhibit |= OAMR_DRIVE_INHIBIT_FEEDBACK;
+    }
+    if (b->out.state != OAMR_ZD_OUT_READY) {
+        /* Output adapter not confirmed (startup disable failed, or an apply
+         * or disable failed later): reported as an output failure, the
+         * Option B counterpart of a transmit failure. */
+        state->inhibit |= OAMR_DRIVE_INHIBIT_BUS;
     }
     state->frames_sent = b->out.requests;
     state->tx_failures = b->out.adapter_failures;
@@ -231,7 +299,9 @@ static bool zd_pop_fault(void *ctx, oamr_drive_fault_report_t *report)
             (void)memset(report, 0, sizeof(*report));
             report->kind = OAMR_DRIVE_FAULT_FEEDBACK_LOST;
             report->at_us = b->fault_at_us[w];
-            report->detail = w;
+            /* wheel in bits 0..7, OAMR_ZD_SUSPECT_* cause in bits 8..15
+             * (0: counter read failure or invalid sample) */
+            report->detail = (uint32_t)w | ((b->st.suspect[w] & 0xFFu) << 8);
             return true;
         }
     }
@@ -244,7 +314,30 @@ void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool
     if (backend != NULL && backend->configured) {
         oamr_zd_output_enable(&backend->out, enabled, now_us);
         backend->st.outputs_enabled = backend->out.enabled;
+        backend->st.output_state = backend->out.state;
     }
+}
+
+oamr_status_t oamr_zd_backend_rearm_outputs(oamr_zd_pwm_encoder_backend_t *backend,
+                                            uint64_t now_us)
+{
+    oamr_status_t s;
+    if (backend == NULL || !backend->configured) {
+        return OAMR_STATUS_INVALID;
+    }
+    s = oamr_zd_output_rearm(&backend->out, now_us);
+    if (s == OAMR_STATUS_OK) {
+        uint8_t w;
+        for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+            backend->st.suspect[w] = 0u;
+            backend->driven[w] = false;
+            oamr_zd_quad_reseed(&backend->quad[w]);
+            oamr_zd_wheel_reset(&backend->wheel[w]);
+        }
+    }
+    backend->st.outputs_enabled = backend->out.enabled;
+    backend->st.output_state = backend->out.state;
+    return s;
 }
 
 bool oamr_zd_command_fresh(uint64_t timeout_us, uint64_t command_us, uint64_t now_us)

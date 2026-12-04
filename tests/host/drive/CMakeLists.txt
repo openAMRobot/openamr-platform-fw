@@ -77,7 +77,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_zlac_config_seq COMMAND test_zlac_config_seq)
 
-foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend)
+foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
+        test_zd_output_integrity test_zd_readiness test_zd_inputs)
     add_executable(${t} ${t}.c)
     target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
     target_link_libraries(${t} PRIVATE oamr_drive_all)
@@ -87,3 +88,7 @@ foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend)
     endif()
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# Option B no-output trace for review (prints the adapter log; not a test).
+add_executable(zd_no_output_trace zd_no_output_trace.c)
+target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)

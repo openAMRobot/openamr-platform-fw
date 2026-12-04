@@ -44,9 +44,40 @@ typedef struct {
     int32_t counts;     /* z: accumulated encoder counts */
 } oamr_zd_debug_wheel_t;
 
+/* Where the encoder counts come from. NONE (zero) until the board says. */
+typedef enum {
+    OAMR_ZD_ENC_SOURCE_NONE = 0, /* not declared: never counts as ready */
+    OAMR_ZD_ENC_SOURCE_REAL = 1, /* TIM3 / TIM23 encoder mode */
+    OAMR_ZD_ENC_SOURCE_FAKE = 2  /* host, SIL or Renode fake; never hardware evidence */
+} oamr_zd_enc_source_t;
+
+/* Readiness, reported in separate fields; nothing is folded into one flag.
+ * Encoder readiness and output readiness are independent: encoders can be
+ * ready (bench hand-turn test) while the output is the no-output adapter. */
+typedef struct {
+    bool app_init_ok;            /* oamr_zd_app_init returned OK */
+    oamr_zd_enc_source_t encoder_source;
+    bool encoder_source_ready;   /* board: timers configured (REAL) or fake attached */
+    bool observation_fresh[OAMR_ZD_WHEELS]; /* a counter sample within
+                                               OAMR_ZD_OBSERVATION_FRESH_PERIODS periods */
+    uint64_t observation_age_us[OAMR_ZD_WHEELS]; /* UINT64_MAX: never sampled */
+    uint32_t encoder_suspect[OAMR_ZD_WHEELS];    /* OAMR_ZD_SUSPECT_* causes */
+    bool encoders_ready;         /* source ready, both fresh, none suspect */
+    oamr_zd_output_state_t output_state;         /* NOT_READY / READY / UNCERTAIN */
+    bool output_real;            /* false: no-output adapter (every image today) */
+    bool outputs_enabled;        /* the enable boundary */
+    bool permit_present;         /* a permit provider is registered (hooks != NULL) */
+    bool permit_granted;         /* last tick's permit answer was GRANTED */
+} oamr_zd_readiness_t;
+
+/* A sample older than this many control periods is not fresh. Derived from
+ * the 50 Hz loop (one missed sample tolerated), not a hardware value. */
+#define OAMR_ZD_OBSERVATION_FRESH_PERIODS 2u
+
 typedef struct {
     oamr_zd_debug_wheel_t wheel[OAMR_ZD_WHEELS];
     float pwm[OAMR_ZD_WHEELS]; /* /debug/pwm x, y (signed controller PWM) */
+    oamr_zd_readiness_t ready; /* for a status or debug publisher */
 } oamr_zd_debug_t;
 
 typedef struct {
@@ -83,11 +114,19 @@ typedef struct {
     uint64_t last_cmd_us;
     bool cmd_stale_reported;
     oamr_zd_app_counters_t n;
-    bool initialised;
+    bool initialised;            /* the app object is usable (telemetry, encoders) */
+    oamr_status_t init_status;   /* what oamr_zd_app_init returned */
+    bool have_hooks;
+    oamr_zd_enc_source_t encoder_source;
+    bool encoder_source_ready;
 } oamr_zd_app_t;
 
 /* real_output == NULL selects the no-output adapter (log). Otherwise the
- * real adapter is used and the log still records the notes. */
+ * real adapter is used and the log still records the notes.
+ * Returns OK only when the drive core and the backend are configured and the
+ * output adapter confirmed its startup disable (READY). ERROR: the app is
+ * usable for telemetry and encoders but the output is NOT_READY (refuses
+ * every request and enable until the authorised rearm). INVALID: unusable. */
 oamr_status_t oamr_zd_app_init(oamr_zd_app_t *app, oamr_zd_read_counter_fn read_counter,
                                void *counter_ctx, const oamr_zd_output_ops_t *real_output,
                                uint32_t pwm_period, const oamr_drive_safety_hooks_t *hooks,
@@ -112,6 +151,13 @@ oamr_status_t oamr_zd_app_enc_cal(oamr_zd_app_t *app, const float *data, uint32_
 
 /* Host link session up or down (micro-ROS agent state machine edge). */
 void oamr_zd_app_host_link(oamr_zd_app_t *app, bool up, uint64_t now_us);
+
+/* Declared by the board (or the test) after its encoder set-up. */
+void oamr_zd_app_set_encoder_source(oamr_zd_app_t *app, oamr_zd_enc_source_t source,
+                                    bool ready);
+
+void oamr_zd_app_readiness(const oamr_zd_app_t *app, uint64_t now_us,
+                           oamr_zd_readiness_t *ready);
 
 /* One 50 Hz step. */
 oamr_status_t oamr_zd_app_tick(oamr_zd_app_t *app, uint64_t now_us);

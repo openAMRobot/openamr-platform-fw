@@ -61,6 +61,9 @@ oamr_zd_quad_result_t oamr_zd_quad_update(oamr_zd_quad_t *quad, uint32_t raw, ui
         return OAMR_ZD_QUAD_INVALID;
     }
     mask = (quad->cfg.counter_bits == 16u) ? 0xFFFFu : 0xFFFFFFFFu;
+    if ((raw & ~mask) != 0u) {
+        quad->width_violations += 1u;
+    }
     raw &= mask;
     quad->samples += 1u;
     quad->last_sample_us = now_us;

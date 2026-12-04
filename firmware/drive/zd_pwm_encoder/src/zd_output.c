@@ -30,6 +30,56 @@ oamr_zd_wheel_out_t oamr_zd_output_plan(float pwm, float pwm_max, uint32_t perio
     return o;
 }
 
+static void confirm_none(oamr_zd_output_t *out, uint8_t w)
+{
+    out->confirmed[w].dir = OAMR_ZD_DIR_NONE;
+    out->confirmed[w].compare = 0u;
+    out->confirmed_valid[w] = true;
+}
+
+static bool both_confirmed_none(const oamr_zd_output_t *out)
+{
+    uint8_t w;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        if (!out->confirmed_valid[w] || out->confirmed[w].dir != OAMR_ZD_DIR_NONE ||
+            out->confirmed[w].compare != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Every output inactive through the adapter. Records what was confirmed;
+ * does not change the latch state. */
+static bool command_disable(oamr_zd_output_t *out, uint64_t now_us)
+{
+    uint8_t w;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        out->requested[w].dir = OAMR_ZD_DIR_NONE;
+        out->requested[w].compare = 0u;
+    }
+    if (!out->ops.disable_all(out->ops.ctx, now_us)) {
+        out->adapter_failures += 1u;
+        for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+            out->confirmed_valid[w] = false;
+        }
+        return false;
+    }
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        confirm_none(out, w);
+    }
+    return true;
+}
+
+static void latch_uncertain(oamr_zd_output_t *out)
+{
+    out->enabled = false;
+    if (out->state == OAMR_ZD_OUT_READY) {
+        out->state = OAMR_ZD_OUT_UNCERTAIN;
+        out->latches += 1u;
+    }
+}
+
 oamr_status_t oamr_zd_output_init(oamr_zd_output_t *out, const oamr_zd_output_ops_t *ops,
                                   uint32_t period, float pwm_max, bool left_invert,
                                   bool right_invert, uint64_t now_us)
@@ -38,6 +88,7 @@ oamr_status_t oamr_zd_output_init(oamr_zd_output_t *out, const oamr_zd_output_op
         return OAMR_STATUS_INVALID;
     }
     (void)memset(out, 0, sizeof(*out));
+    out->state = OAMR_ZD_OUT_NOT_READY;
     if (ops == NULL || ops->apply == NULL || ops->disable_all == NULL || period == 0u ||
         !isfinite(pwm_max) || pwm_max <= 0.0f) {
         return OAMR_STATUS_INVALID;
@@ -49,24 +100,21 @@ oamr_status_t oamr_zd_output_init(oamr_zd_output_t *out, const oamr_zd_output_op
     out->motor_invert[OAMR_ZD_WHEEL_RIGHT] = right_invert;
     out->enabled = false;
     oamr_zd_output_note(out, OAMR_ZD_EVT_BOOT, 0u, now_us);
-    if (!out->ops.disable_all(out->ops.ctx, now_us)) {
-        out->adapter_failures += 1u;
+    if (!command_disable(out, now_us)) {
+        /* The pins were never confirmed inactive: stay NOT_READY. */
+        return OAMR_STATUS_ERROR;
     }
+    out->state = OAMR_ZD_OUT_READY;
     return OAMR_STATUS_OK;
 }
 
 void oamr_zd_output_disable_all(oamr_zd_output_t *out, uint64_t now_us)
 {
-    uint8_t w;
     if (out == NULL || out->ops.disable_all == NULL) {
         return;
     }
-    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
-        out->last[w].dir = OAMR_ZD_DIR_NONE;
-        out->last[w].compare = 0u;
-    }
-    if (!out->ops.disable_all(out->ops.ctx, now_us)) {
-        out->adapter_failures += 1u;
+    if (!command_disable(out, now_us)) {
+        latch_uncertain(out);
     }
 }
 
@@ -77,8 +125,35 @@ void oamr_zd_output_enable(oamr_zd_output_t *out, bool enabled, uint64_t now_us)
     }
     if (!enabled) {
         oamr_zd_output_disable_all(out, now_us);
+        out->enabled = false;
+        return;
     }
-    out->enabled = enabled;
+    /* Only a READY output (every pin state confirmed) can be enabled. */
+    out->enabled = (out->state == OAMR_ZD_OUT_READY);
+}
+
+oamr_status_t oamr_zd_output_rearm(oamr_zd_output_t *out, uint64_t now_us)
+{
+    if (out == NULL || out->ops.apply == NULL || out->ops.disable_all == NULL) {
+        return OAMR_STATUS_INVALID;
+    }
+    out->enabled = false;
+    if (out->state == OAMR_ZD_OUT_READY) {
+        return OAMR_STATUS_OK;
+    }
+    /* Always a fresh disable: an old confirmation does not prove the pins
+     * are still inactive. */
+    if (!command_disable(out, now_us) || !both_confirmed_none(out)) {
+        return OAMR_STATUS_ERROR;
+    }
+    out->state = OAMR_ZD_OUT_READY;
+    out->rearms += 1u;
+    return OAMR_STATUS_OK;
+}
+
+bool oamr_zd_output_ready(const oamr_zd_output_t *out)
+{
+    return out != NULL && out->state == OAMR_ZD_OUT_READY;
 }
 
 oamr_status_t oamr_zd_output_set(oamr_zd_output_t *out, uint8_t wheel, float pwm,
@@ -88,21 +163,45 @@ oamr_status_t oamr_zd_output_set(oamr_zd_output_t *out, uint8_t wheel, float pwm
     if (out == NULL || out->ops.apply == NULL || wheel >= OAMR_ZD_WHEELS) {
         return OAMR_STATUS_INVALID;
     }
+    out->requests += 1u;
+    if (out->state != OAMR_ZD_OUT_READY) {
+        /* Latched: the request is refused. The wheel is driven to NONE to
+         * collect a confirmed disable; this never clears the latch. */
+        out->refused += 1u;
+        out->enabled = false;
+        out->requested[wheel].dir = OAMR_ZD_DIR_NONE;
+        out->requested[wheel].compare = 0u;
+        if (out->ops.apply(out->ops.ctx, wheel, OAMR_ZD_DIR_NONE, 0u, out->period, now_us)) {
+            confirm_none(out, wheel);
+        } else {
+            out->adapter_failures += 1u;
+            out->confirmed_valid[wheel] = false;
+        }
+        return OAMR_STATUS_ERROR;
+    }
     want = oamr_zd_output_plan(out->enabled ? pwm : 0.0f, out->pwm_max, out->period,
                                out->motor_invert[wheel]);
-    if (want.dir != OAMR_ZD_DIR_NONE && out->last[wheel].dir != OAMR_ZD_DIR_NONE &&
-        want.dir != out->last[wheel].dir) {
-        /* Break before make: one tick at NONE, zero duty. */
+    /* READY implies confirmed_valid on both wheels. Break before make
+     * against what the adapter confirmed, never against a request. */
+    if (want.dir != OAMR_ZD_DIR_NONE && out->confirmed[wheel].dir != OAMR_ZD_DIR_NONE &&
+        want.dir != out->confirmed[wheel].dir) {
+        /* One tick at NONE, zero duty. */
         want.dir = OAMR_ZD_DIR_NONE;
         want.compare = 0u;
         out->forced_neutral += 1u;
     }
-    out->requests += 1u;
-    out->last[wheel] = want;
+    out->requested[wheel] = want;
     if (!out->ops.apply(out->ops.ctx, wheel, want.dir, want.compare, out->period, now_us)) {
         out->adapter_failures += 1u;
+        out->confirmed_valid[wheel] = false;
+        latch_uncertain(out);
+        /* Inhibit both wheels at once: the other wheel must not keep
+         * driving while this one is unknown. */
+        (void)command_disable(out, now_us);
         return OAMR_STATUS_ERROR;
     }
+    out->confirmed[wheel] = want;
+    out->confirmed_valid[wheel] = true;
     return OAMR_STATUS_OK;
 }
 
