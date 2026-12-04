@@ -51,6 +51,7 @@ typedef struct {
     uint32_t samples;
     uint32_t jumps;
     uint32_t wraps;          /* raw counter crossed its top or bottom */
+    uint32_t width_violations; /* raw value beyond counter_bits (masked): wrap anomaly */
 } oamr_zd_quad_t;
 
 bool oamr_zd_quad_config_valid(const oamr_zd_quad_config_t *config);

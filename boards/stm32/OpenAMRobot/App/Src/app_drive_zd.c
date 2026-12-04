@@ -8,8 +8,13 @@
  * that the image uses the no-output adapter because the ZBLD output pins are
  * not released (app_zd_board.h). Lane H (Evans) supplies the provider and
  * the enable boundary.
+ *
+ * Readiness: the app-init result, the encoder source and its readiness, the
+ * observation freshness, the output adapter state and the permit are kept
+ * apart in app_zd_readiness and in app_drive_zd_readiness().
  */
 #include "app_drive.h"
+#include "app_drive_zd.h"
 
 #include "app_zd_board.h"
 #include "app_zd_mailbox.h"
@@ -26,8 +31,12 @@
 #define APP_DRIVE_SAFETY_HOOKS ((const oamr_drive_safety_hooks_t *)NULL)
 
 volatile app_zd_mailbox_t app_zd_mailbox __attribute__((used));
+/* Readiness block next to the mailbox (debugger and Renode read it by
+ * symbol). Separate fields, never folded into one flag. */
+volatile app_zd_readiness_block_t app_zd_readiness __attribute__((used));
 
 static oamr_zd_app_t zd;
+static oamr_status_t zd_init_status;
 static app_drive_counters_t counters;
 static uint32_t last_tick_ms;
 static bool initialised;
@@ -84,6 +93,32 @@ static int32_t mrpm(float rpm)
   return (int32_t)(rpm * 1000.0F);
 }
 
+static void readiness_update(void)
+{
+  oamr_zd_readiness_t r;
+  uint8_t w;
+  oamr_zd_app_readiness(&zd, zd.backend.sample_us, &r);
+  app_zd_readiness.magic = APP_ZD_READINESS_MAGIC;
+  app_zd_readiness.init_status = (uint32_t)zd_init_status;
+  app_zd_readiness.app_init_ok = r.app_init_ok ? 1U : 0U;
+  app_zd_readiness.encoder_source = (uint32_t)r.encoder_source;
+  app_zd_readiness.encoder_source_ready = r.encoder_source_ready ? 1U : 0U;
+  app_zd_readiness.encoders_ready = r.encoders_ready ? 1U : 0U;
+  for (w = 0U; w < 2U; ++w)
+  {
+    app_zd_readiness.observation_fresh[w] = r.observation_fresh[w] ? 1U : 0U;
+    app_zd_readiness.observation_age_ms[w] =
+        (r.observation_age_us[w] / 1000U > 0xFFFFFFFEU) ? 0xFFFFFFFFU
+                                                        : (uint32_t)(r.observation_age_us[w] / 1000U);
+    app_zd_readiness.encoder_suspect[w] = r.encoder_suspect[w];
+  }
+  app_zd_readiness.output_state = (uint32_t)r.output_state;
+  app_zd_readiness.output_real = r.output_real ? 1U : 0U;
+  app_zd_readiness.outputs_enabled = r.outputs_enabled ? 1U : 0U;
+  app_zd_readiness.permit_present = r.permit_present ? 1U : 0U;
+  app_zd_readiness.permit_granted = r.permit_granted ? 1U : 0U;
+}
+
 static void mailbox_update(void)
 {
   const oamr_drive_status_t *st = oamr_drive_control_status(&zd.ctl);
@@ -110,12 +145,14 @@ static void mailbox_update(void)
   app_zd_mailbox.cmd_rejected = zd.n.cmd_rejected;
   app_zd_mailbox.cmd_stale = zd.n.cmd_stale_events;
   app_zd_mailbox.counter_read_failures = b->counter_read_failures;
+  readiness_update();
 }
 
 void app_drive_init(void)
 {
   oamr_zd_output_ops_t real;
   bool have_real;
+  bool enc_ok;
   uint32_t period;
 
   (void)memset((void *)&app_zd_mailbox, 0, sizeof(app_zd_mailbox));
@@ -130,13 +167,24 @@ void app_drive_init(void)
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0U;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-  app_zd_mailbox.encoders_ready = app_zd_encoders_init() ? 1U : 0U;
+  (void)memset((void *)&app_zd_readiness, 0, sizeof(app_zd_readiness));
+  enc_ok = app_zd_encoders_init();
+  app_zd_mailbox.encoders_ready = enc_ok ? 1U : 0U;
   period = app_zd_pwm_period();
   app_zd_mailbox.pwm_period = period;
+  /* Stub: returns false in every image (pins and conditioning not
+   * released); the no-output adapter is then used. */
   have_real = app_zd_real_output_init(&real);
-  /* zd.log is set up by oamr_zd_app_init; the sink is attached after. */
-  (void)oamr_zd_app_init(&zd, APP_ZD_READ_COUNTER, NULL, have_real ? &real : NULL, period,
-                         APP_DRIVE_SAFETY_HOOKS, now_us());
+  /* zd.log is set up by oamr_zd_app_init; the sink is attached after. The
+   * result is kept and reported: anything but OK leaves the output
+   * NOT_READY and the drive core inhibited. */
+  zd_init_status = oamr_zd_app_init(&zd, APP_ZD_READ_COUNTER, NULL, have_real ? &real : NULL,
+                                    period, APP_DRIVE_SAFETY_HOOKS, now_us());
+#if defined(OAMR_ZD_FAKE_COUNTERS)
+  oamr_zd_app_set_encoder_source(&zd, OAMR_ZD_ENC_SOURCE_FAKE, true);
+#else
+  oamr_zd_app_set_encoder_source(&zd, OAMR_ZD_ENC_SOURCE_REAL, enc_ok);
+#endif
   zd.log.sink = log_sink;
   /* Replay what was logged before the sink existed (BOOT, DISABLE). */
   {
@@ -212,7 +260,6 @@ const app_drive_counters_t *app_drive_counters(void)
 }
 
 /* ---- Option B extras for the micro-ROS glue (app_drive_zd.h) ---- */
-#include "app_drive_zd.h"
 
 void app_drive_zd_cmd_vel(const double twist[6])
 {
@@ -250,6 +297,11 @@ void app_drive_zd_host_link(bool up)
 void app_drive_zd_debug(oamr_zd_debug_t *debug)
 {
   oamr_zd_app_debug(&zd, debug);
+}
+
+void app_drive_zd_readiness(oamr_zd_readiness_t *ready)
+{
+  oamr_zd_app_readiness(&zd, zd.backend.sample_us, ready);
 }
 
 void app_drive_zd_odom(oamr_zd_odom_t *odom)

@@ -38,6 +38,7 @@ void oamr_zd_lab_backend_config(oamr_zd_backend_config_t *c)
     c->motor_invert[OAMR_ZD_WHEEL_RIGHT] = OAMR_ZD_LAB_RIGHT_MOTOR_INVERT;
     c->gear_ratio = OAMR_ZD_LAB_GEAR_RATIO;
     c->control_period_us = OAMR_ZD_LAB_CONTROL_PERIOD_US;
+    c->encoder_suspect_window_us = OAMR_ZD_DEV_ENCODER_SUSPECT_WINDOW_US;
     c->command_timeout_us = OAMR_ZD_LAB_COMMAND_TIMEOUT_US;
 }
 

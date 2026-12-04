@@ -53,6 +53,12 @@ extern "C" {
 /* ---- timing ---- */
 #define OAMR_ZD_LAB_CONTROL_PERIOD_US 20000u  /* 50 Hz */
 #define OAMR_ZD_LAB_COMMAND_TIMEOUT_US 200000u /* [T] legacy baseline; reaction is the owner's */
+/* Development parameter, NOT tuned: output driven with no encoder edge for
+ * this long latches ENCODER_SUSPECT. Chosen only to exceed the legacy
+ * 150 ms no-edge stop and the 200 ms command baseline so a start from rest
+ * is not flagged in SIL. TODO(Evans): set from the measured breakaway time
+ * of the lab wheels at the lowest commanded duty. */
+#define OAMR_ZD_DEV_ENCODER_SUSPECT_WINDOW_US 500000u
 
 /* Wheel limits derived from the legacy ceiling, for the drive core. */
 #define OAMR_ZD_LAB_MAX_WHEEL_RPM (OAMR_ZD_LAB_MOTOR_MAX_RPM * OAMR_ZD_LAB_MAX_RPM_RATIO)

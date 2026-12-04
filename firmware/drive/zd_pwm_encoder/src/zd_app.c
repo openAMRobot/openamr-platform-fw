@@ -31,9 +31,23 @@ oamr_status_t oamr_zd_app_init(oamr_zd_app_t *app, oamr_zd_read_counter_fn read_
     oamr_zd_lab_drive_config(&app->drive_cfg);
     be.ops = &oamr_zd_pwm_encoder_ops;
     be.ctx = &app->backend;
+    app->have_hooks = (hooks != NULL);
     s = oamr_drive_control_init(&app->ctl, OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER, &app->drive_cfg, be,
                                 &app->backend_cfg, hooks, now_us);
     app->initialised = (s == OAMR_STATUS_OK);
+    if (s == OAMR_STATUS_OK) {
+        if (!app->backend.configured) {
+            s = OAMR_STATUS_INVALID;
+        } else if (app->backend.out.state != OAMR_ZD_OUT_READY) {
+            /* Startup disable not confirmed. The drive core also holds
+             * CONFIG inhibit (the backend init reported the failure). */
+            s = OAMR_STATUS_ERROR;
+        } else if (oamr_drive_control_status(&app->ctl)->mismatch !=
+                   OAMR_DRIVE_MISMATCH_NONE) {
+            s = OAMR_STATUS_INVALID;
+        }
+    }
+    app->init_status = s;
     return s;
 }
 
@@ -188,6 +202,55 @@ oamr_status_t oamr_zd_app_tick(oamr_zd_app_t *app, uint64_t now_us)
     return oamr_drive_control_tick(&app->ctl, now_us);
 }
 
+void oamr_zd_app_set_encoder_source(oamr_zd_app_t *app, oamr_zd_enc_source_t source,
+                                    bool ready)
+{
+    if (app != NULL) {
+        app->encoder_source = source;
+        app->encoder_source_ready = ready && source != OAMR_ZD_ENC_SOURCE_NONE;
+    }
+}
+
+void oamr_zd_app_readiness(const oamr_zd_app_t *app, uint64_t now_us, oamr_zd_readiness_t *r)
+{
+    uint8_t w;
+    uint64_t fresh_us;
+    if (r == NULL) {
+        return;
+    }
+    (void)memset(r, 0, sizeof(*r));
+    r->output_state = OAMR_ZD_OUT_NOT_READY;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        r->observation_age_us[w] = UINT64_MAX;
+    }
+    if (app == NULL || !app->initialised) {
+        return;
+    }
+    r->app_init_ok = (app->init_status == OAMR_STATUS_OK);
+    r->encoder_source = app->encoder_source;
+    r->encoder_source_ready = app->encoder_source_ready;
+    fresh_us = (uint64_t)OAMR_ZD_OBSERVATION_FRESH_PERIODS * app->backend_cfg.control_period_us;
+    r->encoders_ready = r->encoder_source_ready && app->backend.configured;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        const oamr_zd_quad_t *q = &app->backend.quad[w];
+        if (q->samples != 0u && now_us >= q->last_sample_us) {
+            r->observation_age_us[w] = now_us - q->last_sample_us;
+        }
+        r->observation_fresh[w] = app->backend.st.valid[w] &&
+                                  r->observation_age_us[w] <= fresh_us;
+        r->encoder_suspect[w] = app->backend.st.suspect[w];
+        if (!r->observation_fresh[w] || r->encoder_suspect[w] != 0u) {
+            r->encoders_ready = false;
+        }
+    }
+    r->output_state = app->backend.out.state;
+    r->output_real = app->real_output;
+    r->outputs_enabled = app->backend.out.enabled;
+    r->permit_present = app->have_hooks;
+    r->permit_granted =
+        oamr_drive_control_status(&app->ctl)->permit == OAMR_DRIVE_PERMIT_GRANTED;
+}
+
 void oamr_zd_app_debug(const oamr_zd_app_t *app, oamr_zd_debug_t *d)
 {
     uint8_t w;
@@ -204,6 +267,7 @@ void oamr_zd_app_debug(const oamr_zd_app_t *app, oamr_zd_debug_t *d)
         d->wheel[w].counts = app->backend.st.position[w];
         d->pwm[w] = app->backend.st.pwm[w];
     }
+    oamr_zd_app_readiness(app, app->backend.sample_us, &d->ready);
 }
 
 void oamr_zd_app_odom(const oamr_zd_app_t *app, oamr_zd_odom_t *o)
