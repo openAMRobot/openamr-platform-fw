@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Golden frames from openamr-upperbody-fw docs/ctl017_object_dictionary.md
- * (8dc7236e): TPDO1 0x190, TPDO2 0x290, EMCY 0x090, heartbeat 0x710,
+ * (7a0434b): TPDO1 0x190, TPDO2 0x290, EMCY 0x090, heartbeat 0x710,
  * RPDO1 0x210 (seq, op, stop_id), RPDO2 0x310 (light, dim, Getac).
  */
 #include "oamr/lift_link.h"
+#include "oamr/lift_aux.h"
 #include "test_harness.h"
 
 #include <string.h>
@@ -207,8 +208,102 @@ static void encoders(void)
     CHECK(!oamr_lift_encode_aux(true, 0u, true, NULL));
 }
 
+typedef struct {
+    unsigned calls;
+    bool admit;
+    oamr_can_frame_t frame;
+} aux_bus_t;
+
+static bool aux_send(const oamr_can_frame_t *frame, void *ctx)
+{
+    aux_bus_t *bus = ctx;
+    bus->calls++;
+    bus->frame = *frame;
+    return bus->admit;
+}
+
+static void aux_deliver(oamr_lift_aux_t *aux, oamr_lift_link_t *link,
+                        uint32_t id, const uint8_t *bytes, uint8_t len, uint64_t stamp_us)
+{
+    oamr_can_frame_t frame = mk(id, len, bytes);
+    oamr_lift_rx_t event = oamr_lift_link_rx(link, &frame, stamp_us);
+    oamr_lift_aux_observe(aux, link, event, stamp_us);
+}
+
+static void aux_needs_fresh_operational_heartbeat_and_an_explicit_request(void)
+{
+    oamr_lift_aux_t aux = {0};
+    oamr_lift_link_t link;
+    aux_bus_t bus = {.admit = true};
+    const uint8_t operational = OAMR_LIFT_NMT_OPERATIONAL;
+    const uint8_t preop = OAMR_LIFT_NMT_PREOPERATIONAL;
+    CHECK(oamr_lift_link_init(&link, &k_cfg));
+    oamr_lift_aux_set_bus(&aux, true, 10u);
+    oamr_lift_aux_step(&aux, 11u, aux_send, &bus);
+    CHECK(bus.calls == 0u);
+    CHECK(!oamr_lift_aux_request(&aux, true, 80u, true, 11u));
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &preop, 1u, 12u);
+    CHECK(!oamr_lift_aux_request(&aux, true, 80u, true, 13u));
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 14u);
+    CHECK(!oamr_lift_aux_request(&aux, true, 101u, true, 15u));
+    CHECK(oamr_lift_aux_request(&aux, true, 80u, true, 16u));
+    CHECK(!oamr_lift_aux_request(&aux, false, 40u, false, 17u));
+    CHECK(aux.report.state == OAMR_LIFT_AUX_REQUESTED && aux.report.submitted_us == 0u);
+    oamr_lift_aux_step(&aux, 18u, aux_send, &bus);
+    CHECK(bus.calls == 1u && bus.frame.id == 0x310u && bus.frame.dlc == 3u);
+    CHECK(bus.frame.data[0] == 1u && bus.frame.data[1] == 80u && bus.frame.data[2] == 1u);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_SUBMITTED && aux.report.submitted_us == 18u);
+
+    const uint8_t flags[8] = {0u, OAMR_LIFT_STOP_NONE, 0u, 0u, 0u, 0u, 0u, 6u};
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_TPDO2, flags, 8u, 18u);
+    CHECK(aux.report.reported_valid && aux.report.state == OAMR_LIFT_AUX_SUBMITTED);
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_TPDO2, flags, 8u, 20u);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_LOGICAL_MATCH);
+    CHECK(aux.report.reported_light_on && aux.report.reported_getac_enable);
+
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 290000u);
+    oamr_lift_aux_step(&aux, 320000u, aux_send, &bus);
+    CHECK(!aux.report.reported_valid && bus.calls == 1u);
+}
+
+static void aux_drops_blocked_requests_and_late_reporting_does_not_confirm(void)
+{
+    oamr_lift_aux_t aux = {0};
+    oamr_lift_link_t link;
+    aux_bus_t bus = {0};
+    const uint8_t operational = OAMR_LIFT_NMT_OPERATIONAL;
+    const uint8_t flags[8] = {0u, OAMR_LIFT_STOP_NONE, 0u, 0u, 0u, 0u, 0u, 6u};
+    CHECK(oamr_lift_link_init(&link, &k_cfg));
+    oamr_lift_aux_set_bus(&aux, true, 1u);
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 2u);
+    CHECK(oamr_lift_aux_request(&aux, true, 50u, true, 4u));
+    oamr_lift_aux_step(&aux, 5u, aux_send, &bus);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_REQUESTED);
+    oamr_lift_aux_set_bus(&aux, false, 6u);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_DROPPED);
+    oamr_lift_aux_set_bus(&aux, true, 20u);
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 19u);
+    CHECK(!oamr_lift_aux_request(&aux, true, 50u, true, 21u));
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 22u);
+    bus.admit = true;
+    oamr_lift_aux_step(&aux, 23u, aux_send, &bus);
+    CHECK(bus.calls == 1u && aux.report.submitted_us == 0u);
+    CHECK(oamr_lift_aux_request(&aux, true, 50u, true, 24u));
+    oamr_lift_aux_step(&aux, 25u, aux_send, &bus);
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_HEARTBEAT, &operational, 1u, 280000u);
+    oamr_lift_aux_step(&aux, 300026u, aux_send, &bus);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_UNCONFIRMED);
+    aux_deliver(&aux, &link, OAMR_LIFT_COB_TPDO2, flags, 8u, 300027u);
+    CHECK(aux.report.state == OAMR_LIFT_AUX_UNCONFIRMED && aux.report.reported_valid);
+    CHECK(bus.calls == 2u);
+    CHECK(!oamr_lift_aux_request(&aux, true, 50u, true, 580001u));
+    CHECK(!aux.report.reported_valid);
+}
+
 int main(void)
 {
+    RUN(aux_needs_fresh_operational_heartbeat_and_an_explicit_request);
+    RUN(aux_drops_blocked_requests_and_late_reporting_does_not_confirm);
     RUN(cob_ids);
     RUN(config_required);
     RUN(decode_status_golden);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "oamr/base_status.h"
+#include "oamr/lift_aux.h"
 
 #include "oamr/drive_safety_hooks.h"
 #include "oamr/reset_cause.h"
@@ -365,9 +366,12 @@ void oamr_bs_build_aux(oamr_bs_builder_t *builder, const oamr_lift_link_t *link,
         out->lift_raw_device_fault_code =
             (uint32_t)s2->faults_f01_f08 |
             (((uint32_t)s2->aux_flags & OAMR_LIFT_AUX_F09) != 0u ? 0x100u : 0u);
-        out->head_light_state = ((s2->aux_flags & OAMR_LIFT_AUX_HEAD_LIGHT_ON) != 0u)
-                                    ? OAMR_BS_HEAD_LIGHT_ON
-                                    : OAMR_BS_HEAD_LIGHT_OFF;
+        if (now_us >= link->status2_us &&
+            now_us - link->status2_us <= OAMR_LIFT_AUX_STATUS_MAX_AGE_US) {
+            out->head_light_state = ((s2->aux_flags & OAMR_LIFT_AUX_HEAD_LIGHT_ON) != 0u)
+                                        ? OAMR_BS_HEAD_LIGHT_ON
+                                        : OAMR_BS_HEAD_LIGHT_OFF;
+        }
         /* TPDO2 bit 3: second E-stop spare NO contact closed = pressed.
          * UNKNOWN while the link is not OK (BaseAuxStatus rule). */
         out->second_estop = ((s2->inputs & 0x08u) != 0u) ? 2u : 1u;

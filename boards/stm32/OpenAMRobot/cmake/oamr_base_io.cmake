@@ -8,6 +8,7 @@
 # tools/uros/build_libmicroros.sh. OFF keeps Evans's USART3 diagnostics.
 add_library(oamr_base_io STATIC
     ${OAMR_FIRMWARE_ROOT}/lift_link/src/lift_link.c
+    ${OAMR_FIRMWARE_ROOT}/lift_link/src/lift_aux.c
     ${OAMR_FIRMWARE_ROOT}/base_status/src/base_status.c
 )
 target_include_directories(oamr_base_io PUBLIC

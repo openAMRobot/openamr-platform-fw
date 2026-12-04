@@ -337,11 +337,18 @@ static void aux_from_lift(void)
     CHECK(a.lift_stop_sensor[1] == OAMR_BS_OBS_YES);
     CHECK(a.second_estop == 2u);
     CHECK(a.head_light_state == OAMR_BS_HEAD_LIGHT_ON);
+
+    /* A subsequent heartbeat cannot keep the earlier TPDO2 light report fresh. */
+    oamr_can_frame_t heartbeat = frame(OAMR_LIFT_COB_HEARTBEAT, 1u, &hb);
+    CHECK(oamr_lift_link_rx(&l, &heartbeat, 350000u) == OAMR_LIFT_RX_HEARTBEAT);
+    oamr_bs_aux_t stale;
+    oamr_bs_build_aux(&b, &l, 350000u, &stale);
+    CHECK(stale.head_light_state == OAMR_BS_HEAD_LIGHT_UNKNOWN);
     CHECK(a.lift_motor_current_a > 1.4999f && a.lift_motor_current_a < 1.5001f);
     CHECK(a.getac_power_good == OAMR_BS_OBS_UNKNOWN);
     /* heartbeat lost: everything back to UNKNOWN, link LOST */
-    oamr_lift_link_poll(&l, 400000u);
-    oamr_bs_build_aux(&b, &l, 400000u, &a);
+    oamr_lift_link_poll(&l, 700001u);
+    oamr_bs_build_aux(&b, &l, 700001u, &a);
     CHECK(a.lift_link == OAMR_BS_LIFT_LINK_LOST);
     CHECK(a.second_estop == 0u);
     CHECK(a.lift_motion == OAMR_BS_LIFT_MOTION_UNKNOWN);

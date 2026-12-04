@@ -414,7 +414,8 @@ oamr_status_t fdcan_adapter_send_aux_frame(const oamr_can_frame_t *frame)
 {
   fdcan_adapter_state_t *state = &buses[FDCAN_ADAPTER_FDCAN3];
   /* CTL-017 object dictionary at 7a0434b, section 5: only RPDO2 is routed. */
-  if (frame == NULL || frame->id != 0x310U || frame->dlc != 3U)
+  if (frame == NULL || frame->id != 0x310U || frame->dlc != 3U ||
+      frame->data[0] > 1U || frame->data[1] > 100U || frame->data[2] > 1U)
   {
     fdcan_adapter_increment(&state->diagnostics.tx_rejected);
     return OAMR_STATUS_INVALID;

@@ -1,14 +1,4 @@
-/* SPDX-License-Identifier: MIT */
-/*
- * Base I/O glue (lane A2). See app_base_io.h.
- *
- * FDCAN3 carries the CTL-017 lift node. In the current .ioc FDCAN3 is in
- * BUS_MONITORING mode (finding H3): frames are received, nothing can be
- * sent. This module only receives on FDCAN3. Head light and Getac requests
- * (RPDO2) are encoded by firmware/lift_link but are not sent from here:
- * there is no host request path for them in PR 1 and FDCAN3 cannot
- * transmit. TODO(Evans): FDCAN3 normal mode with a Tx FIFO.
- */
+/* Base status, CTL-017 receive and bounded auxiliary-only requests. */
 #include "app_base_io.h"
 #include "app_time.h"
 #include "app_imu.h"
@@ -36,7 +26,11 @@
 #define RANGE_FRESH_US 150000U
 #define COMMAND_TIMEOUT_MS 200U
 
+extern FDCAN_HandleTypeDef hfdcan3;
+
 static oamr_lift_link_t lift;
+static oamr_lift_aux_t lift_aux;
+static uint32_t aux_buffer;
 static oamr_bs_builder_t builder;
 static oamr_bs_status_t status;
 static oamr_bs_aux_t aux;
@@ -357,6 +351,67 @@ bool app_base_io_init(uint32_t reset_flags)
   return true;
 }
 
+static bool aux_bus_ready(void)
+{
+  fdcan_adapter_diagnostics_t bus;
+  return fdcan_adapter_diagnostics(FDCAN_ADAPTER_FDCAN3, &bus) &&
+         bus.started && !bus.passive && !bus.bus_off;
+}
+
+static bool aux_submit(const oamr_can_frame_t *frame, void *ctx)
+{
+  (void)ctx;
+  /* Keep the health check and admission together with respect to the CAN
+   * error IRQ and PendSV. This HAL transmit call does not wait for the bus. */
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  bool accepted = aux_bus_ready() && aux_buffer == 0U &&
+                  fdcan_adapter_send_aux_frame(frame) == OAMR_STATUS_OK;
+  if (accepted)
+  {
+    aux_buffer = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&hfdcan3);
+  }
+  __set_PRIMASK(primask);
+  return accepted;
+}
+
+static void aux_abort_stale(uint64_t now_us)
+{
+  if (aux_buffer != 0U)
+  {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    aux_buffer &= hfdcan3.Instance->TXBRP;
+    if (aux_buffer != 0U && (lift_aux.cancel_tx || !lift_aux.operational ||
+        lift_aux.report.state == OAMR_LIFT_AUX_DROPPED ||
+        lift_aux.report.state == OAMR_LIFT_AUX_UNCONFIRMED ||
+        now_us - lift_aux.report.submitted_us > OAMR_LIFT_AUX_CONFIRM_MAX_AGE_US))
+    {
+      (void)HAL_FDCAN_AbortTxRequest(&hfdcan3, aux_buffer);
+    }
+    __set_PRIMASK(primask);
+  }
+}
+
+bool app_base_io_request_aux(bool light_on, uint8_t duty, bool getac_enable)
+{
+  return initialised && aux_buffer == 0U && aux_bus_ready() &&
+         oamr_lift_aux_request(&lift_aux, light_on, duty, getac_enable, app_monotonic_us());
+}
+
+oamr_lift_aux_report_t app_base_io_aux_report(void)
+{
+  return lift_aux.report;
+}
+
+static void build_aux_status(uint64_t now_us)
+{
+  oamr_bs_build_aux(&builder, &lift, now_us, &aux);
+  aux.head_light_state = lift_aux.report.reported_valid
+      ? (lift_aux.report.reported_light_on ? OAMR_BS_HEAD_LIGHT_ON : OAMR_BS_HEAD_LIGHT_OFF)
+      : OAMR_BS_HEAD_LIGHT_UNKNOWN;
+}
+
 void app_base_io_poll(void)
 {
   oamr_can_frame_t frame;
@@ -367,13 +422,21 @@ void app_base_io_poll(void)
     return;
   }
   app_imu_poll(app_monotonic_us());
+  now = app_monotonic_us();
+  oamr_lift_aux_set_bus(&lift_aux, aux_bus_ready(), now);
+  oamr_lift_aux_step(&lift_aux, now, NULL, NULL);
+  aux_abort_stale(now);
   for (uint32_t n = 0U; n < 16U &&
        fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK; ++n)
   {
-    (void)oamr_lift_link_rx(&lift, &frame, frame.timestamp_us);
+    oamr_lift_rx_t event = oamr_lift_link_rx(&lift, &frame, frame.timestamp_us);
+    oamr_lift_aux_observe(&lift_aux, &lift, event, frame.timestamp_us);
   }
   now = app_monotonic_us();
   oamr_lift_link_poll(&lift, now);
+  oamr_lift_aux_set_bus(&lift_aux, aux_bus_ready(), now);
+  oamr_lift_aux_step(&lift_aux, now, aux_submit, NULL);
+  aux_abort_stale(now);
   imu_status = app_imu_snapshot(now, &imu_sample);
 #ifdef OAMR_BASE_UROS
   uint32_t primask = __get_PRIMASK();
@@ -399,7 +462,7 @@ void app_base_io_poll(void)
     }
     if (oamr_uros_app_aux_due(now))
     {
-      oamr_bs_build_aux(&builder, &lift, now, &aux);
+      build_aux_status(now);
       snap.aux = &aux;
     }
     snap.imu.valid = imu_sample.valid;
@@ -437,16 +500,16 @@ void app_base_io_poll(void)
         snap.range[i].stamp_us = stamp;
       }
     }
-#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
     bool connected = oamr_uros_app_connected();
-#endif
     oamr_uros_app_step(&snap, 0U);
-#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
     if (connected && !oamr_uros_app_connected())
     {
+      oamr_lift_aux_cancel(&lift_aux);
+      aux_abort_stale(app_monotonic_us());
+#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
       app_drive_host_link_lost();
-    }
 #endif
+    }
   }
 #else
   {
@@ -459,7 +522,7 @@ void app_base_io_poll(void)
       next_us = now + 100000U;
       fill_inputs(&in, now);
       oamr_bs_build_status(&builder, &in, &status);
-      oamr_bs_build_aux(&builder, &lift, now, &aux);
+      build_aux_status(now);
     }
   }
 #endif
