@@ -10,6 +10,7 @@
 #include "app_drive.h"
 
 #include "app_drive_can.h"
+#include "fdcan_adapter.h"
 #include "main.h"
 #include "oamr/zlac_backend.h"
 #include "oamr/zlac_profile_geometry.h"
@@ -136,7 +137,16 @@ void app_drive_tick(void)
   }
   session_generation = backend.session_generation;
   t = now_us();
-  oamr_zlac_backend_set_bus_off(&backend, app_drive_can_bus_off(), t);
+  fdcan_adapter_diagnostics_t bus = {0};
+  (void)fdcan_adapter_diagnostics(FDCAN_ADAPTER_FDCAN1, &bus);
+  oamr_zlac_backend_set_bus_off(&backend, bus.bus_off, t);
+  bool admission_failed = app_drive_can_tx_failed(t);
+  oamr_zlac_backend_set_transport_health(&backend, !bus.started, bus.passive, admission_failed);
+  if (!bus.started || bus.passive || admission_failed || bus.bus_off)
+  {
+    oamr_drive_control_invalidate_command(&control);
+    app_drive_can_new_session();
+  }
   for (uint32_t n = 0U; n < 16U && app_drive_can_receive(&frame, &capture_ms); ++n)
   {
     t = now_us();
@@ -210,6 +220,15 @@ bool app_drive_set_command(float linear_mps, float angular_rps)
   twist.linear_mps = linear_mps;
   twist.angular_rps = angular_rps;
   return oamr_drive_control_set_command(&control, &twist, now_us()) == OAMR_STATUS_OK;
+}
+
+void app_drive_host_link_lost(void)
+{
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  oamr_drive_control_invalidate_command(&control);
+  app_drive_can_stop();
+  __set_PRIMASK(primask);
 }
 
 const oamr_drive_status_t *app_drive_status(void)

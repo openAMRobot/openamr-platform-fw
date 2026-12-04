@@ -140,6 +140,7 @@ static void drive_section(const oamr_bs_inputs_t *in, oamr_bs_status_t *out)
     }
 
     if (b->heartbeat_alive && !b->bus_off && !b->emcy_active &&
+        (d->inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0u &&
         (d->mismatch == OAMR_DRIVE_MISMATCH_NONE) &&
         (b->readback == OAMR_DRIVE_READBACK_MATCH)) {
         driver_state = OAMR_BS_SUBSTATE_OK;

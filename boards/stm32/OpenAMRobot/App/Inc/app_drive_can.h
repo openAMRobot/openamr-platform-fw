@@ -45,6 +45,7 @@ bool app_drive_can_receive(oamr_co_frame_t *frame, uint32_t *capture_ms);
 
 /* FDCAN1 bus-off as seen by the adapter. */
 bool app_drive_can_bus_off(void);
+bool app_drive_can_tx_failed(uint64_t now_us);
 
 bool app_drive_can_tx_possible(void);
 bool app_drive_can_no_output(void);

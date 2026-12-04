@@ -23,6 +23,7 @@ static uint32_t commissioning_buffers;
 static bool cancel_commissioning;
 static uint32_t tx_blocked;
 static uint32_t tx_errors;
+static uint64_t target_blocked_since_us;
 
 void app_drive_can_init(void)
 {
@@ -34,6 +35,7 @@ void app_drive_can_init(void)
   cancel_commissioning = false;
   tx_blocked = 0U;
   tx_errors = 0U;
+  target_blocked_since_us = 0U;
 }
 
 bool app_drive_can_no_output(void)
@@ -154,7 +156,7 @@ void app_drive_can_flush(uint64_t now_us, bool allowed)
   const uint64_t target_lifetime_us = 20000U; /* one 50 Hz control period */
   uint32_t pending = pending_buffers();
   bool bus_off = app_drive_can_bus_off();
-  bool stop = !allowed || bus_off || cancel_commissioning;
+  bool stop = !allowed || bus_off || cancel_commissioning || app_drive_can_tx_failed(now_us);
   uint32_t cancel;
 
   active_target &= pending;
@@ -198,15 +200,23 @@ void app_drive_can_flush(uint64_t now_us, bool allowed)
   if (status == OAMR_STATUS_OK)
   {
     target_pending = false;
+    target_blocked_since_us = 0U;
     if (target_nonzero && !app_drive_can_no_output())
     {
       active_target = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&hfdcan1);
       active_stamp_us = target_stamp_us;
     }
   }
-  else if (status != OAMR_STATUS_INVALID && status != OAMR_STATUS_OVERFLOW && target_nonzero)
+  else
   {
-    target_pending = false;
+    if (target_blocked_since_us == 0U)
+    {
+      target_blocked_since_us = now_us;
+    }
+    if (status != OAMR_STATUS_INVALID && status != OAMR_STATUS_OVERFLOW && target_nonzero)
+    {
+      app_drive_can_stop();
+    }
   }
 }
 
@@ -245,6 +255,13 @@ bool app_drive_can_bus_off(void)
     return false;
   }
   return d.bus_off;
+}
+
+bool app_drive_can_tx_failed(uint64_t now_us)
+{
+  /* Three wheel-loop periods of blocked admission. A zero target remains
+   * eligible for submission so recovered capacity can be observed. */
+  return target_blocked_since_us != 0U && now_us - target_blocked_since_us >= 60000U;
 }
 
 uint32_t app_drive_can_tx_blocked(void)

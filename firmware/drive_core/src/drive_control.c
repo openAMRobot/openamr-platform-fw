@@ -283,6 +283,9 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
     (void)ops->read_state(control->backend.ctx, now_us, &backend_state);
     update_odometry(control);
 
+    if ((backend_state.inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u) {
+        oamr_drive_control_invalidate_command(control);
+    }
     inhibit = control_inhibit(control, &backend_state, now_us);
 
     /* Two ramps from the same shaping. The status ramp ("shadow") follows the

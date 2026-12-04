@@ -243,6 +243,10 @@ void fdcan_adapter_poll(uint32_t now_ms)
     {
       continue;
     }
+    /* The error IRQ also reads PSR and publishes protocol state. Serialize
+     * those register reads and the snapshot update with that callback. */
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (HAL_FDCAN_GetProtocolStatus(state->handle, &protocol) == HAL_OK)
     {
       state->diagnostics.warning = protocol.Warning != 0U;
@@ -263,6 +267,7 @@ void fdcan_adapter_poll(uint32_t now_ms)
     {
       state->diagnostics.last_hal_error = state->handle->ErrorCode;
     }
+    __set_PRIMASK(primask);
     if (state->recovery_initialized)
     {
       oamr_fdcan_recovery_attempt_request_t request;

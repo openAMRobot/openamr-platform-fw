@@ -217,6 +217,10 @@ typedef struct {
     bool readback_reported;
     uint32_t readback_restarts;
     bool bus_off;
+    bool bus_start_failed;
+    bool bus_error_passive;
+    bool bus_tx_failed;
+    uint8_t target_tx_fail_streak;
     uint32_t bus_off_events;
     /* Feedback. */
     oamr_zlac_wheel_sample_t vel[2];
@@ -260,6 +264,9 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *backend, const oamr_co_fram
 /* Board bus state, once per tick before poll. A falling edge (bus-off left)
  * restarts the boot read-back. */
 void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *backend, bool bus_off, uint64_t now_us);
+/* Additional adapter observations; independent of bus-off recovery. */
+void oamr_zlac_backend_set_transport_health(oamr_zlac_backend_t *backend,
+                                          bool start_failed, bool error_passive, bool tx_failed);
 
 const char *oamr_zlac_pin_result_name(oamr_zlac_pin_result_t result);
 const char *oamr_zlac_cfg_phase_name(oamr_zlac_cfg_phase_t phase);

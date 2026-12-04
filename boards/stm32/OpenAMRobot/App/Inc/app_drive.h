@@ -32,6 +32,7 @@ void app_drive_tick(void);
 /* Body twist command from the host link (micro-ROS cmd_vel, fw3-io-a). The
  * stamp is taken here. Returns false if rejected. */
 bool app_drive_set_command(float linear_mps, float angular_rps);
+void app_drive_host_link_lost(void);
 
 /* Drive part of the I8 base status; never NULL after app_drive_init(). */
 const oamr_drive_status_t *app_drive_status(void);

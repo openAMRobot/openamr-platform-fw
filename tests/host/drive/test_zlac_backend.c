@@ -665,10 +665,44 @@ static void bad_backend_config_rejected(void)
 static void tx_failure_counted(void)
 {
     bring_to_motion();
+    make_all_compare();
+    run_ticks(200, true, 0.3f, 0.0f);
+    CHECK(oamr_drive_control_status(&ctl)->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     tx_fail = true;
-    run_ticks(5, false, 0.0f, 0.0f);
-    CHECK(oamr_drive_control_status(&ctl)->backend.tx_failures >= 5u);
+    run_ticks(5, true, 0.3f, 0.0f);
+    const oamr_drive_status_t *st = oamr_drive_control_status(&ctl);
+    CHECK(st->backend.tx_failures >= 5u);
+    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
+    CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
     tx_fail = false;
+    unsigned mark = n_trace;
+    run_ticks(4, false, 0.0f, 0.0f);
+    CHECK(count_nonzero_rpdo(mark) == 0u);
+
+}
+
+static void transport_health_inhibits_and_requires_new_commands(void)
+{
+    bring_to_motion();
+    make_all_compare();
+    run_ticks(200, true, 0.3f, 0.0f);
+    const oamr_drive_status_t *st = oamr_drive_control_status(&ctl);
+    CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+    for (unsigned fault = 0u; fault < 3u; ++fault) {
+        oamr_zlac_backend_set_transport_health(&zb, fault == 0u, fault == 1u, fault == 2u);
+        unsigned mark = n_trace;
+        run_ticks(1, true, 0.3f, 0.0f);
+        CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
+        CHECK(st->backend.bus_start_failed == (fault == 0u));
+        CHECK(st->backend.bus_error_passive == (fault == 1u));
+        CHECK(st->backend.bus_tx_failed == (fault == 2u));
+        CHECK(!st->backend.bus_off);
+        oamr_zlac_backend_set_transport_health(&zb, false, false, false);
+        run_ticks(1, false, 0.0f, 0.0f);
+        CHECK(count_nonzero_rpdo(mark) == 0u);
+        run_ticks(1, true, 0.3f, 0.0f);
+        CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+    }
 }
 
 static void zd_profile_is_not_implemented(void)
@@ -731,6 +765,7 @@ int main(void)
     RUN(implausible_feedback_invalid);
     RUN(bad_backend_config_rejected);
     RUN(tx_failure_counted);
+    RUN(transport_health_inhibits_and_requires_new_commands);
     RUN(zd_profile_is_not_implemented);
     return TEST_END();
 }

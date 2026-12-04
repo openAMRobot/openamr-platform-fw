@@ -448,7 +448,16 @@ void app_base_io_poll(void)
         snap.range[i].stamp_us = (now > age) ? (now - age) : 1U;
       }
     }
+#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
+    bool connected = oamr_uros_app_connected();
+#endif
     oamr_uros_app_step(&snap, 0U);
+#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
+    if (connected && !oamr_uros_app_connected())
+    {
+      app_drive_host_link_lost();
+    }
+#endif
   }
 #else
   {

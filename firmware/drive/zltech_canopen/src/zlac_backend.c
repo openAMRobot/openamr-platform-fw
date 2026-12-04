@@ -924,7 +924,8 @@ static uint32_t own_inhibit(const oamr_zlac_backend_t *b, uint64_t now_us)
         now_us - b->hb.last_seen_us >= b->cfg.heartbeat_timeout_us) {
         inhibit |= OAMR_DRIVE_INHIBIT_HEARTBEAT;
     }
-    if (b->bus_off) {
+    if (b->bus_off || b->bus_start_failed || b->bus_error_passive || b->bus_tx_failed ||
+        b->target_tx_fail_streak >= 3u) {
         inhibit |= OAMR_DRIVE_INHIBIT_BUS;
     }
     if (b->emcy_active || !b->sw_valid ||
@@ -996,8 +997,12 @@ static oamr_status_t zlac_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint
     b->last_target_raw[0] = raw[0];
     b->last_target_raw[1] = raw[1];
     if (!zlac_send(b, &f)) {
+        if (!b->bus_off && b->target_tx_fail_streak < 3u) {
+            b->target_tx_fail_streak += 1u;
+        }
         return OAMR_STATUS_ERROR;
     }
+    b->target_tx_fail_streak = 0u;
     b->rpdo_sent += 1u;
     return OAMR_STATUS_OK;
 }
@@ -1053,6 +1058,9 @@ static oamr_status_t zlac_state(void *ctx, uint64_t now_us, oamr_drive_backend_s
     st->statusword = b->statusword;
     st->cia402_state = st->statusword_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
     st->bus_off = b->bus_off;
+    st->bus_start_failed = b->bus_start_failed;
+    st->bus_error_passive = b->bus_error_passive;
+    st->bus_tx_failed = b->bus_tx_failed || b->target_tx_fail_streak >= 3u;
     st->emcy_active = b->emcy_active;
     st->last_emcy_code = b->emcy_code;
     fill_wheel(b, 0u, b->cfg.left_sign, now_us, &st->left);
@@ -1101,6 +1109,16 @@ static void hold_session(oamr_zlac_backend_t *b, uint64_t now_us)
     invalidate_feedback(b);
     cfg_reset(b, OAMR_ZLAC_CFG_HELD);
     (void)restart_readback(b, now_us);
+}
+
+void oamr_zlac_backend_set_transport_health(oamr_zlac_backend_t *b, bool start_failed,
+                                          bool error_passive, bool tx_failed)
+{
+    if (b != NULL && b->configured) {
+        b->bus_start_failed = start_failed;
+        b->bus_error_passive = error_passive;
+        b->bus_tx_failed = tx_failed;
+    }
 }
 
 void oamr_zlac_backend_set_bus_off(oamr_zlac_backend_t *b, bool bus_off, uint64_t now_us)
