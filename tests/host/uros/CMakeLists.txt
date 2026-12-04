@@ -35,3 +35,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_uros_sm PRIVATE ${OAMR_STRICT} -Wno-float-equal)
 endif()
 add_test(NAME test_uros_sm COMMAND test_uros_sm)
+
+# Range metadata and value rule shared by the board image and the SIL node.
+add_executable(test_uros_range test_uros_range.c)
+target_include_directories(test_uros_range PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+                           ${REPO_ROOT}/firmware/uros/include ${REPO_ROOT}/firmware/base_status/include
+                           ${REPO_ROOT}/firmware/drive_core/include ${REPO_ROOT}/firmware/lift_link/include
+                           ${REPO_ROOT}/firmware/common/include ${REPO_ROOT}/firmware/drive/include)
+target_link_libraries(test_uros_range PRIVATE m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_uros_range PRIVATE ${OAMR_STRICT} -Wno-float-equal)
+endif()
+add_test(NAME test_uros_range COMMAND test_uros_range)

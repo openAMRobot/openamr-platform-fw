@@ -12,6 +12,7 @@
 #include "oamr/uros_app.h"
 
 #include "oamr/uros_alloc.h"
+#include "oamr/uros_range.h"
 #include "oamr/uros_time.h"
 
 #include <math.h>
@@ -708,8 +709,7 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
         for (i = 0u; i < OAMR_UROS_RANGE_COUNT; ++i) {
             sensor_msgs__msg__Range *r = &s_range_msg[i];
             const oamr_uros_range_meta_t *meta = &s_cfg.range[i];
-            bool known = snap->range[i].fresh && (meta->max_range_m > meta->min_range_m) &&
-                         isfinite(snap->range[i].range_m);
+            bool known = oamr_uros_range_known(meta, &snap->range[i]);
             epoch_sample = epoch_now;
             if (known &&
                 !oamr_uros_time_sample(&s_time, true, snap->range[i].stamp_us, now,
@@ -718,7 +718,7 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
             }
             stamp(&r->header.stamp, epoch_sample);
             /* Unknown is NaN, never +Inf (free space). */
-            r->range = known ? snap->range[i].range_m : NAN;
+            r->range = oamr_uros_range_value(meta, &snap->range[i]);
             (void)PUB(PUB_RANGE0 + i, r);
         }
     }

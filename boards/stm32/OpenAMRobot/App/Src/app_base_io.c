@@ -17,6 +17,7 @@
 
 #ifdef OAMR_BASE_UROS
 #include "oamr/uros_app.h"
+#include "oamr/uros_range.h"
 #include "oamr/uros_h723_serial.h"
 #endif
 
@@ -351,7 +352,6 @@ bool app_base_io_init(uint32_t reset_flags, uint64_t drive_init_us)
   {
     static const oamr_uros_transport_t tr = { true, t_open, t_close, t_write, t_read, NULL };
     oamr_uros_config_t cfg;
-    uint8_t i;
     (void)memset(&cfg, 0, sizeof(cfg));
     cfg.node_name = "base_controller";
     cfg.controller_id = "stm32h723_base";
@@ -363,18 +363,8 @@ bool app_base_io_init(uint32_t reset_flags, uint64_t drive_init_us)
     cfg.range_period_ms = OAMR_H723_RANGE_PERIOD_MS;
     cfg.ping_timeout_ms = 20;
     cfg.monotonic_us = app_monotonic_us;
-    /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
-     * the maxima and fields of view are not in the inputs and are left
-     * unset, so those ranges publish NaN. TODO(Evans) from the datasheets. */
-    for (i = 0U; i < OAMR_UROS_RANGE_COUNT; ++i)
-    {
-      cfg.range[i].min_range_m = 0.0F;
-      cfg.range[i].max_range_m = 0.0F;
-      cfg.range[i].field_of_view_rad = 0.0F;
-      cfg.range[i].radiation_type = (i < 2U) ? 1U : 0U;
-    }
-    cfg.range[OAMR_UROS_RANGE_TOF_FRONT].min_range_m = 0.2F;
-    cfg.range[OAMR_UROS_RANGE_TOF_REAR].min_range_m = 0.2F;
+    /* Range metadata from the TF-Luna and MB1240 datasheets (oamr/uros_range.h). */
+    oamr_uros_range_meta_defaults(cfg.range);
     cfg.on_cmd_vel = on_cmd_vel;
 #if defined(OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER_BUILD) && defined(OAMR_UROS_ZD)
     /* Option B lab topic set. Node name is this board's, not the Teensy's:
