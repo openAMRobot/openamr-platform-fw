@@ -9,6 +9,7 @@
 #include "oamr/uros_app.h"
 
 #include "oamr/uros_alloc.h"
+#include "oamr/uros_time.h"
 
 #include <math.h>
 #include <string.h>
@@ -57,6 +58,9 @@ static rcl_allocator_t s_alloc;
 static oamr_uros_config_t s_cfg;
 static oamr_uros_transport_t s_tr;
 static oamr_uros_sm_t s_sm;
+static oamr_uros_time_t s_time;
+static uint64_t s_last_sample_us[PUB_N];
+
 static bool s_ready;
 
 static rclc_support_t s_support;
@@ -150,6 +154,19 @@ static void set_str(rosidl_runtime_c__String *s, const char *text)
     s->capacity = s->size + 1u;
 }
 
+static void sync_time(void)
+{
+    if (rmw_uros_sync_session(s_cfg.ping_timeout_ms) == RMW_RET_OK &&
+        rmw_uros_epoch_synchronized()) {
+        int64_t epoch_ns = rmw_uros_epoch_nanos();
+        if (epoch_ns > 0 && oamr_uros_time_sync(&s_time, s_cfg.monotonic_us(),
+                                               (uint64_t)epoch_ns / 1000u)) {
+            return;
+        }
+    }
+    s_time = (oamr_uros_time_t){0};
+}
+
 static void stamp(builtin_interfaces__msg__Time *t, uint64_t us)
 {
     t->sec = (int32_t)(us / 1000000u);
@@ -218,6 +235,7 @@ static void on_twist(const void *msgin)
 /* ---- entities ---- */
 static void destroy_entities(void)
 {
+    s_time = (oamr_uros_time_t){0};
     uint32_t i;
     if (s_support_ok) {
         /* The agent may be gone: do not wait for destroy acknowledgements. */
@@ -456,11 +474,11 @@ static void fill_aux(const oamr_bs_aux_t *a, uint64_t now_us)
     m->reserved_inputs.size = 0u;
 }
 
-static void fill_odom(const oamr_uros_odom_t *o)
+static void fill_odom(const oamr_uros_odom_t *o, uint64_t epoch_us)
 {
     nav_msgs__msg__Odometry *m = &s_odom_msg;
     double half = o->yaw_rad * 0.5;
-    stamp(&m->header.stamp, o->stamp_us);
+    stamp(&m->header.stamp, epoch_us);
     m->pose.pose.position.x = o->x_m;
     m->pose.pose.position.y = o->y_m;
     m->pose.pose.position.z = 0.0;
@@ -472,10 +490,10 @@ static void fill_odom(const oamr_uros_odom_t *o)
     m->twist.twist.angular.z = o->twist_valid ? (double)o->angular_rps : NAN;
 }
 
-static void fill_imu(const oamr_uros_imu_t *imu)
+static void fill_imu(const oamr_uros_imu_t *imu, uint64_t epoch_us)
 {
     sensor_msgs__msg__Imu *m = &s_imu_msg;
-    stamp(&m->header.stamp, imu->stamp_us);
+    stamp(&m->header.stamp, epoch_us);
     m->angular_velocity.x = (double)imu->gyro_rad_s[0];
     m->angular_velocity.y = (double)imu->gyro_rad_s[1];
     m->angular_velocity.z = (double)imu->gyro_rad_s[2];
@@ -493,24 +511,33 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
     uint32_t failed = 0u;
     uint32_t i;
     const uint64_t now = snap->now_us;
+    uint64_t epoch_now;
+    uint64_t epoch_sample;
+    if (!oamr_uros_time_stamp(&s_time, now, now, &epoch_now)) {
+        return;
+    }
 
 #define PUB(idx, msg) ((rcl_publish(&s_pub[idx], (msg), NULL) == RCL_RET_OK) ? ok++ : failed++)
     if ((snap->status != NULL) && due(PUB_STATUS, now, s_cfg.status_period_ms)) {
-        fill_status(snap->status, now);
+        fill_status(snap->status, epoch_now);
         (void)PUB(PUB_STATUS, &s_status_msg);
     }
     if ((snap->aux != NULL) && due(PUB_AUX, now, s_cfg.aux_period_ms)) {
-        fill_aux(snap->aux, now);
+        fill_aux(snap->aux, epoch_now);
         (void)PUB(PUB_AUX, &s_aux_msg);
     }
     /* Odometry and IMU are published only while valid: no message is better
      * than a stale one (the consumers judge age from the stamp). */
-    if (snap->odom.valid && due(PUB_ODOM, now, s_cfg.odom_period_ms)) {
-        fill_odom(&snap->odom);
+    if (snap->odom.valid && due(PUB_ODOM, now, s_cfg.odom_period_ms) &&
+        oamr_uros_time_sample(&s_time, true, snap->odom.stamp_us, now,
+                             &s_last_sample_us[PUB_ODOM], &epoch_sample)) {
+        fill_odom(&snap->odom, epoch_sample);
         (void)PUB(PUB_ODOM, &s_odom_msg);
     }
-    if (snap->imu.valid && due(PUB_IMU, now, s_cfg.imu_period_ms)) {
-        fill_imu(&snap->imu);
+    if (snap->imu.valid && due(PUB_IMU, now, s_cfg.imu_period_ms) &&
+        oamr_uros_time_sample(&s_time, true, snap->imu.stamp_us, now,
+                             &s_last_sample_us[PUB_IMU], &epoch_sample)) {
+        fill_imu(&snap->imu, epoch_sample);
         (void)PUB(PUB_IMU, &s_imu_msg);
     }
     if (due(PUB_RANGE0, now, s_cfg.range_period_ms)) {
@@ -519,7 +546,13 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
             const oamr_uros_range_meta_t *meta = &s_cfg.range[i];
             bool known = snap->range[i].fresh && (meta->max_range_m > meta->min_range_m) &&
                          isfinite(snap->range[i].range_m);
-            stamp(&r->header.stamp, known ? snap->range[i].stamp_us : now);
+            epoch_sample = epoch_now;
+            if (known &&
+                !oamr_uros_time_sample(&s_time, true, snap->range[i].stamp_us, now,
+                                      &s_last_sample_us[PUB_RANGE0 + i], &epoch_sample)) {
+                continue;
+            }
+            stamp(&r->header.stamp, epoch_sample);
             /* Unknown is NaN, never +Inf (free space). */
             r->range = known ? snap->range[i].range_m : NAN;
             (void)PUB(PUB_RANGE0 + i, r);
@@ -540,9 +573,11 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
 bool oamr_uros_app_init(const oamr_uros_config_t *config, const oamr_uros_transport_t *transport)
 {
     s_ready = false;
+    s_time = (oamr_uros_time_t){0};
+    (void)memset(s_last_sample_us, 0, sizeof(s_last_sample_us));
     if ((config == NULL) || (transport == NULL) || (transport->write == NULL) ||
         (transport->read == NULL) || (config->node_name == NULL) ||
-        (config->status_period_ms == 0u) || (config->aux_period_ms == 0u)) {
+        (config->monotonic_us == NULL) || (config->status_period_ms == 0u) || (config->aux_period_ms == 0u)) {
         return false;
     }
     s_cfg = *config;
@@ -613,6 +648,8 @@ void oamr_uros_app_step(const oamr_uros_snapshot_t *snapshot, uint32_t spin_time
         if (s_sm.state == OAMR_UROS_DESTROY) {
             destroy_entities();
             oamr_uros_sm_destroyed(&s_sm);
+        } else {
+            sync_time();
         }
         break;
     case OAMR_UROS_DO_PUBLISH:
@@ -620,8 +657,13 @@ void oamr_uros_app_step(const oamr_uros_snapshot_t *snapshot, uint32_t spin_time
         (void)rclc_executor_spin_some(&s_exec, RCL_MS_TO_NS(spin_timeout_ms));
         publish_due(snapshot, true);
         if (action == OAMR_UROS_DO_PUBLISH_PING) {
-            oamr_uros_sm_ping(&s_sm,
-                              rmw_uros_ping_agent(s_cfg.ping_timeout_ms, 1u) == RMW_RET_OK);
+            bool answered = rmw_uros_ping_agent(s_cfg.ping_timeout_ms, 1u) == RMW_RET_OK;
+            oamr_uros_sm_ping(&s_sm, answered);
+            if (answered) {
+                sync_time();
+            } else if (s_sm.state == OAMR_UROS_DESTROY) {
+                s_time = (oamr_uros_time_t){0};
+            }
         }
         break;
     case OAMR_UROS_DO_DESTROY:

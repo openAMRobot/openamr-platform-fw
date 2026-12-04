@@ -32,6 +32,7 @@
 
 #include "app_drive.h"
 #include "app_base_io.h"
+#include "app_time.h"
 #include "oamr/maxsonar_profile.h"
 /* USER CODE END Includes */
 
@@ -293,10 +294,10 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    sensor_dma_poll(HAL_GetTick());
+    sensor_dma_poll(app_monotonic_us());
     mb7060_sensor_poll();
 #ifndef OAMR_BASE_UROS
-    fdcan_adapter_poll(HAL_GetTick());
+    fdcan_adapter_poll(app_monotonic_us() / 1000U);
     app_drive_tick();
 #endif
     app_base_io_poll();

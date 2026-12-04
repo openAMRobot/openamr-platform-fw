@@ -81,7 +81,8 @@ oamr_add_can_test(test_fdcan_recovery test_fdcan_recovery.c)
 target_link_libraries(test_fdcan_recovery PRIVATE oamr_fdcan_recovery)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_fdcan_adapter.c")
-    add_library(oamr_fdcan_adapter STATIC "${OAMR_CAN_ADAPTER_SOURCE}")
+    add_library(oamr_fdcan_adapter STATIC "${OAMR_CAN_ADAPTER_SOURCE}"
+        "${OAMR_CAN_ROOT}/boards/stm32/OpenAMRobot/App/Src/app_time.c")
     target_include_directories(oamr_fdcan_adapter PUBLIC
         "${OAMR_CAN_ROOT}/firmware/common/include"
         "${OAMR_CAN_ROOT}/firmware/transport/include"

@@ -82,6 +82,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+    App/Src/app_time.c
     App/Src/sensor_dma.c
     App/Src/mb7060_sensor.c
     App/Src/sensor_uart_callbacks.c

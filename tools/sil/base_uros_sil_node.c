@@ -301,6 +301,7 @@ int main(int argc, char **argv)
         ucfg.range[i].radiation_type = i < 2 ? 1u : 0u;
     }
     ucfg.on_cmd_vel = on_cmd_vel;
+    ucfg.monotonic_us = mono_us;
     if (!oamr_uros_app_init(&ucfg, &tr)) {
         fprintf(stderr, "uros init failed\n");
         return 2;

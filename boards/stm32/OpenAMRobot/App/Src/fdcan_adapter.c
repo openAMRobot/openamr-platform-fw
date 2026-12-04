@@ -1,5 +1,6 @@
 #include "main.h"
 #include "fdcan_adapter.h"
+#include "app_time.h"
 
 #include "oamr/fdcan_recovery.h"
 
@@ -75,24 +76,6 @@ static uint32_t fdcan_adapter_dlc_to_bytes(uint32_t dlc)
   };
 
   return dlc <= FDCAN_DLC_BYTES_64 ? lengths[dlc] : UINT32_MAX;
-}
-
-static uint64_t fdcan_adapter_time_us(void)
-{
-  static uint64_t last_us;
-  uint32_t now_ms = HAL_GetTick();
-  uint64_t now_us = (uint64_t)now_ms * UINT64_C(1000);
-
-  /* Preserve ordering if multiple frames arrive in one 1 ms HAL tick. */
-  if (now_us <= last_us)
-  {
-    if (last_us != UINT64_MAX)
-    {
-      now_us = last_us + 1U;
-    }
-  }
-  last_us = now_us;
-  return now_us;
 }
 
 static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
@@ -228,7 +211,7 @@ bool fdcan_adapter_init(void)
   return all_started;
 }
 
-void fdcan_adapter_poll(uint32_t now_ms)
+void fdcan_adapter_poll(uint64_t now_ms)
 {
   size_t i;
 
@@ -271,7 +254,7 @@ void fdcan_adapter_poll(uint32_t now_ms)
     if (state->recovery_initialized)
     {
       oamr_fdcan_recovery_attempt_request_t request;
-      uint64_t now_us = (uint64_t)now_ms * UINT64_C(1000);
+      uint64_t now_us = now_ms * UINT64_C(1000);
 
       (void)oamr_fdcan_recovery_record_error_status(
           &state->recovery, now_us, state->diagnostics.warning,
@@ -481,14 +464,7 @@ void fdcan_adapter_rx_fifo0(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupts)
       ++count;
       continue;
     }
-#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
-    /* Option A maps the raw 32-bit capture tick into its extended drive clock.
-     * Keep genuine millisecond precision for comparisons to submission time. */
-    frame.timestamp_us = state->instance == FDCAN1 ?
-        (uint64_t)HAL_GetTick() * UINT64_C(1000) : fdcan_adapter_time_us();
-#else
-    frame.timestamp_us = fdcan_adapter_time_us();
-#endif
+    frame.timestamp_us = app_monotonic_us();
     frame.id = header.Identifier;
     frame.id_type = header.IdType == FDCAN_EXTENDED_ID ?
                       OAMR_CAN_ID_EXTENDED : OAMR_CAN_ID_STANDARD;

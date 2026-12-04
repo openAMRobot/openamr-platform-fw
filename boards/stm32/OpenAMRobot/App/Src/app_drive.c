@@ -10,6 +10,7 @@
 #include "app_drive.h"
 
 #include "app_drive_can.h"
+#include "app_time.h"
 #include "fdcan_adapter.h"
 #include "main.h"
 #include "oamr/zlac_backend.h"
@@ -54,12 +55,11 @@ static const oamr_drive_control_config_t robot_config = {
 };
 
 static uint64_t control_tick_us;
-static uint64_t now_us(void);
 
 static uint64_t submission_us(void *ctx)
 {
   (void)ctx;
-  return now_us();
+  return app_monotonic_us();
 }
 
 static const oamr_zlac_config_t zlac_config = {
@@ -87,17 +87,6 @@ static oamr_drive_control_t control;
 static app_drive_counters_t counters;
 static uint32_t last_tick_ms;
 static bool initialised;
-static uint64_t time_base_us;
-static uint32_t last_ms;
-
-static uint64_t now_us(void)
-{
-  uint32_t ms = HAL_GetTick();
-  time_base_us += (uint64_t)(uint32_t)(ms - last_ms) * 1000U;
-  last_ms = ms;
-  return time_base_us + 1U; /* never 0: 0 means "no command" */
-}
-
 static void cycle_counter_start(void)
 {
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -109,13 +98,11 @@ void app_drive_init(void)
 {
   oamr_drive_backend_t be = {&oamr_zlac_backend_ops, &backend};
 
-  last_ms = HAL_GetTick();
-  time_base_us = 0U;
   memset(&counters, 0, sizeof(counters));
   cycle_counter_start();
   app_drive_can_init();
   (void)oamr_drive_control_init(&control, OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN, &robot_config, be,
-                                &zlac_config, APP_DRIVE_SAFETY_HOOKS, now_us());
+                                &zlac_config, APP_DRIVE_SAFETY_HOOKS, app_monotonic_us());
   last_tick_ms = HAL_GetTick();
   initialised = true;
 }
@@ -127,7 +114,7 @@ void app_drive_tick(void)
   uint64_t t;
   uint32_t start;
   uint32_t cycles;
-  uint32_t capture_ms;
+  uint64_t capture_us;
   uint32_t session_generation;
   bool allowed;
 
@@ -136,7 +123,7 @@ void app_drive_tick(void)
     return;
   }
   session_generation = backend.session_generation;
-  t = now_us();
+  t = app_monotonic_us();
   fdcan_adapter_diagnostics_t bus = {0};
   (void)fdcan_adapter_diagnostics(FDCAN_ADAPTER_FDCAN1, &bus);
   oamr_zlac_backend_set_bus_off(&backend, bus.bus_off, t);
@@ -147,13 +134,8 @@ void app_drive_tick(void)
     oamr_drive_control_invalidate_command(&control);
     app_drive_can_new_session();
   }
-  for (uint32_t n = 0U; n < 16U && app_drive_can_receive(&frame, &capture_ms); ++n)
+  for (uint32_t n = 0U; n < 16U && app_drive_can_receive(&frame, &capture_us); ++n)
   {
-    t = now_us();
-    /* Unsigned subtraction handles the HAL tick rollover. The 16-frame
-     * software queue cannot identify a stamp held for an entire tick wrap. */
-    uint64_t age_us = (uint64_t)(uint32_t)(last_ms - capture_ms) * UINT64_C(1000);
-    uint64_t capture_us = t > age_us ? t - age_us : 0U;
     if (capture_us != 0U && oamr_zlac_backend_on_frame(&backend, &frame, capture_us))
     {
       counters.frames_received++;
@@ -168,7 +150,7 @@ void app_drive_tick(void)
     app_drive_can_new_session();
     oamr_drive_control_invalidate_command(&control);
   }
-  t = now_us();
+  t = app_monotonic_us();
   allowed = false;
   if (app_drive_can_has_nonzero() || control.status.state == OAMR_DRIVE_STATE_TARGETS_PASSED)
   {
@@ -202,7 +184,7 @@ void app_drive_tick(void)
       counters.max_tick_us = us;
     }
   }
-  t = now_us();
+  t = app_monotonic_us();
   app_drive_can_flush(t, oamr_drive_control_target_allowed(&control, t));
   counters.ticks++;
   counters.tx_blocked = app_drive_can_tx_blocked();
@@ -219,7 +201,7 @@ bool app_drive_set_command(float linear_mps, float angular_rps)
   }
   twist.linear_mps = linear_mps;
   twist.angular_rps = angular_rps;
-  return oamr_drive_control_set_command(&control, &twist, now_us()) == OAMR_STATUS_OK;
+  return oamr_drive_control_set_command(&control, &twist, app_monotonic_us()) == OAMR_STATUS_OK;
 }
 
 void app_drive_host_link_lost(void)

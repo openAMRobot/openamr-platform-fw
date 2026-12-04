@@ -41,7 +41,7 @@ void app_drive_can_new_session(void);
 void app_drive_can_stop(void);
 
 /* Next received CAN1 standard frame; false when the queue is empty. */
-bool app_drive_can_receive(oamr_co_frame_t *frame, uint32_t *capture_ms);
+bool app_drive_can_receive(oamr_co_frame_t *frame, uint64_t *capture_us);
 
 /* FDCAN1 bus-off as seen by the adapter. */
 bool app_drive_can_bus_off(void);

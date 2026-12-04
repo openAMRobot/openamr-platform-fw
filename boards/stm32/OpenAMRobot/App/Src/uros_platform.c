@@ -8,6 +8,7 @@
  * through Error_Handler; micro-ROS allocates from its static arena.
  */
 #include "main.h"
+#include "app_time.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -20,7 +21,7 @@ void srand(unsigned seed);
 
 int clock_gettime(clockid_t clock_id, struct timespec *tp)
 {
-  uint32_t ms = HAL_GetTick();
+  uint64_t ms = app_monotonic_us() / 1000U;
   (void)clock_id;
   tp->tv_sec = (time_t)(ms / 1000U);
   tp->tv_nsec = (long)((ms % 1000U) * 1000000U);

@@ -12,6 +12,7 @@
 #include "test_harness.h"
 #include "oamr/uros_alloc.h"
 #include "oamr/uros_sm.h"
+#include "oamr/uros_time.h"
 
 /* ---- state machine ---- */
 static void waits_for_the_agent_and_retries(void)
@@ -147,8 +148,36 @@ static void arena_is_bounded_and_reset(void)
 }
 
 /* ---- values ---- */
+static void epoch_changes_preserve_capture_age_and_sample_identity(void)
+{
+    oamr_uros_time_t clock = {0};
+    uint64_t published = 0u;
+    uint64_t stamp = 0u;
+    const uint64_t epoch = UINT64_C(1700000000000000);
+
+    CHECK(!oamr_uros_time_sample(&clock, true, 10u, 20u, &published, &stamp));
+    CHECK(oamr_uros_time_sync(&clock, 20u, epoch));
+    CHECK(!oamr_uros_time_sample(&clock, true, 10u, 30u, &published, &stamp));
+    CHECK(!oamr_uros_time_sample(&clock, false, 25u, 30u, &published, &stamp));
+    CHECK(!oamr_uros_time_sample(&clock, true, 31u, 30u, &published, &stamp));
+    CHECK(oamr_uros_time_sample(&clock, true, 25u, 30u, &published, &stamp));
+    CHECK(stamp == epoch + 5u);
+    CHECK(!oamr_uros_time_sample(&clock, true, 25u, 40u, &published, &stamp));
+
+    CHECK(oamr_uros_time_sync(&clock, 40u, epoch - 1000u));
+    CHECK(oamr_uros_time_sample(&clock, true, 35u, 42u, &published, &stamp));
+    CHECK(stamp == epoch - 1005u);
+    clock = (oamr_uros_time_t){0};
+    CHECK(!oamr_uros_time_sample(&clock, true, 45u, 50u, &published, &stamp));
+    CHECK(oamr_uros_time_sync(&clock, 55u, epoch + 1000u));
+    CHECK(!oamr_uros_time_sample(&clock, true, 45u, 56u, &published, &stamp));
+    CHECK(oamr_uros_time_sample(&clock, true, 55u, 56u, &published, &stamp));
+    CHECK(stamp == epoch + 1000u);
+}
+
 int main(void)
 {
+    RUN(epoch_changes_preserve_capture_age_and_sample_identity);
     RUN(waits_for_the_agent_and_retries);
     RUN(runs_publishes_and_pings_once_per_second);
     RUN(destroys_on_loss_and_reconnects);

@@ -42,7 +42,7 @@ static void unconfigured_dma_produces_no_measurement(void)
     CHECK(sensor_dma_snapshot(SENSOR_DMA_USART2, &snapshot));
     memcpy((void *)snapshot.buffer, golden_frame, sizeof(golden_frame));
     hdma_usart2_rx.remaining = SENSOR_DMA_BUFFER_SIZE - sizeof(golden_frame);
-    sensor_dma_poll(100U);
+    sensor_dma_poll(100000U);
     CHECK(!sensor_dma_latest_tfluna(SENSOR_DMA_USART2, &sample, &timestamp));
 }
 
@@ -67,12 +67,12 @@ static void configured_frame_is_decoded_once(void)
     CHECK(sensor_dma_snapshot(SENSOR_DMA_USART2, &snapshot));
     memcpy((void *)snapshot.buffer, golden_frame, sizeof(golden_frame));
     hdma_usart2_rx.remaining = SENSOR_DMA_BUFFER_SIZE - sizeof(golden_frame);
-    sensor_dma_poll(101U);
+    sensor_dma_poll(101000U);
     CHECK(sensor_dma_latest_tfluna(SENSOR_DMA_USART2, &sample, &timestamp));
     CHECK(sample.distance_mm == 1000U);
     CHECK(sample.strength == 800U);
     CHECK(timestamp == UINT64_C(101000));
-    sensor_dma_poll(102U);
+    sensor_dma_poll(102000U);
     CHECK(sensor_dma_latest_tfluna(SENSOR_DMA_USART2, &sample, &timestamp));
     CHECK(sample.sequence == 1U);
 }

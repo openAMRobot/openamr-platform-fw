@@ -10,6 +10,7 @@
  * transmit. TODO(Evans): FDCAN3 normal mode with a Tx FIFO.
  */
 #include "app_base_io.h"
+#include "app_time.h"
 
 #include "app_drive.h"
 #include "fdcan_adapter.h"
@@ -54,7 +55,7 @@ void app_base_io_drive_service(void)
   }
   uint32_t now = HAL_GetTick();
   uint32_t ticks = app_drive_counters()->ticks;
-  fdcan_adapter_poll(now);
+  fdcan_adapter_poll(app_monotonic_us() / 1000U);
   app_drive_tick();
   if (app_drive_counters()->ticks != ticks)
   {
@@ -68,30 +69,9 @@ void app_base_io_drive_service(void)
 }
 #endif
 
-/* Two clocks exist on this board: HAL_GetTick (drive, TF-Luna stamps,
- * status monotonic time) and TIM13 microseconds (MB7060 stamps). Ages are
- * always computed against the clock that made the stamp. */
-static uint64_t tick_base_us;
-static uint32_t tick_last_ms;
-
-static uint64_t io_now_us(void)
-{
-  uint32_t ms = HAL_GetTick();
-  tick_base_us += (uint64_t)(uint32_t)(ms - tick_last_ms) * 1000U;
-  tick_last_ms = ms;
-  return tick_base_us + 1U;
-}
-
 static uint64_t tim13_age_us(uint64_t stamp_us)
 {
   uint64_t t = mb7060_sensor_now_us();
-  return (t >= stamp_us) ? (t - stamp_us) : 0U;
-}
-
-static uint64_t tick_age_us(uint64_t stamp_us)
-{
-  /* sensor_dma stamps are HAL_GetTick() * 1000 (no wrap handling there). */
-  uint64_t t = (uint64_t)HAL_GetTick() * 1000U;
   return (t >= stamp_us) ? (t - stamp_us) : 0U;
 }
 
@@ -141,7 +121,7 @@ static void fill_inputs(oamr_bs_inputs_t *in, uint64_t now)
     oamr_tfl_sample_t s;
     uint64_t stamp = 0U;
     bool ok = sensor_dma_latest_tfluna((sensor_dma_channel_t)i, &s, &stamp);
-    range_input(&in->cliff[i], ok && (stamp != 0U), tick_age_us(stamp));
+    range_input(&in->cliff[i], ok && (stamp != 0U), (now >= stamp ? now - stamp : UINT64_MAX));
   }
 }
 
@@ -346,6 +326,7 @@ bool app_base_io_init(uint32_t reset_flags)
     cfg.imu_period_ms = 0U;       /* no IMU on this board yet (H5) */
     cfg.range_period_ms = 500U;   /* 2 Hz per sensor on the lab serial link */
     cfg.ping_timeout_ms = 20;
+    cfg.monotonic_us = app_monotonic_us;
     /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
      * the maxima and fields of view are not in the inputs and are left
      * unset, so those ranges publish NaN. TODO(Evans) from the datasheets. */
@@ -383,12 +364,13 @@ void app_base_io_poll(void)
   {
     return;
   }
-  now = io_now_us();
+  now = app_monotonic_us();
   for (uint32_t n = 0U; n < 16U &&
        fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK; ++n)
   {
-    (void)oamr_lift_link_rx(&lift, &frame, now);
+    (void)oamr_lift_link_rx(&lift, &frame, frame.timestamp_us);
   }
+  now = app_monotonic_us();
   oamr_lift_link_poll(&lift, now);
 #ifdef OAMR_BASE_UROS
   uint32_t primask = __get_PRIMASK();
@@ -442,10 +424,10 @@ void app_base_io_poll(void)
       uint64_t stamp = 0U;
       if (sensor_dma_latest_tfluna((sensor_dma_channel_t)i, &s, &stamp))
       {
-        uint64_t age = tick_age_us(stamp);
+        uint64_t age = (now >= stamp ? now - stamp : UINT64_MAX);
         snap.range[i].fresh = (stamp != 0U) && (age <= RANGE_FRESH_US);
         snap.range[i].range_m = (float)s.distance_mm * 0.001F;
-        snap.range[i].stamp_us = (now > age) ? (now - age) : 1U;
+        snap.range[i].stamp_us = stamp;
       }
     }
 #if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)

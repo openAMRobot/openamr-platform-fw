@@ -225,11 +225,11 @@ const oamr_can_tx_record_t *app_drive_can_record(void)
   return &tx_record;
 }
 
-bool app_drive_can_receive(oamr_co_frame_t *frame, uint32_t *capture_ms)
+bool app_drive_can_receive(oamr_co_frame_t *frame, uint64_t *capture_us)
 {
   oamr_can_frame_t raw;
 
-  if (frame == NULL || capture_ms == NULL)
+  if (frame == NULL || capture_us == NULL)
   {
     return false;
   }
@@ -242,7 +242,7 @@ bool app_drive_can_receive(oamr_co_frame_t *frame, uint32_t *capture_ms)
   frame->id = raw.id;
   frame->dlc = raw.dlc;
   memcpy(frame->data, raw.data, raw.dlc);
-  *capture_ms = (uint32_t)(raw.timestamp_us / UINT64_C(1000));
+  *capture_us = raw.timestamp_us;
   return true;
 }
 

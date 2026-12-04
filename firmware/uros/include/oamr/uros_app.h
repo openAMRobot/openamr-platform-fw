@@ -68,6 +68,7 @@ typedef struct {
     uint32_t imu_period_ms;  /* 0 disables the publisher */
     uint32_t range_period_ms;
     int ping_timeout_ms;
+    uint64_t (*monotonic_us)(void); /* same clock as the snapshot and capture stamps */
     oamr_uros_range_meta_t range[OAMR_UROS_RANGE_COUNT];
     void (*on_cmd_vel)(float linear_x_mps, float angular_z_radps, void *ctx);
     void *cmd_ctx;

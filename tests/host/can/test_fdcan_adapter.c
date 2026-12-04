@@ -1078,6 +1078,21 @@ static void receive_and_diagnostics_restore_primask(void)
     CHECK(fdcan_test_primask == 0u);
 }
 
+static void receive_capture_continues_across_hal_tick_rollover(void)
+{
+    oamr_can_frame_t before, after;
+    initialize_adapter();
+    fake_now_ms = UINT32_MAX;
+    inject_standard(FDCAN_ADAPTER_FDCAN1, 0x181u, 8u, 0x10u);
+    fdcan_adapter_rx_fifo0(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &before) == OAMR_STATUS_OK);
+    fake_now_ms = 1u;
+    inject_standard(FDCAN_ADAPTER_FDCAN1, 0x181u, 8u, 0x20u);
+    fdcan_adapter_rx_fifo0(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &after) == OAMR_STATUS_OK);
+    CHECK(after.timestamp_us == before.timestamp_us + 2000u);
+}
+
 int main(void)
 {
     RUN(common_initialization_order_filters_and_notifications);
@@ -1101,6 +1116,7 @@ int main(void)
     RUN(recovery_restarts_at_exact_100_ms_without_early_attempt);
     RUN(successful_restart_reopens_transport_tx_not_safety);
     RUN(receive_and_diagnostics_restore_primask);
+    RUN(receive_capture_continues_across_hal_tick_rollover);
 
     return TEST_END();
 }

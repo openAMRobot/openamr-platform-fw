@@ -80,7 +80,7 @@ bool fdcan_adapter_init(void);
 /* Snapshot hardware error counters/status in foreground context. Recovery is
  * deliberately not automatic: the approved backoff and TX-state policy belong
  * to a separate integration step. now_ms is reserved for that step. */
-void fdcan_adapter_poll(uint32_t now_ms);
+void fdcan_adapter_poll(uint64_t now_ms);
 
 /* Pop one copied Classical CAN frame in application context. The queue holds
  * raw frames only; no Daly/CANopen decoding is performed here. */

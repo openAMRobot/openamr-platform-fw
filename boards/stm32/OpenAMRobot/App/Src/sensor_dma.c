@@ -150,7 +150,7 @@ static void sensor_dma_consume(sensor_dma_stream_t *stream, uint64_t now_us)
   }
 }
 
-void sensor_dma_poll(uint32_t now_ms)
+void sensor_dma_poll(uint64_t now_us)
 {
   size_t i;
 
@@ -173,13 +173,13 @@ void sensor_dma_poll(uint32_t now_ms)
       }
       stream->write_index = write_index;
       (void)oamr_dma_cursor_update_ndtr(&stream->cursor, (size_t)remaining);
-      sensor_dma_consume(stream, (uint64_t)now_ms * UINT64_C(1000));
+      sensor_dma_consume(stream, now_us);
     }
     else
     {
       /* No active DMA stream: no new bytes are accepted as measurements. */
     }
-    stream->status.last_poll_us = (uint64_t)now_ms * UINT64_C(1000);
+    stream->status.last_poll_us = now_us;
   }
 }
 
