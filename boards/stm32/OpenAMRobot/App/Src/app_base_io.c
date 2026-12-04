@@ -305,9 +305,9 @@ void app_base_io_init(uint32_t reset_flags)
     cfg.firmware_version = OAMR_FIRMWARE_VERSION;
     cfg.status_period_ms = 100U;  /* 10 Hz, I8 */
     cfg.aux_period_ms = 200U;     /* 5 Hz */
-    cfg.odom_period_ms = 500U;    /* 2 Hz telemetry, independent of the drive tick */
+    cfg.odom_period_ms = 1000U;   /* 1 Hz telemetry, independent of the drive tick */
     cfg.imu_period_ms = 0U;       /* no IMU on this board yet (H5) */
-    cfg.range_period_ms = 200U;   /* 5 Hz per sensor */
+    cfg.range_period_ms = 500U;   /* 2 Hz per sensor on the lab serial link */
     cfg.ping_timeout_ms = 20;
     /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
      * the maxima and fields of view are not in the inputs and are left

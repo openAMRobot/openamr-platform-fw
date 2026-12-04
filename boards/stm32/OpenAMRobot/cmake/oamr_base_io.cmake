@@ -51,6 +51,7 @@ if(OAMR_BASE_UROS)
     # defined before newlib is scanned.
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/uros_platform.c)
     file(GLOB _uros_inc LIST_DIRECTORIES true "${OAMR_UROS_DIR}/include/*")
+    target_compile_definitions(oamr_uros PRIVATE OAMR_UROS_LAB_SERIAL_BUDGET=1)
     target_include_directories(oamr_uros PUBLIC ${OAMR_FIRMWARE_ROOT}/uros/include)
     target_include_directories(oamr_uros SYSTEM PUBLIC ${OAMR_UROS_DIR}/include ${_uros_inc})
     target_link_libraries(oamr_uros PUBLIC oamr_base_io ${OAMR_UROS_DIR}/libmicroros.a)

@@ -538,6 +538,13 @@ bool oamr_uros_app_init(const oamr_uros_config_t *config, const oamr_uros_transp
         return false;
     }
     s_cfg = *config;
+#if defined(OAMR_UROS_ZD) && defined(OAMR_UROS_LAB_SERIAL_BUDGET)
+    /* Limit the optional legacy debug topics on STM32 USART3. A zero
+     * period still disables them. Other transports keep their settings. */
+    if (s_cfg.debug_period_ms != 0u && s_cfg.debug_period_ms < 500u) {
+        s_cfg.debug_period_ms = 500u;
+    }
+#endif
     s_tr = *transport;
     oamr_arena_init(&s_arena, s_arena_mem, sizeof(s_arena_mem));
     s_alloc.allocate = a_alloc;
