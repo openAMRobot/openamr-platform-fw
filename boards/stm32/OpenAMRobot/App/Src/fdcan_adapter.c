@@ -20,7 +20,6 @@ extern FDCAN_HandleTypeDef hfdcan3;
    FDCAN_IT_DATA_PROTOCOL_ERROR | FDCAN_IT_RESERVED_ADDRESS_ACCESS)
 #define FDCAN_ADAPTER_NOTIFICATION_MASK (FDCAN_ADAPTER_RX_MASK | FDCAN_ADAPTER_ERROR_MASK)
 #define FDCAN_ADAPTER_TX_MASK (FDCAN_IT_TX_COMPLETE | FDCAN_IT_TX_ABORT_COMPLETE)
-#define FDCAN_ADAPTER_TX_BUFFERS UINT32_C(0xff)
 
 typedef struct
 {
@@ -78,6 +77,12 @@ static uint32_t fdcan_adapter_dlc_to_bytes(uint32_t dlc)
   return dlc <= FDCAN_DLC_BYTES_64 ? lengths[dlc] : UINT32_MAX;
 }
 
+static uint32_t fdcan_adapter_tx_mask(const fdcan_adapter_state_t *state)
+{
+  uint32_t count = state->handle->Init.TxBuffersNbr + state->handle->Init.TxFifoQueueElmtsNbr;
+  return count >= 32U ? UINT32_MAX : (UINT32_C(1) << count) - 1U;
+}
+
 static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
 {
   if (!state->recovery_initialized)
@@ -93,7 +98,8 @@ static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
   FDCAN_FilterTypeDef filter = {0};
   bool is_daly = state->instance == FDCAN2;
   bool is_drive = state->instance == FDCAN1;
-  bool has_tx = is_daly || is_drive;
+  uint32_t tx_mask = fdcan_adapter_tx_mask(state);
+  bool has_tx = state->handle->Init.Mode == FDCAN_MODE_NORMAL && tx_mask != 0U;
   HAL_StatusTypeDef status;
 
   filter.FilterIndex = 0U;
@@ -131,7 +137,7 @@ static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
 
   /* FDCAN2 rejects every unmatched standard/extended ID. FDCAN1 accepts the
    * CANopen COB-IDs of drive node 1 only (proposal for #65, firmware owner to
-   * approve). Diagnostic-only FDCAN3 uses a broad standard range. All reject
+   * approve). FDCAN3 keeps its broad standard receive range. All reject
    * every extended ID they do not match and every remote frame. */
   status = HAL_FDCAN_ConfigGlobalFilter(state->handle, FDCAN_REJECT,
                                         FDCAN_REJECT, FDCAN_REJECT_REMOTE,
@@ -157,7 +163,7 @@ static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
   if ((status == HAL_OK) && has_tx)
   {
     status = HAL_FDCAN_ActivateNotification(state->handle, FDCAN_ADAPTER_TX_MASK,
-                                            FDCAN_ADAPTER_TX_BUFFERS);
+                                            tx_mask);
   }
   if (status != HAL_OK)
   {
@@ -359,10 +365,10 @@ uint32_t fdcan_adapter_drive_tx_free(void)
   return HAL_FDCAN_GetTxFifoFreeLevel(state->handle);
 }
 
-oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame)
+static oamr_status_t fdcan_adapter_submit_standard(fdcan_adapter_state_t *state,
+                                                 const oamr_can_frame_t *frame)
 {
   FDCAN_TxHeaderTypeDef header = {0};
-  fdcan_adapter_state_t *state = &buses[FDCAN_ADAPTER_FDCAN1];
   HAL_StatusTypeDef status;
 
   if ((frame == NULL) || (frame->id_type != OAMR_CAN_ID_STANDARD) ||
@@ -397,6 +403,23 @@ oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame)
   }
   fdcan_adapter_increment(&state->diagnostics.tx_submitted);
   return OAMR_STATUS_OK;
+}
+
+oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame)
+{
+  return fdcan_adapter_submit_standard(&buses[FDCAN_ADAPTER_FDCAN1], frame);
+}
+
+oamr_status_t fdcan_adapter_send_aux_frame(const oamr_can_frame_t *frame)
+{
+  fdcan_adapter_state_t *state = &buses[FDCAN_ADAPTER_FDCAN3];
+  /* CTL-017 object dictionary at 7a0434b, section 5: only RPDO2 is routed. */
+  if (frame == NULL || frame->id != 0x310U || frame->dlc != 3U)
+  {
+    fdcan_adapter_increment(&state->diagnostics.tx_rejected);
+    return OAMR_STATUS_INVALID;
+  }
+  return fdcan_adapter_submit_standard(state, frame);
 }
 
 bool fdcan_adapter_diagnostics(fdcan_adapter_bus_t bus,
@@ -485,9 +508,13 @@ void fdcan_adapter_tx_complete(FDCAN_HandleTypeDef *hfdcan, uint32_t buffer_inde
 {
   fdcan_adapter_state_t *state = fdcan_adapter_from_handle(hfdcan);
 
-  if ((state != NULL) && (state->instance != FDCAN3) && (buffer_indexes != 0U))
+  if (state != NULL && state->diagnostics.started)
   {
-    fdcan_adapter_increment(&state->diagnostics.tx_complete);
+    for (uint32_t indexes = buffer_indexes & fdcan_adapter_tx_mask(state);
+         indexes != 0U; indexes &= indexes - 1U)
+    {
+      fdcan_adapter_increment(&state->diagnostics.tx_complete);
+    }
   }
 }
 
@@ -495,9 +522,13 @@ void fdcan_adapter_tx_aborted(FDCAN_HandleTypeDef *hfdcan, uint32_t buffer_index
 {
   fdcan_adapter_state_t *state = fdcan_adapter_from_handle(hfdcan);
 
-  if ((state != NULL) && (state->instance != FDCAN3) && (buffer_indexes != 0U))
+  if (state != NULL && state->diagnostics.started)
   {
-    fdcan_adapter_increment(&state->diagnostics.tx_aborted);
+    for (uint32_t indexes = buffer_indexes & fdcan_adapter_tx_mask(state);
+         indexes != 0U; indexes &= indexes - 1U)
+    {
+      fdcan_adapter_increment(&state->diagnostics.tx_aborted);
+    }
   }
 }
 

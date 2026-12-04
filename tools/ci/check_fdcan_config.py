@@ -1,65 +1,120 @@
 #!/usr/bin/env python3
-"""Static STM32H723 FDCAN timing and message-RAM overlap checks.
-
-This validates source configuration only; it is not a register or bus test.
-"""
+"""Check the H723 FDCAN source configuration and shared message RAM."""
 from pathlib import Path
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-MAIN = ROOT / "boards/stm32/OpenAMRobot/Core/Src/main.c"
+BOARD = ROOT / "boards/stm32/OpenAMRobot"
+MAIN = BOARD / "Core/Src/main.c"
+IOC = BOARD / "OpenAMRobot.ioc"
+HAL = BOARD / "Drivers/STM32H7xx_HAL_Driver"
+
+DEFAULTS = {
+    "Mode": "FDCAN_MODE_NORMAL",
+    "FrameFormat": "FDCAN_FRAME_CLASSIC",
+    "NominalSyncJumpWidth": "1",
+    "StdFiltersNbr": "0",
+    "ExtFiltersNbr": "0",
+    "RxFifo0ElmtsNbr": "0",
+    "RxFifo1ElmtsNbr": "0",
+    "RxBuffersNbr": "0",
+    "TxEventsNbr": "0",
+    "TxBuffersNbr": "0",
+    "TxFifoQueueElmtsNbr": "0",
+    "RxFifo0ElmtSize": "FDCAN_DATA_BYTES_8",
+    "RxFifo1ElmtSize": "FDCAN_DATA_BYTES_8",
+    "RxBufferSize": "FDCAN_DATA_BYTES_8",
+    "TxElmtSize": "FDCAN_DATA_BYTES_8",
+    "TxFifoQueueMode": "FDCAN_TX_FIFO_OPERATION",
+}
+
+
+def pinned_hal_layout() -> tuple[dict[str, int], int]:
+    header = (HAL / "Inc/stm32h7xx_hal_fdcan.h").read_text(encoding="utf-8")
+    source = (HAL / "Src/stm32h7xx_hal_fdcan.c").read_text(encoding="utf-8")
+    elements = {
+        name: int(words, 16)
+        for name, words in re.findall(
+            r"#define\s+(FDCAN_DATA_BYTES_\d+)\s+\(\(uint32_t\)(0x[0-9A-Fa-f]+)U\)",
+            header,
+        )
+    }
+    extent = re.search(r"#define FDCAN_MESSAGE_RAM_SIZE (0x[\dA-Fa-f]+)U", source)
+    if extent is None or elements.get("FDCAN_DATA_BYTES_8") != 4 or (
+        elements.get("FDCAN_DATA_BYTES_64") != 18
+    ):
+        raise ValueError("could not verify the pinned HAL message RAM layout")
+    return elements, int(extent[1], 16) // 4
+
+
+def check(main_text: str, ioc_text: str) -> tuple[list[tuple[int, int, int]], list[str]]:
+    elements, capacity = pinned_hal_layout()
+    ioc = dict(line.split("=", 1) for line in ioc_text.splitlines() if "=" in line)
+    errors = []
+    ranges = []
+    for bus, (prescaler, start, std, ext, tx) in {
+        1: (6, 0, 1, 0, 4),
+        2: (12, 512, 0, 1, 8),
+        3: (6, 1024, 1, 0, 4),
+    }.items():
+        name = f"FDCAN{bus}"
+        config = dict(re.findall(rf"\bhfdcan{bus}\.Init\.(\w+)\s*=\s*(\w+);", main_text))
+        expected = DEFAULTS | {
+            "NominalPrescaler": str(prescaler),
+            "NominalTimeSeg1": "13",
+            "NominalTimeSeg2": "2",
+            "MessageRAMOffset": str(start),
+            "StdFiltersNbr": str(std),
+            "ExtFiltersNbr": str(ext),
+            "RxFifo0ElmtsNbr": "16",
+            "TxFifoQueueElmtsNbr": str(tx),
+        }
+        for field, value in expected.items():
+            actual = config.get(field)
+            authored = ioc.get(f"{name}.{field}", DEFAULTS.get(field))
+            if actual != authored:
+                errors.append(f"{name} {field} .ioc/C mismatch ({authored} vs {actual})")
+            if actual != value:
+                errors.append(f"{name} {field} expected {value}, got {actual}")
+        try:
+            offset = int(config["MessageRAMOffset"])
+            words = (
+                int(config["StdFiltersNbr"])
+                + 2 * int(config["ExtFiltersNbr"])
+                + int(config["RxFifo0ElmtsNbr"]) * elements[config["RxFifo0ElmtSize"]]
+                + int(config["RxFifo1ElmtsNbr"]) * elements[config["RxFifo1ElmtSize"]]
+                + int(config["RxBuffersNbr"]) * elements[config["RxBufferSize"]]
+                + 2 * int(config["TxEventsNbr"])
+                + (int(config["TxBuffersNbr"]) + int(config["TxFifoQueueElmtsNbr"]))
+                * elements[config["TxElmtSize"]]
+            )
+        except (KeyError, ValueError):
+            errors.append(f"{name} message RAM layout cannot be computed")
+            continue
+        end = offset + words
+        ranges.append((offset, end, bus))
+        # The pinned HAL computes an exclusive end address and compares it
+        # with the address of the last word of the physical RAM.
+        if not 0 <= offset < end <= capacity - 1:
+            errors.append(f"{name} message RAM extent [{offset},{end}) exceeds HAL limit")
+
+    for index, (start, end, bus) in enumerate(ranges):
+        for other_start, other_end, other_bus in ranges[:index]:
+            if start < other_end and other_start < end:
+                errors.append(f"FDCAN{bus} message RAM overlaps FDCAN{other_bus}")
+    return ranges, errors
 
 
 def main() -> int:
-    text = MAIN.read_text(encoding="utf-8")
-    errors = []
-    ranges = []
-    expected = {
-        1: (500000, 6, 0, 1, 0),
-        2: (250000, 12, 512, 0, 1),
-        3: (500000, 6, 1024, 1, 0),
-    }
-    for bus, (bitrate, prescaler, offset, std_filters, ext_filters) in expected.items():
-        match = re.search(rf"static void MX_FDCAN{bus}_Init\(void\)\s*\{{(.*?)(?=\n/\*\*|\Z)", text, re.S)
-        if not match:
-            errors.append(f"FDCAN{bus} init not found")
-            continue
-        body = text[match.start():match.end()]
-        def value(name):
-            found = re.search(rf"hfdcan{bus}\.Init\.{name}\s*=\s*(\d+)(?:[Uu][Ll]?)?", body)
-            return int(found.group(1)) if found else None
-        if value("NominalPrescaler") != prescaler:
-            errors.append(f"FDCAN{bus} wrong prescaler for {bitrate}")
-        if value("NominalTimeSeg1") != 13 or value("NominalTimeSeg2") != 2 or value("NominalSyncJumpWidth") != 1:
-            errors.append(f"FDCAN{bus} timing differs from 16 TQ, SJW1")
-        if value("MessageRAMOffset") != offset:
-            errors.append(f"FDCAN{bus} unexpected message RAM offset {value('MessageRAMOffset')}")
-        if value("StdFiltersNbr") != std_filters or value("ExtFiltersNbr") != ext_filters:
-            errors.append(f"FDCAN{bus} filter counts differ from approved scoped configuration")
-        if value("RxFifo0ElmtsNbr") != 16:
-            errors.append(f"FDCAN{bus} unexpected RX FIFO capacity")
-        tx = value("TxFifoQueueElmtsNbr")
-        expected_tx = 8  # FDCAN1/3 normal mode with TX FIFO (firmware owner to approve)
-        if tx != expected_tx:
-            errors.append(f"FDCAN{bus} TX capacity {tx}, expected {expected_tx}")
-        # Current 8-byte RX/TX elements: std 1, ext 2, RX 18, TX 18 words each.
-        allocation = std_filters + 2 * ext_filters + 18 * 16 + 18 * tx
-        ranges.append((offset, offset + allocation, bus))
-
-    for index, (start, end, bus) in enumerate(sorted(ranges)):
-        if start < 0 or end > 2560:
-            errors.append(f"FDCAN{bus} message RAM extent [{start},{end}) outside 10 KiB")
-        if index and start < sorted(ranges)[index - 1][1]:
-            previous = sorted(ranges)[index - 1][2]
-            errors.append(f"FDCAN{bus} message RAM overlaps FDCAN{previous}")
+    ranges, errors = check(MAIN.read_text(encoding="utf-8"), IOC.read_text(encoding="utf-8"))
+    for start, end, bus in ranges:
         print(f"FDCAN{bus}: words [{start},{end})")
-    if errors:
-        for error in errors:
-            print(f"::error::{error}")
-        return 1
-    print("PASS: FDCAN timing and non-overlapping message RAM policy (source only)")
-    return 0
+    for error in errors:
+        print(f"::error::{error}")
+    if not errors:
+        print("PASS: FDCAN .ioc/C timing and non-overlapping message RAM")
+    return int(bool(errors))
 
 
 if __name__ == "__main__":

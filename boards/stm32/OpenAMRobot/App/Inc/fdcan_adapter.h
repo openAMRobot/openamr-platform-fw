@@ -65,9 +65,8 @@ typedef struct
  * 081h, TPDO 181h..481h, SDO 581h, heartbeat 701h and the other node-1 codes).
  * This is the proposed production filter for #65, firmware owner to approve.
  * FDCAN1 transmits only through fdcan_adapter_send_drive_frame().
- * FDCAN3 is a bus-monitoring receiver for diagnostics only. Its broad
- * 0x000..0x7FF standard range is deliberate because no exact filter list has
- * been approved; extended frames are rejected.
+ * FDCAN3 keeps its broad 0x000..0x7FF standard receive filter. It has a
+ * separate TX path restricted to CTL-017 RPDO2; extended frames are rejected.
  * FDCAN2 accepts only the specified extended Daly response ID. All queues are
  * statically owned by this adapter; there is no dynamic allocation.
  *
@@ -99,6 +98,10 @@ oamr_status_t fdcan_adapter_send_daly_request(const uint8_t data[FDCAN_ADAPTER_D
  * not in a recovery attempt). OVERFLOW when the hardware FIFO is full.
  * Success means queued by HAL; tx_complete / tx_aborted count the outcome. */
 oamr_status_t fdcan_adapter_send_drive_frame(const oamr_can_frame_t *frame);
+
+/* FDCAN3 accepts only a classical standard CTL-017 RPDO2 frame (0x310,
+ * three bytes). HAL admission and TX outcome never confirm device state. */
+oamr_status_t fdcan_adapter_send_aux_frame(const oamr_can_frame_t *frame);
 
 /* Free FDCAN1 TX FIFO slots, 0 while not started, bus-off or not in normal
  * mode with a TX FIFO. */
