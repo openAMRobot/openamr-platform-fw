@@ -68,7 +68,7 @@ endif()
 add_test(NAME test_zlac_backend COMMAND test_zlac_backend)
 
 foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
-        test_zd_output_integrity)
+        test_zd_output_integrity test_zd_readiness)
     add_executable(${t} ${t}.c)
     target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
     target_link_libraries(${t} PRIVATE oamr_drive_all)
