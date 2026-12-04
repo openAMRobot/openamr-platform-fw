@@ -39,7 +39,34 @@ static oamr_bs_status_t status;
 static oamr_bs_aux_t aux;
 static uint32_t reset_raw;
 static uint32_t reset_causes;
-static bool initialised;
+static volatile bool initialised;
+static oamr_drive_status_t drive_snapshot;
+
+#ifdef OAMR_BASE_UROS
+volatile uint32_t app_base_io_max_control_interval_ms;
+static uint32_t last_control_ms;
+
+void app_base_io_drive_service(void)
+{
+  if (!initialised)
+  {
+    return;
+  }
+  uint32_t now = HAL_GetTick();
+  uint32_t ticks = app_drive_counters()->ticks;
+  fdcan_adapter_poll(now);
+  app_drive_tick();
+  if (app_drive_counters()->ticks != ticks)
+  {
+    uint32_t interval = now - last_control_ms;
+    if (ticks != 0U && interval > app_base_io_max_control_interval_ms)
+    {
+      app_base_io_max_control_interval_ms = interval;
+    }
+    last_control_ms = now;
+  }
+}
+#endif
 
 /* Two clocks exist on this board: HAL_GetTick (drive, TF-Luna stamps,
  * status monotonic time) and TIM13 microseconds (MB7060 stamps). Ages are
@@ -85,7 +112,7 @@ static void fill_inputs(oamr_bs_inputs_t *in, uint64_t now)
   uint8_t i;
   (void)memset(in, 0, sizeof(*in));
   in->now_us = now;
-  in->drive = app_drive_status();
+  in->drive = &drive_snapshot;
   in->lift = &lift;
   in->command_timeout_ms = COMMAND_TIMEOUT_MS;
   in->reset.causes = reset_causes;
@@ -139,7 +166,7 @@ static bool t_open(void *ctx)
 static bool t_close(void *ctx)
 {
   (void)ctx;
-  return true;
+  return HAL_UART_AbortReceive(&huart3) == HAL_OK;
 }
 
 static size_t t_write(void *ctx, const uint8_t *buf, size_t len, uint8_t *err)
@@ -214,7 +241,10 @@ static void on_cmd_vel(float linear_mps, float angular_rps, void *ctx)
 {
   (void)ctx;
   /* The drive core judges the command; in PR 1 it stays disabled. */
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   (void)app_drive_set_command(linear_mps, angular_rps);
+  __set_PRIMASK(primask);
 }
 
 static oamr_uros_snapshot_t snap;
@@ -275,9 +305,9 @@ void app_base_io_init(uint32_t reset_flags)
     cfg.firmware_version = OAMR_FIRMWARE_VERSION;
     cfg.status_period_ms = 100U;  /* 10 Hz, I8 */
     cfg.aux_period_ms = 200U;     /* 5 Hz */
-    cfg.odom_period_ms = 20U;     /* 50 Hz, follows the drive tick */
+    cfg.odom_period_ms = 500U;    /* 2 Hz telemetry, independent of the drive tick */
     cfg.imu_period_ms = 0U;       /* no IMU on this board yet (H5) */
-    cfg.range_period_ms = 100U;
+    cfg.range_period_ms = 200U;   /* 5 Hz per sensor */
     cfg.ping_timeout_ms = 20;
     /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
      * the maxima and fields of view are not in the inputs and are left
@@ -295,6 +325,11 @@ void app_base_io_init(uint32_t reset_flags)
     (void)oamr_uros_app_init(&cfg, &tr);
   }
 #endif
+#ifdef OAMR_BASE_UROS
+  /* Drive and FDCAN polling preempt the XRCE thread. Let UART, CAN and
+   * SysTick interrupts preempt drive service. */
+  HAL_NVIC_SetPriority(PendSV_IRQn, (1U << __NVIC_PRIO_BITS) - 1U, 0U);
+#endif
   initialised = true;
 }
 
@@ -308,15 +343,24 @@ void app_base_io_poll(void)
     return;
   }
   now = io_now_us();
-  while (fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK)
+  for (uint32_t n = 0U; n < 16U &&
+       fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK; ++n)
   {
     (void)oamr_lift_link_rx(&lift, &frame, now);
   }
   oamr_lift_link_poll(&lift, now);
+#ifdef OAMR_BASE_UROS
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+#endif
+  drive_snapshot = *app_drive_status();
+#ifdef OAMR_BASE_UROS
+  __set_PRIMASK(primask);
+#endif
 
 #ifdef OAMR_BASE_UROS
   {
-    const oamr_drive_status_t *d = app_drive_status();
+    const oamr_drive_status_t *d = &drive_snapshot;
     uint8_t i;
     (void)memset(&snap, 0, sizeof(snap));
     snap.now_us = now;

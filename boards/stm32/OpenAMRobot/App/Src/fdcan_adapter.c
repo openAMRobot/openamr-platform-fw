@@ -476,7 +476,14 @@ void fdcan_adapter_rx_fifo0(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupts)
       ++count;
       continue;
     }
+#if defined(OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN_BUILD)
+    /* Option A maps the raw 32-bit capture tick into its extended drive clock.
+     * Keep genuine millisecond precision for comparisons to submission time. */
+    frame.timestamp_us = state->instance == FDCAN1 ?
+        (uint64_t)HAL_GetTick() * UINT64_C(1000) : fdcan_adapter_time_us();
+#else
     frame.timestamp_us = fdcan_adapter_time_us();
+#endif
     frame.id = header.Identifier;
     frame.id_type = header.IdType == FDCAN_EXTENDED_ID ?
                       OAMR_CAN_ID_EXTENDED : OAMR_CAN_ID_STANDARD;

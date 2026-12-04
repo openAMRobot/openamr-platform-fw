@@ -101,3 +101,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_fdcan_adapter.c")
         oamr_fdcan_recovery
     )
 endif()
+
+oamr_add_can_test(test_app_drive_can test_app_drive_can.c
+    "${OAMR_CAN_ROOT}/boards/stm32/OpenAMRobot/App/Src/app_drive_can.c"
+    "${OAMR_CAN_ROOT}/firmware/transport/src/can_tx_queue.c")
+target_include_directories(test_app_drive_can PRIVATE "${OAMR_CAN_ROOT}/firmware/canopen/include")
+target_compile_definitions(test_app_drive_can PRIVATE OAMR_TEST_DRIVE_CAN=1)
+target_link_libraries(test_app_drive_can PRIVATE oamr_fdcan_recovery)

@@ -22,6 +22,11 @@ extern "C" {
 
 void app_base_io_init(uint32_t reset_flags);
 void app_base_io_poll(void);
+#ifdef OAMR_BASE_UROS
+/* Called from PendSV, with higher-priority UART and CAN interrupts enabled. */
+void app_base_io_drive_service(void);
+extern volatile uint32_t app_base_io_max_control_interval_ms;
+#endif
 
 /* USART3 callbacks; only used with OAMR_BASE_UROS. */
 void app_base_io_uart_rx(UART_HandleTypeDef *huart);

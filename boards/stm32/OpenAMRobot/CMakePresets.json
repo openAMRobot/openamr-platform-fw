@@ -64,6 +64,20 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "OAMR_DRIVE_PROFILE": "zd_pwm_encoder"
             }
+        },
+        {
+            "name": "zltech_canopen-micro-ROS-Release",
+            "inherits": "zltech_canopen-Release",
+            "cacheVariables": {
+                "OAMR_BASE_UROS": "ON"
+            }
+        },
+        {
+            "name": "zd_pwm_encoder-micro-ROS-Release",
+            "inherits": "zd_pwm_encoder-Release",
+            "cacheVariables": {
+                "OAMR_BASE_UROS": "ON"
+            }
         }
     ],
     "buildPresets": [
@@ -94,6 +108,14 @@
         {
             "name": "zd_pwm_encoder-Release",
             "configurePreset": "zd_pwm_encoder-Release"
+        },
+        {
+            "name": "zltech_canopen-micro-ROS-Release",
+            "configurePreset": "zltech_canopen-micro-ROS-Release"
+        },
+        {
+            "name": "zd_pwm_encoder-micro-ROS-Release",
+            "configurePreset": "zd_pwm_encoder-micro-ROS-Release"
         }
     ]
 }

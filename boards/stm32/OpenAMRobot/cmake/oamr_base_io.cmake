@@ -28,6 +28,13 @@ if(NOT OAMR_GIT_DESCRIBE)
     set(OAMR_GIT_DESCRIBE "unknown")
 endif()
 
+set(OAMR_USART3_LAB_BAUD "115200" CACHE STRING "USART3 ST-LINK VCP baud rate")
+if(NOT OAMR_USART3_LAB_BAUD MATCHES "^[1-9][0-9]+$")
+    message(FATAL_ERROR "OAMR_USART3_LAB_BAUD must be a positive decimal baud rate")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    OAMR_USART3_LAB_BAUD=${OAMR_USART3_LAB_BAUD})
+
 option(OAMR_BASE_UROS "micro-ROS node on USART3 (replaces the diagnostics stream)" OFF)
 set(OAMR_UROS_DIR "" CACHE PATH "Output directory of tools/uros/build_libmicroros.sh")
 if(OAMR_BASE_UROS)

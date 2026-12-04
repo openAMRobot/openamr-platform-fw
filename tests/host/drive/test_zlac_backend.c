@@ -553,6 +553,10 @@ static void bus_off_and_recovery(void)
     CHECK(fault_calls[OAMR_DRIVE_FAULT_BUS_RECOVERED] == 1u);
     CHECK(st->state == OAMR_DRIVE_STATE_DISABLED); /* until read-back matches again */
     run_ticks(200, true, 0.3f, 0.0f);
+    CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+    CHECK(count_nonzero_rpdo(mark) == 0u);
+    CHECK(oamr_zlac_backend_reconfigure(&zb, now));
+    run_ticks(200, true, 0.3f, 0.0f);
     CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
 }
 

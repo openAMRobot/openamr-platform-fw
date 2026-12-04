@@ -138,6 +138,10 @@ static void handle_faults(oamr_drive_control_t *control)
             report.kind == OAMR_DRIVE_FAULT_BUS_RECOVERED ||
             report.kind == OAMR_DRIVE_FAULT_BUS_OFF) {
             oamr_odometry_reset_reference(&control->odometry);
+            if (control->build_profile == OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN &&
+                control->command_us <= report.at_us) {
+                oamr_drive_control_invalidate_command(control);
+            }
         }
         if (control->hooks != NULL && control->hooks->report_fault != NULL) {
             control->hooks->report_fault(control->hooks->ctx, &report);
@@ -163,12 +167,80 @@ static void update_odometry(oamr_drive_control_t *control)
     control->status.odometry_valid = control->odometry.have_reference;
 }
 
+static uint32_t control_inhibit(const oamr_drive_control_t *control,
+                                const oamr_drive_backend_state_t *backend_state, uint64_t now_us)
+{
+    uint32_t inhibit = control->config_inhibit | backend_state->inhibit;
+    if (control->hooks == NULL) {
+        inhibit |= OAMR_DRIVE_INHIBIT_NO_PROVIDER;
+    }
+    if (!control->have_command || control->hooks == NULL ||
+        control->hooks->command_fresh == NULL ||
+        !control->hooks->command_fresh(control->hooks->ctx, control->command_us, now_us)) {
+        inhibit |= OAMR_DRIVE_INHIBIT_COMMAND;
+    }
+
+    return inhibit;
+}
+
+static oamr_drive_permit_t control_permit(const oamr_drive_control_t *control,
+                                         const oamr_drive_backend_state_t *backend_state,
+                                         const oamr_wheel_speeds_t *wheels, uint32_t inhibit,
+                                         uint64_t now_us)
+{
+    oamr_drive_safety_view_t view;
+    oamr_drive_permit_t permit = OAMR_DRIVE_PERMIT_DENIED;
+
+    if (control->hooks != NULL && control->hooks->permit != NULL) {
+        (void)memset(&view, 0, sizeof(view));
+        view.now_us = now_us;
+        view.inhibit = inhibit;
+        view.readback_all_match = backend_state->readback == OAMR_DRIVE_READBACK_MATCH;
+        view.heartbeat_alive = backend_state->heartbeat_alive;
+        view.heartbeat_age_us = backend_state->heartbeat_age_us;
+        view.nmt_state = backend_state->nmt_state;
+        view.statusword = backend_state->statusword;
+        view.statusword_valid = backend_state->statusword_valid;
+        view.cia402_state = backend_state->cia402_state;
+        view.bus_off = backend_state->bus_off;
+        view.left_feedback_valid = backend_state->left.valid;
+        view.right_feedback_valid = backend_state->right.valid;
+        view.left_target_rad_s = wheels->left_rad_s;
+        view.right_target_rad_s = wheels->right_rad_s;
+        permit = control->hooks->permit(control->hooks->ctx, &view);
+        if (permit != OAMR_DRIVE_PERMIT_GRANTED) {
+            permit = OAMR_DRIVE_PERMIT_DENIED;
+        }
+    }
+    return permit;
+}
+
+bool oamr_drive_control_target_allowed(const oamr_drive_control_t *control, uint64_t now_us)
+{
+    oamr_drive_backend_state_t backend_state = {0};
+
+    if (control == NULL || !control->initialised ||
+        control->backend.ops->read_state(control->backend.ctx, now_us, &backend_state) !=
+            OAMR_STATUS_OK) {
+        return false;
+    }
+    uint32_t inhibit = control_inhibit(control, &backend_state, now_us);
+    return inhibit == 0u &&
+           control_permit(control, &backend_state, &control->status.sent, inhibit, now_us) ==
+               OAMR_DRIVE_PERMIT_GRANTED;
+}
+
+void oamr_drive_control_invalidate_command(oamr_drive_control_t *control)
+{
+    control->have_command = false;
+    control->previous = zero_twist;
+}
+
 oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t now_us)
 {
     const oamr_drive_backend_ops_t *ops;
     oamr_drive_status_t *st;
     oamr_drive_backend_state_t backend_state;
-    oamr_drive_safety_view_t view;
     oamr_twist_t target = zero_twist;
     oamr_twist_t limited = zero_twist;
     oamr_twist_t shadow_limited = zero_twist;
@@ -204,15 +276,7 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
     (void)ops->read_state(control->backend.ctx, now_us, &backend_state);
     update_odometry(control);
 
-    inhibit = control->config_inhibit | backend_state.inhibit;
-    if (control->hooks == NULL) {
-        inhibit |= OAMR_DRIVE_INHIBIT_NO_PROVIDER;
-    }
-    if (!control->have_command || control->hooks == NULL ||
-        control->hooks->command_fresh == NULL ||
-        !control->hooks->command_fresh(control->hooks->ctx, control->command_us, now_us)) {
-        inhibit |= OAMR_DRIVE_INHIBIT_COMMAND;
-    }
+    inhibit = control_inhibit(control, &backend_state, now_us);
 
     /* Two ramps from the same shaping. The status ramp ("shadow") follows the
      * command as if the drive were enabled, so the status shows what the
@@ -257,27 +321,7 @@ oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t no
         st->wheel_scaled += 1u;
     }
 
-    if (control->hooks != NULL && control->hooks->permit != NULL) {
-        (void)memset(&view, 0, sizeof(view));
-        view.now_us = now_us;
-        view.inhibit = inhibit;
-        view.readback_all_match = backend_state.readback == OAMR_DRIVE_READBACK_MATCH;
-        view.heartbeat_alive = backend_state.heartbeat_alive;
-        view.heartbeat_age_us = backend_state.heartbeat_age_us;
-        view.nmt_state = backend_state.nmt_state;
-        view.statusword = backend_state.statusword;
-        view.statusword_valid = backend_state.statusword_valid;
-        view.cia402_state = backend_state.cia402_state;
-        view.bus_off = backend_state.bus_off;
-        view.left_feedback_valid = backend_state.left.valid;
-        view.right_feedback_valid = backend_state.right.valid;
-        view.left_target_rad_s = wheels.left_rad_s;
-        view.right_target_rad_s = wheels.right_rad_s;
-        permit = control->hooks->permit(control->hooks->ctx, &view);
-        if (permit != OAMR_DRIVE_PERMIT_GRANTED) {
-            permit = OAMR_DRIVE_PERMIT_DENIED;
-        }
-    }
+    permit = control_permit(control, &backend_state, &wheels, inhibit, now_us);
     if (permit == OAMR_DRIVE_PERMIT_GRANTED && inhibit != 0u) {
         st->permit_overridden += 1u;
     }

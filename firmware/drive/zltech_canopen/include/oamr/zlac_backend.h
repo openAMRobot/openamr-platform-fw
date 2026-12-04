@@ -17,8 +17,8 @@
  *     different, each followed by an upload of the same object; before the
  *     first write an NMT enter-pre-operational (000h, 80h node) if the drive
  *     reports operational (CiA 301: PDO mapping is written pre-operational);
- *   - with start_drive_nmt on: NMT start remote node (000h, 01h node) once a
- *     full read-back cycle is MATCH.
+ *   - with start_drive_nmt on: NMT start remote node (000h, 01h node) after a
+ *     full read-back cycle is MATCH, then wait for an operational heartbeat.
  * It never sends a controlword (6040h), any other NMT command, a store
  * (2010h) or a target other than the RPDO. The CiA 402 enable transition
  * and the reaction to link loss are lane H, behind oamr/drive_safety_hooks.h.
@@ -86,8 +86,12 @@ typedef struct {
     uint64_t heartbeat_timeout_us; /* consumer timeout. TODO(Evans): D-24 proposes 300 ms */
     uint64_t feedback_max_age_us;  /* TPDO age limit. TODO(Evans): proposed 3 x 20 ms */
     float max_feedback_rpm;        /* |606Ch| above this is implausible. Proposed 1100 */
+    /* For SDO and NMT, success means acceptance by the CAN controller
+     * (or simulated bus in tests). A software queue alone is insufficient. */
     oamr_co_send_fn send;
     void *send_ctx;
+    /* Optional clock sample immediately after the controller accepts NMT. */
+    uint64_t (*submission_us)(void *ctx);
     /* Options (firmware owner to approve), off when zeroed. */
     bool configure_drive; /* write differing owner-valued entries, read each back */
     bool start_drive_nmt; /* NMT start remote node after a full read-back MATCH */
@@ -98,13 +102,17 @@ typedef struct {
 typedef enum {
     OAMR_ZLAC_CFG_READING = 0, /* waiting for a full read-back cycle */
     OAMR_ZLAC_CFG_WRITING,     /* downloads with read-back in progress */
-    OAMR_ZLAC_CFG_STARTED,     /* read-back MATCH; NMT start sent if enabled */
+    OAMR_ZLAC_CFG_OPERATIONAL, /* fresh heartbeat after accepted NMT start */
     OAMR_ZLAC_CFG_FAILED,      /* a write or its read-back failed, or a mismatch
                                   that cannot be written; until reconfigure() */
     OAMR_ZLAC_CFG_HELD         /* drive restart or bus-off recovery seen: read-back
                                   runs and reports, no write and no NMT start until
                                   oamr_zlac_backend_reconfigure() (recovery is the
-                                  owner's decision, lane H) */
+                                  owner's decision, lane H) */,
+    OAMR_ZLAC_CFG_CONFIG_VERIFIED, /* full read-back MATCH */
+    OAMR_ZLAC_CFG_START_SUBMITTED, /* controller accepted NMT start */
+    OAMR_ZLAC_CFG_START_TIMEOUT,
+    OAMR_ZLAC_CFG_WAIT_PREOP
 } oamr_zlac_cfg_phase_t;
 
 #define OAMR_ZLAC_MAX_WRITE_STEPS 48u
@@ -127,6 +135,10 @@ typedef struct {
     uint64_t sent_us;
     uint8_t write_rounds; /* write rounds in this configuration (at most 1) */
     uint32_t decided_cycle;
+    uint64_t nmt_window_us;
+    uint64_t nmt_attempt_us;
+    uint64_t nmt_submitted_us;
+    uint8_t nmt_attempts;
     /* Counters and the last failure, for the status line. */
     uint32_t downloads_sent;
     uint32_t downloads_ok;
@@ -148,6 +160,9 @@ typedef struct {
 #define OAMR_ZLAC_CFG_FAIL_NOT_WRITABLE 4u /* mismatch on an entry with no owner value */
 #define OAMR_ZLAC_CFG_FAIL_TX 5u           /* send failed after sdo_retries */
 #define OAMR_ZLAC_CFG_FAIL_STEPS 6u        /* write list longer than the step table */
+
+#define OAMR_ZLAC_CFG_FAIL_START_CONFIRM 7u
+#define OAMR_ZLAC_CFG_FAIL_PREOP_CONFIRM 8u
 
 #define OAMR_ZLAC_FAULT_QUEUE 8u
 
@@ -188,7 +203,8 @@ typedef struct {
     oamr_co_hb_consumer_t hb;
     oamr_co_hb_class_t hb_class;
     bool hb_was_alive;
-    bool hb_seen_once;
+    uint64_t session_us;
+    uint32_t session_generation;
     uint32_t bootups_seen;
     oamr_drive_readback_state_t readback;
     oamr_zlac_pin_report_t pin_reports[OAMR_ZLAC_PINNED_MAX];
@@ -231,7 +247,8 @@ typedef struct {
 extern const oamr_drive_backend_ops_t oamr_zlac_backend_ops;
 
 /* Feed every frame received on the drive bus. Returns true if it was one of
- * the backend's frames (used or rejected). */
+ * the backend's frames (used or rejected). now_us is the capture timestamp
+ * in the same clock domain as poll(). */
 bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *backend, const oamr_co_frame_t *frame,
                                 uint64_t now_us);
 

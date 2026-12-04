@@ -6,11 +6,8 @@
  * CAN1 glue for the drive backend.
  *
  * Receive goes through fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1).
- * Transmit: app_drive_can_send() puts the frame on a bounded TX queue
- * (oamr/can_tx_queue.h, 16 frames); app_drive_can_flush() hands queued frames
- * to the output adapter while it reports free slots. A full queue refuses
- * the frame and counts it. While FDCAN1 is bus-off every queued frame is
- * dropped and counted (no stale command after recovery).
+ * Commissioning requests are accepted synchronously by the adapter.
+ * Wheel targets use a single replaceable slot with a control-period lifetime.
  *
  * Output adapter, chosen at build time:
  *   - default: fdcan_adapter_send_drive_frame() on FDCAN1 (normal mode, TX
@@ -33,14 +30,17 @@ extern "C" {
 
 void app_drive_can_init(void);
 
-/* oamr_co_send_fn for the backend. ctx unused. Queues the frame. */
+/* oamr_co_send_fn for the backend. ctx points to the current control tick timestamp. */
 bool app_drive_can_send(void *ctx, const oamr_co_frame_t *frame);
 
 /* Submit queued frames to the output adapter (call once per main loop). */
-void app_drive_can_flush(void);
+void app_drive_can_flush(uint64_t now_us, bool allowed);
+bool app_drive_can_has_nonzero(void);
+void app_drive_can_new_session(void);
+void app_drive_can_stop(void);
 
 /* Next received CAN1 standard frame; false when the queue is empty. */
-bool app_drive_can_receive(oamr_co_frame_t *frame);
+bool app_drive_can_receive(oamr_co_frame_t *frame, uint32_t *capture_ms);
 
 /* FDCAN1 bus-off as seen by the adapter. */
 bool app_drive_can_bus_off(void);
@@ -49,7 +49,6 @@ bool app_drive_can_tx_possible(void);
 bool app_drive_can_no_output(void);
 uint32_t app_drive_can_tx_blocked(void);
 uint32_t app_drive_can_tx_errors(void);
-const oamr_can_tx_counters_t *app_drive_can_tx_counters(void);
 const oamr_can_tx_record_t *app_drive_can_record(void);
 
 #ifdef __cplusplus

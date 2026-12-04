@@ -16,7 +16,7 @@ typedef enum {
 } HAL_StatusTypeDef;
 
 typedef struct {
-    uint32_t reserved;
+    uint32_t TXBRP;
 } FDCAN_GlobalTypeDef;
 
 typedef struct {
@@ -102,7 +102,12 @@ typedef struct {
     uint32_t RxErrorCnt;
 } FDCAN_ErrorCountersTypeDef;
 
+#ifdef OAMR_TEST_DRIVE_CAN
+extern FDCAN_GlobalTypeDef fake_fdcan1;
+#define FDCAN1 (&fake_fdcan1)
+#else
 #define FDCAN1 ((FDCAN_GlobalTypeDef *)(uintptr_t)UINT32_C(0x1001))
+#endif
 #define FDCAN2 ((FDCAN_GlobalTypeDef *)(uintptr_t)UINT32_C(0x1002))
 #define FDCAN3 ((FDCAN_GlobalTypeDef *)(uintptr_t)UINT32_C(0x1003))
 
@@ -203,6 +208,8 @@ HAL_StatusTypeDef HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef *hfdcan,
 HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(
     FDCAN_HandleTypeDef *hfdcan, const FDCAN_TxHeaderTypeDef *header,
     const uint8_t *data);
+uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *hfdcan);
+HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *hfdcan, uint32_t mask);
 uint32_t HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef *hfdcan);
 
 #ifdef __cplusplus

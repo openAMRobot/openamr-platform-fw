@@ -1,16 +1,24 @@
 name: Firmware STM32H723 build
 
-# Runs only where the STM32 project exists (boards/stm32/). Workflow edits are exercised
-# by the next pull request that touches boards/stm32/, or manually on such a branch.
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "boards/stm32/**"
+      - "boards/**"
+      - "firmware/**"
+      - "cmake/**"
+      - "tools/ci/**"
+      - "tools/uros/**"
+      - ".github/workflows/firmware-stm32.yml"
   push:
     branches: [main]
     paths:
-      - "boards/stm32/**"
+      - "boards/**"
+      - "firmware/**"
+      - "cmake/**"
+      - "tools/ci/**"
+      - "tools/uros/**"
+      - ".github/workflows/firmware-stm32.yml"
 
 permissions:
   contents: read
@@ -47,7 +55,7 @@ jobs:
 
       - name: No compiler warnings in project code
         run: |
-          if grep -E '(Core|firmware)/[^:]*:[0-9]+:[0-9]+: warning:' build.log; then
+          if grep -E '(Core|App/Src|firmware)/[^:]*:[0-9]+:[0-9]+: warning:' build.log; then
             echo "::error::Compiler warnings in project code (vendored Drivers are not checked)"
             exit 1
           fi
@@ -79,4 +87,100 @@ jobs:
             boards/stm32/OpenAMRobot/build/${{ matrix.preset }}/OpenAMRobot.elf
             boards/stm32/OpenAMRobot/build/${{ matrix.preset }}/OpenAMRobot.map
             boards/stm32/OpenAMRobot/build.log
+          if-no-files-found: error
+
+  board-matrix:
+    name: Select STM32 board profiles
+    runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - id: images
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+
+          profiles = ["zltech_canopen"]
+          if Path("boards/stm32/OpenAMRobot/App/Src/app_drive_zd.c").is_file():
+              profiles.append("zd_pwm_encoder")
+          images = [
+              {"profile": profile, "preset": profile + suffix, "uros": uros}
+              for profile in profiles
+              for suffix, uros in [("-Release", False), ("-micro-ROS-Release", True)]
+          ]
+          print("images=" + json.dumps(images))
+          PY
+
+  board-release:
+    name: STM32H723 ${{ matrix.preset }}
+    needs: board-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.board-matrix.outputs.images) }}
+    env:
+      PRESET: ${{ matrix.preset }}
+      PROFILE: ${{ matrix.profile }}
+      BOARD: boards/stm32/OpenAMRobot
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Arm GNU toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi=15:13.2.rel1-2 binutils-arm-none-eabi=2.42-1ubuntu1+23 libnewlib-arm-none-eabi=4.4.0.20231231-2 cmake ninja-build python3-venv libstdc++-arm-none-eabi-dev
+      - name: Build pinned micro-ROS library
+        if: matrix.uros
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uros-venv"
+          source "$RUNNER_TEMP/uros-venv/bin/activate"
+          pip install 'empy==3.3.4' catkin_pkg lark colcon-common-extensions
+          if [[ "$PROFILE" == zd_pwm_encoder ]]; then
+            export OAMR_UROS_META=colcon-zd.meta
+          fi
+          tools/uros/build_libmicroros.sh "$RUNNER_TEMP/libmicroros"
+      - name: Build release and collect evidence
+        run: |
+          cd "$BOARD"
+          mkdir -p "build/$PRESET"
+          cd "build/$PRESET"
+          (
+            cmake --preset "$PRESET" -S ../.. -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              -DOAMR_UROS_DIR="$RUNNER_TEMP/libmicroros" &&
+            cmake --build . --parallel
+          ) 2>&1 | tee build.log
+          if grep -E '(Core|App/Src|firmware)/[^:]*:[0-9]+:[0-9]+: warning:' build.log; then
+            exit 1
+          fi
+          sha256sum OpenAMRobot.elf OpenAMRobot.map > SHA256SUMS
+          arm-none-eabi-size OpenAMRobot.elf | tee size.txt >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$PRESET" > preset.txt
+          {
+            git rev-parse HEAD
+            arm-none-eabi-gcc --version
+            arm-none-eabi-ld --version
+            cmake --version
+            ninja --version
+          } > toolchain.txt
+      - name: Verify release profile and memory
+        run: |
+          python3 tools/ci/test_check_stm32_release.py
+          python3 tools/ci/check_stm32_release.py "$PROFILE" "$BOARD/build/$PRESET"
+          python3 tools/ci/check_stm32_memory.py --profile retained "$BOARD/build/$PRESET/OpenAMRobot.elf"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stm32h723-${{ matrix.preset }}
+          path: |
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/OpenAMRobot.elf
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/OpenAMRobot.map
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/SHA256SUMS
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/build.log
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/size.txt
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/compile_commands.json
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/preset.txt
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/toolchain.txt
           if-no-files-found: error

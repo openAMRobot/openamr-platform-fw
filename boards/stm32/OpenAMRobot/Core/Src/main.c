@@ -288,8 +288,10 @@ int main(void)
   {
     sensor_dma_poll(HAL_GetTick());
     mb7060_sensor_poll();
+#ifndef OAMR_BASE_UROS
     fdcan_adapter_poll(HAL_GetTick());
     app_drive_tick();
+#endif
     app_base_io_poll();
     (void)fault_reporter_poll(&fault_reporter);
     if (!app_base_io_owns_usart3())
@@ -872,6 +874,9 @@ static void MX_USART3_UART_Init(void)
 {
   huart3.Instance = USART3;
   huart3.Init.BaudRate = 115200;
+  /* USER CODE BEGIN USART3_Init 1 */
+  huart3.Init.BaudRate = OAMR_USART3_LAB_BAUD;
+  /* USER CODE END USART3_Init 1 */
   huart3.Init.WordLength = UART_WORDLENGTH_8B;
   huart3.Init.StopBits = UART_STOPBITS_1;
   huart3.Init.Parity = UART_PARITY_NONE;

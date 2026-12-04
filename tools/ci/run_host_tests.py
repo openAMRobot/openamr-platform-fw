@@ -97,7 +97,9 @@ def resolve_build_root(value: str | os.PathLike[str]) -> Path:
     for candidate in (build_root, *build_root.parents):
         if candidate == ROOT or not candidate.is_dir():
             continue
-        if (candidate / "CMakeLists.txt").is_file() or (candidate / ".git").exists():
+        git = candidate / ".git"
+        if ((candidate / "CMakeLists.txt").is_file() or git.is_file() or
+                (git / "HEAD").is_file()):
             raise RunnerError(f"--build-dir must not be a source directory: {candidate}")
     return build_root
 

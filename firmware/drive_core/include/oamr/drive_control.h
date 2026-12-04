@@ -126,6 +126,10 @@ oamr_status_t oamr_drive_control_set_command(oamr_drive_control_t *control,
                                              const oamr_twist_t *command, uint64_t stamp_us);
 
 /* One control tick. */
+/* Recheck the live backend and safety hooks before releasing a deferred target. */
+bool oamr_drive_control_target_allowed(const oamr_drive_control_t *control, uint64_t now_us);
+void oamr_drive_control_invalidate_command(oamr_drive_control_t *control);
+
 oamr_status_t oamr_drive_control_tick(oamr_drive_control_t *control, uint64_t now_us);
 
 const oamr_drive_status_t *oamr_drive_control_status(const oamr_drive_control_t *control);

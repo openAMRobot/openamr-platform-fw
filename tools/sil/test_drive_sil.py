@@ -339,7 +339,7 @@ def test_tick_timing(world):
 # hooks profile is test-only and never sends a controlword: the emulated
 # drive stays not enabled, so targets on the bus do not turn the wheels.
 
-CFG_READING, CFG_WRITING, CFG_STARTED, CFG_FAILED, CFG_HELD = 0, 1, 2, 3, 4
+CFG_READING, CFG_WRITING, CFG_OPERATIONAL, CFG_FAILED, CFG_HELD = 0, 1, 2, 3, 4
 
 
 class OptNode(Node):
@@ -386,7 +386,7 @@ FULL = ["--configure", "--start-nmt", "--test-rulings"]
 @pytest.mark.parametrize("optworld", [{"args": FULL}], indirect=True)
 def test_factory_drive_configured_then_nmt_start(optworld):
     node, emu, rec = optworld
-    st = wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    st = wait_for(lambda s: s["cfg"] == CFG_OPERATIONAL, node, timeout=15.0)
     assert st["readback"] == RB_MATCH
     assert st["nmt_start"] == 1 and st["dl_ok"] == st["verify_ok"] > 0
     assert emu.nmt_state == 0x05
@@ -423,7 +423,7 @@ def test_options_off_send_no_download_or_nmt(optworld):
 @pytest.mark.parametrize("optworld", [{"args": FULL}], indirect=True)
 def test_restart_holds_until_reconfigure(optworld):
     node, emu, rec = optworld
-    wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    wait_for(lambda s: s["cfg"] == CFG_OPERATIONAL, node, timeout=15.0)
     dl_before = len(downloads(rec))
     emu.power_cycle()
     wait_for(lambda s: s["cfg"] == CFG_HELD, node, timeout=5.0)
@@ -434,7 +434,7 @@ def test_restart_holds_until_reconfigure(optworld):
     assert emu.nmt_state == 0x7F
     assert len(downloads(rec)) == dl_before  # nothing re-written while held
     node.send("reconfigure")
-    st = wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    st = wait_for(lambda s: s["cfg"] == CFG_OPERATIONAL, node, timeout=15.0)
     assert st["nmt_start"] == 2 and emu.nmt_state == 0x05
 
 
@@ -450,7 +450,7 @@ def test_write_abort_fails_without_start(optworld):
 @pytest.mark.parametrize("optworld", [{"args": FULL, "hooks": "test-grant"}], indirect=True)
 def test_test_grant_passes_targets_only_without_inhibit(optworld):
     node, emu, rec = optworld
-    wait_for(lambda s: s["cfg"] == CFG_STARTED, node, timeout=15.0)
+    wait_for(lambda s: s["cfg"] == CFG_OPERATIONAL, node, timeout=15.0)
     wait_for(lambda s: s["inhibit"] & FEEDBACK == 0, node, timeout=5.0)
     node.command_for(0.2, 0.0, 0.5)
     st = node.last()
