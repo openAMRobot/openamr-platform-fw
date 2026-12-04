@@ -154,6 +154,13 @@ static bool fdcan_adapter_start_bus(fdcan_adapter_state_t *state)
   {
     return false;
   }
+  /* RX timestamp counter, configured while the peripheral is READY (before
+   * start and again after every recovery stop). */
+  if ((HAL_FDCAN_ConfigTimestampCounter(state->handle, FDCAN_TIMESTAMP_PRESC_16) != HAL_OK) ||
+      (HAL_FDCAN_EnableTimestampCounter(state->handle, FDCAN_TIMESTAMP_INTERNAL) != HAL_OK))
+  {
+    return false;
+  }
   if (HAL_FDCAN_Start(state->handle) != HAL_OK)
   {
     return false;
@@ -439,10 +446,38 @@ bool fdcan_adapter_diagnostics(fdcan_adapter_bus_t bus,
   return true;
 }
 
+/* Microseconds per timestamp counter unit from the nominal bit timing:
+ * bit time = prescaler x (1 + seg1 + seg2) kernel clocks. 0 when unset. */
+static uint32_t fdcan_adapter_timestamp_unit_us(const FDCAN_HandleTypeDef *handle)
+{
+  uint64_t clocks = (uint64_t)handle->Init.NominalPrescaler *
+                    (1U + handle->Init.NominalTimeSeg1 + handle->Init.NominalTimeSeg2) *
+                    FDCAN_ADAPTER_TIMESTAMP_BITS_PER_UNIT;
+
+  return (uint32_t)((clocks * UINT64_C(1000000)) / FDCAN_ADAPTER_KERNEL_CLOCK_HZ);
+}
+
+/* Capture time of a frame whose RX timestamp is rx_stamp, given the counter
+ * value and monotonic time read together in this interrupt. A frame received
+ * after that read (difference in the upper half of the 16-bit range) is dated
+ * at the interrupt time; ages up to half the wrap period (1.05 s at
+ * 500 kbit/s) are therefore exact. */
+static uint64_t fdcan_adapter_capture_us(uint64_t irq_us, uint16_t irq_counter,
+                                         uint32_t rx_stamp, uint32_t unit_us)
+{
+  uint16_t units = (uint16_t)(irq_counter - (uint16_t)rx_stamp);
+  uint64_t age_us = (units < UINT16_C(0x8000)) ? ((uint64_t)units * unit_us) : 0U;
+
+  return (age_us < irq_us) ? (irq_us - age_us) : 1U;
+}
+
 void fdcan_adapter_rx_fifo0(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupts)
 {
   fdcan_adapter_state_t *state = fdcan_adapter_from_handle(hfdcan);
   size_t count = 0U;
+  uint64_t irq_us;
+  uint16_t irq_counter;
+  uint32_t unit_us;
 
   if ((state == NULL) || !state->diagnostics.started)
   {
@@ -458,9 +493,14 @@ void fdcan_adapter_rx_fifo0(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupts)
   {
     fdcan_adapter_increment(&state->diagnostics.rx_fifo_overflows);
   }
+  /* Read the counter and the monotonic clock together, once per interrupt;
+   * every frame is dated back from here by its own RX timestamp. */
+  irq_counter = HAL_FDCAN_GetTimestampCounter(state->handle);
+  irq_us = app_monotonic_us();
+  unit_us = fdcan_adapter_timestamp_unit_us(state->handle);
 
   /* Drain on full/lost as well as new-message events. Bound HAL work per
-   * callback; another pending RX interrupt drains the rest. */
+   * callback to the hardware FIFO depth. */
   while ((count < FDCAN_ADAPTER_POLL_LIMIT) &&
          (HAL_FDCAN_GetRxFifoFillLevel(state->handle, FDCAN_RX_FIFO0) > 0U))
   {
@@ -488,7 +528,8 @@ void fdcan_adapter_rx_fifo0(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupts)
       ++count;
       continue;
     }
-    frame.timestamp_us = app_monotonic_us();
+    frame.timestamp_us = fdcan_adapter_capture_us(irq_us, irq_counter, header.RxTimestamp,
+                                                  unit_us);
     frame.id = header.Identifier;
     frame.id_type = header.IdType == FDCAN_EXTENDED_ID ?
                       OAMR_CAN_ID_EXTENDED : OAMR_CAN_ID_STANDARD;

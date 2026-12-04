@@ -14,7 +14,18 @@ extern "C" {
 #include <stdint.h>
 
 #define FDCAN_ADAPTER_RX_QUEUE_CAPACITY 8U
-#define FDCAN_ADAPTER_POLL_LIMIT 8U
+/* Frames taken from the hardware RX FIFO per interrupt: the whole 16-element
+ * FIFO0 of every bus (main.c RxFifo0ElmtsNbr), so no frame waits in hardware
+ * for the next interrupt. Bounded: at most this many HAL reads per call. */
+#define FDCAN_ADAPTER_POLL_LIMIT 16U
+/* FDCAN kernel clock (.ioc RCC.FDCANFreq_Value, PLL source) and the RX
+ * timestamp counter prescaler: one counter unit is 16 nominal bit times
+ * (32 us at 500 kbit/s, 64 us at 250 kbit/s; the 16-bit counter wraps after
+ * 2.1 s and 4.2 s). Frame capture time = interrupt time minus the counter
+ * difference between the frame's RX timestamp and the counter value read in
+ * the interrupt. */
+#define FDCAN_ADAPTER_KERNEL_CLOCK_HZ UINT32_C(48000000)
+#define FDCAN_ADAPTER_TIMESTAMP_BITS_PER_UNIT 16U
 
 #define FDCAN_ADAPTER_DALY_RX_ID UINT32_C(0x18104001)
 #define FDCAN_ADAPTER_DALY_TX_ID UINT32_C(0x18100140)
@@ -82,7 +93,9 @@ bool fdcan_adapter_init(void);
 void fdcan_adapter_poll(uint64_t now_ms);
 
 /* Pop one copied Classical CAN frame in application context. The queue holds
- * raw frames only; no Daly/CANopen decoding is performed here. */
+ * raw frames only; no Daly/CANopen decoding is performed here. timestamp_us
+ * is the capture time on the bus (FDCAN RX timestamp) in the app_monotonic_us
+ * base, not the time the interrupt or the application handled the frame. */
 oamr_status_t fdcan_adapter_receive(fdcan_adapter_bus_t bus,
                                     oamr_can_frame_t *frame);
 
