@@ -70,6 +70,7 @@ target_include_directories(oamr_sensor_bridge PUBLIC
 )
 
 include(cmake/oamr_drive_profile.cmake)
+include(cmake/oamr_build_manifest.cmake)
 
 set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/STM32H723xG_flash.ld"

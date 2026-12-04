@@ -32,8 +32,7 @@
  */
 static const oamr_drive_control_config_t robot_config = {
     .configured_profile = OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN,
-    /* Option A geometry: oamr/zlac_profile_geometry.h (track 0.46 m, the
-     * owner's measured lab track; loaded radius 0.098 m). */
+    /* Development geometry and fitted confirmation: docs/guides/build-profiles.md. */
     .geometry = {.wheel_radius_m = OAMR_ZLAC_WHEEL_LOADED_RADIUS_M, .track_m = OAMR_ZLAC_TRACK_M},
     .limits =
         {

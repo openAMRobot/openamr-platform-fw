@@ -30,7 +30,7 @@ from zlac8015d_pdo import ZlacPdoEmulator  # noqa: E402
 CHANNEL = os.environ.get("OAMR_SIL_CHANNEL", "vcan0")
 NODE_BIN = os.environ.get("OAMR_SIL_NODE", os.path.join(HERE, "build", "drive_sil_node"))
 R = 0.098
-TRACK = 0.46  # firmware/drive/zltech_canopen/include/oamr/zlac_profile_geometry.h
+TRACK = 0.400  # firmware/drive/zltech_canopen/include/oamr/zlac_profile_geometry.h
 RPM_TO_RAD_S = 2 * math.pi / 60
 
 # Inhibit bits (firmware/drive/include/oamr/drive_safety_hooks.h)

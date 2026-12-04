@@ -65,7 +65,9 @@ jobs:
 
       - name: FDCAN timing and message RAM policy
         working-directory: .
-        run: python3 tools/ci/check_fdcan_config.py
+        run: |
+          python3 tools/ci/check_fdcan_config.py
+          python3 tools/ci/test_check_fdcan_config.py
 
       - name: Memory checker negative fixtures
         working-directory: .
@@ -183,4 +185,5 @@ jobs:
             ${{ env.BOARD }}/build/${{ matrix.preset }}/compile_commands.json
             ${{ env.BOARD }}/build/${{ matrix.preset }}/preset.txt
             ${{ env.BOARD }}/build/${{ matrix.preset }}/toolchain.txt
+            ${{ env.BOARD }}/build/${{ matrix.preset }}/build-profile.json
           if-no-files-found: error

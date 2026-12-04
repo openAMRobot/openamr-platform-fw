@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 import unittest
 
-from check_stm32_release import check
+from check_stm32_release import check, check_qualification
 
 
 class ReleaseGuardTest(unittest.TestCase):
@@ -18,6 +18,17 @@ class ReleaseGuardTest(unittest.TestCase):
         self.assertIn(
             "test behavior in build inputs: -DOAMR_ZD_FAKE_COUNTERS=1",
             check("zltech_canopen", commands, link_map, symbols),
+        )
+
+    def test_refuses_production_with_unconfirmed_calibration(self):
+        manifest = {
+            "drive_profile": "zltech_canopen",
+            "build_mode": "production_qualified",
+            "unconfirmed_required": ["track", "encoder_scale_and_gear"],
+        }
+        self.assertEqual(
+            check_qualification("zltech_canopen", manifest),
+            ["unconfirmed required calibration: track, encoder_scale_and_gear"],
         )
 
 

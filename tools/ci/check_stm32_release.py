@@ -42,10 +42,25 @@ def check(profile, commands, link_map, symbols):
     return errors
 
 
+def check_qualification(profile, manifest):
+    if manifest.get("drive_profile") != profile:
+        return ["build manifest profile does not match the requested qualification"]
+    pending = manifest.get("unconfirmed_required")
+    if not isinstance(pending, list):
+        return ["build manifest is missing required calibration status"]
+    if pending:
+        return ["unconfirmed required calibration: " + ", ".join(pending)]
+    if manifest.get("build_mode") != "production_qualified":
+        return ["build manifest does not declare production qualification"]
+    return []
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("build_dir", type=Path)
+    parser.add_argument("--qualify-production", action="store_true",
+                        help="also require an approved fitted-calibration manifest")
     args = parser.parse_args()
     build = args.build_dir
     commands = json.loads((build / "compile_commands.json").read_text())
@@ -53,6 +68,12 @@ def main():
     symbols = subprocess.check_output(
         ["arm-none-eabi-nm", str(build / "OpenAMRobot.elf")], text=True)
     errors = check(args.profile, commands, link_map, symbols)
+    if args.qualify_production:
+        manifest = build / "build-profile.json"
+        if manifest.is_file():
+            errors.extend(check_qualification(args.profile, json.loads(manifest.read_text())))
+        else:
+            errors.append(f"missing production qualification manifest: {manifest}")
     for error in errors:
         print(error, file=sys.stderr)
     return int(bool(errors))
