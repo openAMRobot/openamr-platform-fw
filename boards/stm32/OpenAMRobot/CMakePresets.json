@@ -34,29 +34,11 @@
             }
         },
         {
-            "name": "zltech_canopen-standalone-Debug",
-            "inherits": "default",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "OAMR_DRIVE_PROFILE": "zltech_canopen",
-                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
-            }
-        },
-        {
             "name": "zltech_canopen-Release",
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "OAMR_DRIVE_PROFILE": "zltech_canopen"
-            }
-        },
-        {
-            "name": "zltech_canopen-standalone-Release",
-            "inherits": "default",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release",
-                "OAMR_DRIVE_PROFILE": "zltech_canopen",
-                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
             }
         },
         {
@@ -96,16 +78,8 @@
             "configurePreset": "zltech_canopen-Debug"
         },
         {
-            "name": "zltech_canopen-standalone-Debug",
-            "configurePreset": "zltech_canopen-standalone-Debug"
-        },
-        {
             "name": "zltech_canopen-Release",
             "configurePreset": "zltech_canopen-Release"
-        },
-        {
-            "name": "zltech_canopen-standalone-Release",
-            "configurePreset": "zltech_canopen-standalone-Release"
         },
         {
             "name": "zd_pwm_encoder-Release",

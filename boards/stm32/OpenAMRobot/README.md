@@ -2,15 +2,16 @@
 
 ## Status
 
-**Build and linking verified in WSL; physical hardware operation not verified.**
+This H723 development image runs the 50 Hz drive service, CAN transport,
+base/lift status, retained diagnostics, and optional micro-ROS on USART3.
+Option A uses ZLAC8015D on FDCAN1. Its default board image uses the
+no-provider drive contract and commands zero wheel targets. Fitted
+calibration, commissioning decisions and physical checks remain open.
 
-This project is a board-support and peripheral-configuration baseline for the OpenAMRobot STM32H723 controller. It is not a complete or operational robot firmware implementation.
-
-The project does **not** currently implement motion control, actuator control, the robot safety logic, or an operational end-to-end communication stack. Configured peripherals are not evidence that connected devices or communication paths work. In particular, CAN is configured but is not started by this baseline.
-
-The existing Teensy 4.0 firmware remains documented separately under [`boards/teensy_4_0/linorobot2_overlay/`](../../teensy_4_0/linorobot2_overlay/README.md). This STM32 project does not claim to replace the firmware currently running on the robot.
-
-The project has been configured and built in WSL using CMake, Ninja, and GNU Arm GCC. This verifies compilation and linking only. The firmware has not been flashed to or tested on physical hardware.
+Build, host and static evidence for the current tree is recorded on
+[PR #88](https://github.com/openAMRobot/openamr-platform-fw/pull/88).
+The [Teensy overlay](../../teensy_4_0/linorobot2_overlay/README.md) is the
+separate deployed firmware.
 
 ## Target and tools
 
@@ -20,13 +21,6 @@ The project has been configured and built in WSL using CMake, Ninja, and GNU Arm
 - STM32 firmware package: STM32Cube FW_H7 V1.13.0
 - Build system: CMake with Ninja
 - Configured system clock: 192 MHz
-- Verified build environment:
-  - WSL Ubuntu 24.04
-  - CMake 3.28.3
-  - Ninja 1.11.1
-  - GNU Arm GCC 13.3.1 (`arm-none-eabi-gcc`)
-
-Confirm the exact development-board variant and physical pin mapping against the approved hardware design before connecting peripherals.
 
 ## Configured peripheral baseline
 
@@ -34,25 +28,22 @@ The current `OpenAMRobot.ioc` records these settings:
 
 | Peripheral | Configuration |
 |---|---|
-| FDCAN1 | Nominal bitrate 500 kbit/s |
-| FDCAN2 | Nominal bitrate 250 kbit/s |
-| FDCAN3 | Nominal bitrate 500 kbit/s |
-| SPI4 | Master, 8-bit, two-line, configured baud rate 6 Mbit/s |
+| FDCAN1 | 500 kbit/s, normal mode, four TX FIFO slots, drive-node receive mask |
+| FDCAN2 | 250 kbit/s, eight TX FIFO slots, Daly receive filter |
+| FDCAN3 | 500 kbit/s, normal mode, four TX FIFO slots, CTL-017 status and separate auxiliary TX adapter |
+| SPI4 | Master, 8-bit, PE12 SCK, PE13 MISO, PE14 MOSI, active-low PE11 CS |
 | UART4 | Receive-only, 9600 baud, RX inversion enabled |
 | UART5 | Receive-only, 9600 baud, RX inversion enabled |
 | UART7 | Receive-only, 9600 baud, RX inversion enabled |
 | UART8 | Receive-only, 9600 baud, RX inversion enabled |
 | USART2 | TF-Luna front; asynchronous, 115200 baud, 8 data bits, no parity, 1 stop bit (115200 8N1), normal polarity (no inversion) |
 | USART6 | TF-Luna rear; asynchronous, 115200 baud, 8 data bits, no parity, 1 stop bit (115200 8N1), normal polarity (no inversion) |
+| USART3 | ST-LINK VCP, 115200 baud by default. micro-ROS images reserve it for XRCE, and other images use it for diagnostics |
 | Ethernet | RMII pin configuration |
 
-These entries describe configuration, not verified peripheral operation. They do not establish that connected devices, transceivers, physical wiring, interrupt handling, protocol drivers, or end-to-end communication have been validated.
-
-Treat the pin assignments as a proposed configuration until checked against the approved pin map and physical board.
-
-### Pin assignment note
-
-- **PE11:** Candidate software-controlled chip-select for the ICM-42688-P IMU using the SPI4_NSS AF5-capable pin. This assignment is not yet a confirmed hardware connection. The IMU data-ready/INT1 GPIO assignment remains to be confirmed.
+PE11 initializes high. IMU INT1 and RESET NO2 remain unassigned. See the
+[pin implementation note](../../../docs/hardware/stm32h723/pin-config-implementation-2026-12-04.md)
+for the RAM layout and physical validation boundary.
 
 ### Runtime UART TX pin exceptions
 
@@ -88,86 +79,38 @@ A local build requires:
 - GNU Arm Embedded toolchain (`arm-none-eabi-gcc` and companion tools)
 - Ninja, used by the provided CMake presets
 
-The verified WSL environment used CMake 3.28.3, Ninja 1.11.1, and GNU Arm GCC 13.3.1.
-
 ## Build instructions
 
-Run these commands from this directory in an environment with the prerequisites installed.
-
-Configure and build Debug:
-
-```bash
-cmake --preset Debug
-cmake --build --preset Debug
-```
-
-Configure and build Release:
+Run from this directory. `Debug` and `Release` are the default Option A
+presets. The explicit Option A presets are `zltech_canopen-Debug`,
+`zltech_canopen-Release`, and `zltech_canopen-micro-ROS-Release`.
+The corresponding images are in `build/<preset>/`.
 
 ```bash
-cmake --preset Release
-cmake --build --preset Release
+cmake --preset zltech_canopen-Release
+cmake --build --preset zltech_canopen-Release
 ```
 
-The presets use Ninja and the repository's `cmake/gcc-arm-none-eabi.cmake` toolchain file. Build output is placed in the corresponding `build/Debug/` or `build/Release/` directory.
-
-## Verification evidence and limitations
-
-Build evidence is recorded separately for the contributor environment and the independent review-team environment. These checks establish compilation and linking only.
-
-### Contributor build
-
-- **Contributor:** Evans Klenam Kwashie-Seyram
-- **Environment:** WSL, Ubuntu 24.04
-- **Toolchain:** GNU Arm GCC 13.3.1 (`arm-none-eabi-gcc`)
-- **Build tools:** CMake 3.28.3 and Ninja 1.11.1
-- **Recorded result:** Debug rebuilt at head commit `fe2c3f3` with 0 warnings. The contributor's WSL toolchain version is 13.3.1; this is not the review team's compiler version.
-
-### Independent review-team build
-
-- **Environment:** Ubuntu 24.04
-- **Toolchain:** GNU Arm GCC 13.2.1 (`arm-none-eabi-gcc`)
-- **Commits checked:** `4dfd314` and the later documentation-only head `fe2c3f3`
-- **Recorded result at `fe2c3f3`:** Debug and Release built and linked with 0 warnings; Debug image size 38,712 bytes and Release image size 20,560 bytes. The Release ELF matched the independent build.
-
-The following commands are used for both configurations:
+For micro-ROS, build the pinned client from the repository root with
+`tools/uros/build_libmicroros.sh <archive-dir>`. Pass the absolute archive
+directory to the board configure step.
 
 ```bash
-cmake --preset Debug
-cmake --build --preset Debug
-cmake --preset Release
-cmake --build --preset Release
+cmake --preset zltech_canopen-micro-ROS-Release -DOAMR_UROS_DIR=<archive-dir>
+cmake --build --preset zltech_canopen-micro-ROS-Release
 ```
 
-Ethernet descriptor placement was checked:
+The `zd_pwm_encoder` presets require the Option B integration tree.
+`build-profile.json` identifies development calibration and the remaining
+production prerequisites. See [build profiles](../../../docs/guides/build-profiles.md)
+and [time base](../../../docs/architecture/time-base.md).
 
-- RX descriptor table: `0x30000000` in `RAM_D2`.
-- TX descriptor table: `0x30000060` in `RAM_D2`.
-- The linker script is declared as a link dependency in `CMakeLists.txt`.
-- The verification revert check was clean.
+## Verification limits
 
-The runtime UART TX pin exceptions are implemented in `USER CODE BEGIN 2` in `main.c`:
-
-- `PA0`, `PC12` and `PF7` are deinitialized because they are unused TX pins for the receive-only MB7060 interfaces.
-- `PE1` is deinitialized from `UART8_TX` and subsequently configured as a low-speed push-pull GPIO output for the onboard yellow LED `LD2`.
-- `UART8_RX` remains assigned to `PE0` and is unaffected.
-
-The source comment points to the NUCLEO-H723ZG pin map, Section 7.
-
-**Not verified:** Flashing, booting on the target board, physical peripheral communication, Ethernet connectivity, CAN communication, sensor readings, actuator operation, watchdog behaviour, or robot-level safety behaviour.
-
-This is build-verified, not hardware-verified. Do not claim physical hardware validation until the relevant tests have been performed and recorded.
-
-## Verification checklist
-
-- [ ] Review `.ioc` peripheral and pin assignments against the approved pin map, including documented TX-pin exceptions.
-- [ ] Confirm clock-tree and peripheral timing calculations.
-- [x] Debug configuration and build independently verified by Alex in WSL.
-- [x] Release configuration and build independently verified by Alex in WSL.
-- [x] Compiler warnings checked: 0 warnings reported.
-- [x] Ethernet descriptor addresses checked: RX `0x30000000`, TX `0x30000060`, both in `RAM_D2`.
-- [x] Linker script dependency and clean revert check verified.
-- [ ] Verify peripheral communication on the intended hardware.
-- [ ] Record the board revision, test setup, results, and known limitations after hardware validation.
+The board images and portable regressions exercise build configuration and
+software behavior. Flashing, physical CAN and serial delivery, fitted sensor
+readings, and actuator/safety operation require separate validation. The
+STM32 flash and memory checks run against the linked image.
 
 ## Licensing
 
