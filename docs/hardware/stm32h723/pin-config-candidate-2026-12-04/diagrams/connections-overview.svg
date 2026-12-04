@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1150" viewBox="0 0 1600 1150">
+  <defs>
+    <style>
+      .title{font:700 30px sans-serif;fill:#14213d}.sub{font:16px sans-serif;fill:#475569}.h{font:700 22px sans-serif;fill:#14213d}.t{font:16px sans-serif;fill:#172033}.s{font:14px sans-serif;fill:#475569}.b{font:700 14px sans-serif;fill:#8b2e24}.g{font:14px sans-serif;fill:#12653a}.box{fill:#edf3fb;stroke:#42638d;stroke-width:2}.candidate{fill:#fff7e6;stroke:#a66a00;stroke-width:2}.blocked{fill:#ffeded;stroke:#b74242;stroke-width:2;stroke-dasharray:8 5}.path{fill:#f0f8f0;stroke:#39704a;stroke-width:2}.line{stroke:#36536f;stroke-width:2;fill:none;marker-end:url(#arrow)}.return{stroke:#5e6b7c;stroke-width:2;stroke-dasharray:6 4;fill:none;marker-end:url(#arrowGray)}
+    </style>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#36536f"/></marker>
+    <marker id="arrowGray" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#5e6b7c"/></marker>
+  </defs>
+  <rect width="1600" height="1150" fill="white"/>
+  <text x="55" y="55" class="title">OpenAMRobot 2.0 — Candidate pin and command interface map</text>
+  <text x="55" y="85" class="sub">Baseline 44ec528 + candidate FDCAN1/3 normal mode • For Evans review • Not hardware acceptance or powered-motion approval</text>
+
+  <rect x="55" y="125" width="690" height="530" rx="12" class="path"/>
+  <text x="80" y="165" class="h">A — H723 to ZLAC8015D (Option A)</text>
+  <rect x="80" y="195" width="190" height="120" rx="8" class="box"/><text x="100" y="225" class="t">/cmd_vel</text><text x="100" y="250" class="s">geometry_msgs/Twist</text><text x="100" y="275" class="s">USART3 115200 candidate</text><text x="100" y="298" class="b">micro-ROS OFF in this build</text>
+  <rect x="330" y="195" width="190" height="90" rx="8" class="box"/><text x="350" y="225" class="t">H723 targets</text><text x="350" y="250" class="s">differential drive</text><text x="350" y="272" class="s">permission separate</text>
+  <rect x="580" y="195" width="140" height="90" rx="8" class="candidate"/><text x="600" y="225" class="t">FDCAN1</text><text x="600" y="250" class="s">PD0 RX / PD1 TX</text><text x="600" y="272" class="s">normal + 4 TX*</text>
+  <path d="M270 255H330" class="line"/><path d="M520 240H580" class="line"/>
+  <rect x="300" y="345" width="230" height="105" rx="8" class="candidate"/><text x="320" y="377" class="t">CANopen path</text><text x="320" y="403" class="s">RPDO1 0x301 / SDO 0x601</text><text x="320" y="426" class="s">NMT/commissioning incomplete</text>
+  <path d="M650 285V340Q650 360 630 360H530" class="line"/>
+  <rect x="570" y="490" width="150" height="95" rx="8" class="candidate"/><text x="590" y="522" class="t">ZLAC8015D</text><text x="590" y="548" class="s">left/right drives</text><text x="590" y="571" class="s">physical test required</text>
+  <path d="M415 450V495Q415 520 440 520H570" class="line"/>
+  <rect x="80" y="490" width="295" height="130" rx="8" class="box"/><text x="100" y="522" class="t">Feedback and diagnostics (expected path)</text><text x="100" y="548" class="s">0x181 position / 0x281 velocity</text><text x="100" y="571" class="s">0x381 statusword / 0x081 EMCY</text><text x="100" y="594" class="s">0x701 heartbeat / 0x581 SDO</text>
+  <path d="M570 550H350" class="return"/>
+  <text x="80" y="640" class="s">Nonzero wheel targets remain blocked without a reviewed permit provider.</text>
+
+  <rect x="805" y="125" width="740" height="530" rx="12" class="path"/>
+  <text x="830" y="165" class="h">B — ICM-42688-P candidate SPI interface</text>
+  <rect x="830" y="205" width="240" height="230" rx="8" class="box"/><text x="850" y="240" class="t">STM32H723</text><text x="850" y="274" class="s">PE12 SPI4_SCK</text><text x="850" y="300" class="s">PE13 SPI4_MISO</text><text x="850" y="326" class="s">PE14 SPI4_MOSI</text><text x="850" y="352" class="s">PE11 GPIO CS (candidate)</text><text x="850" y="378" class="s">SPI4 Mode 0, 6 Mbit/s configured</text><text x="850" y="404" class="s">CS high in IOC</text>
+  <rect x="1190" y="205" width="300" height="230" rx="8" class="candidate"/><text x="1210" y="240" class="t">ICM-42688-P</text><text x="1210" y="274" class="s">Dedicated SPI</text><text x="1210" y="300" class="s">WHO_AM_I required</text><text x="1210" y="326" class="s">/imu/data_raw only</text><text x="1210" y="352" class="s">actual device not yet verified</text><text x="1210" y="378" class="s">no magnetic data invented</text><text x="1210" y="404" class="s">electrical connection TBD</text>
+  <path d="M1070 320H1190" class="line"/>
+  <rect x="830" y="485" width="660" height="105" rx="8" class="candidate"/><text x="855" y="520" class="t">IMU_INT1: optional for initial SPI polling</text><text x="855" y="548" class="s">Polling reads INT_STATUS; WHO_AM_I/configuration read-back comes first.</text><text x="855" y="573" class="s">Exact INT1 pin/EXTI remains provisional; no magnetic data invented.</text>
+
+  <rect x="55" y="705" width="690" height="380" rx="12" class="path"/>
+  <text x="80" y="745" class="h">C — CAN3 and monitoring, no lift motion</text>
+  <rect x="80" y="775" width="230" height="115" rx="8" class="box"/><text x="100" y="808" class="t">H723 base controller</text><text x="100" y="834" class="s">PD12 RX / PD13 TX</text><text x="100" y="857" class="s">normal + 4 TX FIFO (development)</text><text x="100" y="880" class="s">base heartbeat 0x701 proposed</text>
+  <rect x="445" y="775" width="230" height="115" rx="8" class="candidate"/><text x="465" y="808" class="t">CTL-017</text><text x="465" y="834" class="s">TPDO 0x190 / 0x290</text><text x="465" y="857" class="s">heartbeat 0x710 / EMCY 0x090</text><text x="465" y="880" class="s">motion not available</text>
+  <path d="M310 825H445" class="line"/><path d="M445 865H310" class="return"/>
+  <rect x="80" y="930" width="595" height="105" rx="8" class="box"/><text x="100" y="962" class="t">Auxiliary requests only as separately implemented and reviewed</text><text x="100" y="988" class="s">RPDO1 0x210 / RPDO2 0x310 / SDO 0x610 ↔ 0x590</text><text x="100" y="1013" class="s">No lift motion, motor enable, watchdog, or automatic recovery authorized.</text>
+
+  <rect x="805" y="705" width="740" height="380" rx="12" class="candidate"/>
+  <text x="830" y="745" class="h">RESET — isolated LANBOO NO2</text>
+  <text x="830" y="785" class="t">MCU timing/diagnostic input only</text>
+  <text x="830" y="820" class="s">NO1 drives KR; KR handles the hardwired sequence:</text>
+  <text x="850" y="852" class="s">• 11–14 NO-A • 21–24 NO-B • 31–32 NC release</text>
+  <text x="850" y="880" class="s">• NO2 is independent; 3.3 V dry-contact interface required</text>
+  <text x="850" y="908" class="s">• no battery / F-SAFE / KR-coil voltage at H723 GPIO</text>
+  <text x="850" y="936" class="s">• actual GPIO / EXTI / connector remains unassigned</text>
+  <text x="830" y="980" class="t">NO2 does not replace E-stop or authorize restart.</text>
+  <text x="830" y="1010" class="s">Physical conditioning and timing/recovery policy remain to be approved.</text>
+
+  <text x="55" y="1120" class="sub">* Four TX FIFO elements is a development allocation, not a delivery/latency guarantee. TX completion, abort, timeout, and bus-health work is still required.</text>
+</svg>
