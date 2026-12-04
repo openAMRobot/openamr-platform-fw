@@ -100,6 +100,8 @@ cmake --preset zltech_canopen-micro-ROS-Release -DOAMR_UROS_DIR=<archive-dir>
 cmake --build --preset zltech_canopen-micro-ROS-Release
 ```
 
+The SPI4 IMU uses bounded foreground polling. Live serial publishers use
+the [lab telemetry rates](../../../docs/architecture/h723-serial-telemetry.md).
 The `zd_pwm_encoder` presets require the Option B integration tree.
 `build-profile.json` identifies development calibration and the remaining
 production prerequisites. See [build profiles](../../../docs/guides/build-profiles.md)

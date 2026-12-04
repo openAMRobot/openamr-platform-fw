@@ -11,6 +11,7 @@
  */
 #include "app_base_io.h"
 #include "app_time.h"
+#include "app_imu.h"
 
 #include "app_drive.h"
 #include "fdcan_adapter.h"
@@ -23,6 +24,7 @@
 
 #ifdef OAMR_BASE_UROS
 #include "oamr/uros_app.h"
+#include "oamr/uros_h723_serial.h"
 #endif
 
 /* D15 proposal: heartbeat timeout 300 ms, counter gap 3, resync 3.
@@ -42,6 +44,8 @@ static uint32_t reset_raw;
 static uint32_t reset_causes;
 static volatile bool initialised;
 static oamr_drive_status_t drive_snapshot;
+static oamr_icm_sample_t imu_sample;
+static oamr_bs_sensor_t imu_status;
 
 #ifdef OAMR_BASE_UROS
 volatile uint32_t app_base_io_max_control_interval_ms;
@@ -101,9 +105,7 @@ static void fill_inputs(oamr_bs_inputs_t *in, uint64_t now)
   in->host.host_link_known = true;
   in->host.host_link_ok = oamr_uros_app_connected();
 #endif
-  /* No ICM-42688-P on this board revision yet: chip select and INT1 pins
-   * are not in the .ioc (finding H5). Reported ABSENT, never OK. */
-  in->imu.state = OAMR_BS_INPUT_ABSENT;
+  in->imu = imu_status;
   for (i = 0U; i < 4U; ++i)
   {
     mb7060_sensor_status_t st;
@@ -320,11 +322,11 @@ bool app_base_io_init(uint32_t reset_flags)
     cfg.node_name = "base_controller";
     cfg.controller_id = "stm32h723_base";
     cfg.firmware_version = OAMR_FIRMWARE_VERSION;
-    cfg.status_period_ms = 100U;  /* 10 Hz, I8 */
-    cfg.aux_period_ms = 200U;     /* 5 Hz */
-    cfg.odom_period_ms = 1000U;   /* 1 Hz telemetry, independent of the drive tick */
-    cfg.imu_period_ms = 0U;       /* no IMU on this board yet (H5) */
-    cfg.range_period_ms = 500U;   /* 2 Hz per sensor on the lab serial link */
+    cfg.status_period_ms = OAMR_H723_STATUS_PERIOD_MS;
+    cfg.aux_period_ms = OAMR_H723_AUX_PERIOD_MS;
+    cfg.odom_period_ms = OAMR_H723_ODOM_PERIOD_MS;
+    cfg.imu_period_ms = OAMR_H723_IMU_PERIOD_MS;
+    cfg.range_period_ms = OAMR_H723_RANGE_PERIOD_MS;
     cfg.ping_timeout_ms = 20;
     cfg.monotonic_us = app_monotonic_us;
     /* Range metadata. TF-Luna min 0.2 m is documented (TF-Luna datasheet, firmware owner notes);
@@ -364,7 +366,7 @@ void app_base_io_poll(void)
   {
     return;
   }
-  now = app_monotonic_us();
+  app_imu_poll(app_monotonic_us());
   for (uint32_t n = 0U; n < 16U &&
        fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK; ++n)
   {
@@ -372,6 +374,7 @@ void app_base_io_poll(void)
   }
   now = app_monotonic_us();
   oamr_lift_link_poll(&lift, now);
+  imu_status = app_imu_snapshot(now, &imu_sample);
 #ifdef OAMR_BASE_UROS
   uint32_t primask = __get_PRIMASK();
   __disable_irq();
@@ -399,6 +402,10 @@ void app_base_io_poll(void)
       oamr_bs_build_aux(&builder, &lift, now, &aux);
       snap.aux = &aux;
     }
+    snap.imu.valid = imu_sample.valid;
+    snap.imu.stamp_us = imu_sample.stamp_us;
+    memcpy(snap.imu.gyro_rad_s, imu_sample.gyro_rad_s, sizeof(snap.imu.gyro_rad_s));
+    memcpy(snap.imu.accel_m_s2, imu_sample.accel_m_s2, sizeof(snap.imu.accel_m_s2));
     snap.odom.valid = d->odometry_valid;
     snap.odom.stamp_us = d->odometry_sample_us;
     snap.odom.x_m = d->pose.x_m;

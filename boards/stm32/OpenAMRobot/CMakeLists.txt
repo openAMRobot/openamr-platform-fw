@@ -84,6 +84,8 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/app_time.c
+    App/Src/app_imu.c
+    ${OAMR_FIRMWARE_ROOT}/imu/src/icm42688.c
     App/Src/sensor_dma.c
     App/Src/mb7060_sensor.c
     App/Src/sensor_uart_callbacks.c
@@ -101,6 +103,7 @@ include(cmake/oamr_base_io.cmake)
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/Inc
+    ${OAMR_FIRMWARE_ROOT}/imu/include
 )
 
 # Add project symbols (macros)
