@@ -169,6 +169,18 @@ oamr_lift_rx_t oamr_lift_link_rx(oamr_lift_link_t *link, const oamr_can_frame_t 
             link->status2_valid = false;
             link->counter_in_sync = false;
         }
+        if ((frame->data[0] == OAMR_LIFT_NMT_BOOTUP) ||
+            ((frame->data[0] == OAMR_LIFT_NMT_PREOPERATIONAL) &&
+             ((link->link != OAMR_LIFT_LINK_OK) ||
+              (link->nmt_state != OAMR_LIFT_NMT_PREOPERATIONAL)))) {
+            /* Boot-up or a (new) entry into PRE-OPERATIONAL: allow a fresh
+             * bounded series of starts. Repeated PRE-OPERATIONAL heartbeats
+             * do not re-arm it. */
+            link->nmt_start.armed = true;
+            link->nmt_start.tries = 0u;
+        } else if (frame->data[0] != OAMR_LIFT_NMT_PREOPERATIONAL) {
+            link->nmt_start.armed = false;
+        }
         link->nmt_state = frame->data[0];
         link->last_heartbeat_us = now_us;
         link->link = OAMR_LIFT_LINK_OK;
@@ -190,6 +202,7 @@ void oamr_lift_link_poll(oamr_lift_link_t *link, uint64_t now_us)
          ((uint64_t)link->config.heartbeat_timeout_ms * 1000u))) {
         link->link = OAMR_LIFT_LINK_LOST;
         link->counters.heartbeat_losses++;
+        link->nmt_start.armed = false;
         link->status_valid = false;
         link->status2_valid = false;
         link->counter_in_sync = false;
@@ -200,6 +213,39 @@ bool oamr_lift_link_status_usable(const oamr_lift_link_t *link)
 {
     return (link != NULL) && link->configured && (link->link == OAMR_LIFT_LINK_OK) &&
            link->status_valid && link->counter_in_sync;
+}
+
+void oamr_lift_link_enable_nmt_start(oamr_lift_link_t *link, bool enabled)
+{
+    if (link != NULL) {
+        link->nmt_start.enabled = enabled;
+    }
+}
+
+bool oamr_lift_link_nmt_start_due(oamr_lift_link_t *link, uint64_t now_us,
+                                  oamr_can_frame_t *out)
+{
+    oamr_lift_nmt_start_t *st;
+
+    if ((link == NULL) || (out == NULL) || !link->configured) {
+        return false;
+    }
+    st = &link->nmt_start;
+    if (!st->enabled || !st->armed || (link->link != OAMR_LIFT_LINK_OK) ||
+        ((link->nmt_state != OAMR_LIFT_NMT_BOOTUP) &&
+         (link->nmt_state != OAMR_LIFT_NMT_PREOPERATIONAL)) ||
+        (st->tries >= OAMR_LIFT_NMT_START_MAX_TRIES)) {
+        return false;
+    }
+    if ((st->tries > 0u) && ((now_us < st->last_try_us) ||
+                             ((now_us - st->last_try_us) < OAMR_LIFT_NMT_START_RETRY_US))) {
+        return false;
+    }
+    st->tries++;
+    st->last_try_us = now_us;
+    st->starts_sent++;
+    oamr_lift_encode_nmt_start(out);
+    return true;
 }
 
 static void frame_init(oamr_can_frame_t *out, uint32_t id, uint8_t dlc)
@@ -238,4 +284,14 @@ bool oamr_lift_encode_aux(bool head_light_on, uint8_t dim_percent, bool getac_en
     out->data[1] = dim_percent;
     out->data[2] = getac_enable ? 1u : 0u;
     return true;
+}
+
+void oamr_lift_encode_nmt_start(oamr_can_frame_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    frame_init(out, OAMR_LIFT_COB_NMT, 2u);
+    out->data[0] = OAMR_LIFT_NMT_CMD_START;
+    out->data[1] = OAMR_LIFT_NODE_ID;
 }

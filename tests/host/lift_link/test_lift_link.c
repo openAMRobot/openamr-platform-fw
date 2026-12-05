@@ -300,6 +300,105 @@ static void aux_drops_blocked_requests_and_late_reporting_does_not_confirm(void)
     CHECK(!aux.report.reported_valid);
 }
 
+static oamr_lift_rx_t hb(oamr_lift_link_t *l, uint8_t state, uint64_t t)
+{
+    oamr_can_frame_t f = mk(0x710u, 1u, &state);
+    return oamr_lift_link_rx(l, &f, t);
+}
+
+/* Run the control loop every 10 ms from t0 to t1 (heartbeats at period
+ * hb_period_us carrying state; 0 = none) and count NMT starts. */
+static unsigned run_loop(oamr_lift_link_t *l, uint64_t t0, uint64_t t1, uint64_t hb_period_us,
+                         uint8_t state)
+{
+    unsigned starts = 0u;
+    uint64_t t;
+    oamr_can_frame_t out;
+
+    for (t = t0; t < t1; t += 10000u) {
+        if ((hb_period_us != 0u) && (((t - t0) % hb_period_us) == 0u)) {
+            (void)hb(l, state, t);
+        }
+        oamr_lift_link_poll(l, t);
+        if (oamr_lift_link_nmt_start_due(l, t, &out)) {
+            CHECK(out.id == 0x000u && out.dlc == 2u);
+            CHECK(out.data[0] == 0x01u && out.data[1] == 0x10u);
+            starts++;
+        }
+    }
+    return starts;
+}
+
+static void nmt_start_frame_is_lift_node_only(void)
+{
+    oamr_can_frame_t f;
+    oamr_lift_encode_nmt_start(&f);
+    CHECK(f.id == 0x000u);
+    CHECK(f.id_type == OAMR_CAN_ID_STANDARD);
+    CHECK(f.dlc == 2u);
+    CHECK(f.data[0] == 0x01u);
+    CHECK(f.data[1] == 0x10u);
+}
+
+static void nmt_bootup_gives_one_start(void)
+{
+    oamr_lift_link_t l;
+    oamr_can_frame_t out;
+    CHECK(oamr_lift_link_init(&l, &k_cfg));
+    oamr_lift_link_enable_nmt_start(&l, true);
+    CHECK(!oamr_lift_link_nmt_start_due(&l, 0u, &out)); /* nothing heard yet */
+    CHECK(hb(&l, OAMR_LIFT_NMT_BOOTUP, 1000u) == OAMR_LIFT_RX_HEARTBEAT);
+    CHECK(oamr_lift_link_nmt_start_due(&l, 1000u, &out));
+    CHECK(out.id == 0x000u && out.data[0] == 0x01u && out.data[1] == 0x10u);
+    CHECK(!oamr_lift_link_nmt_start_due(&l, 2000u, &out));
+    /* The node goes OPERATIONAL: no further start, ever. */
+    CHECK(run_loop(&l, 100000u, 10100000u, 100000u, OAMR_LIFT_NMT_OPERATIONAL) == 0u);
+    CHECK(l.nmt_start.starts_sent == 1u);
+    /* A later boot-up re-arms one start. */
+    CHECK(hb(&l, OAMR_LIFT_NMT_BOOTUP, 10200000u) == OAMR_LIFT_RX_HEARTBEAT);
+    CHECK(oamr_lift_link_nmt_start_due(&l, 10200000u, &out));
+    CHECK(l.nmt_start.starts_sent == 2u);
+}
+
+static void nmt_repeated_preop_retries_are_bounded(void)
+{
+    oamr_lift_link_t l;
+    CHECK(oamr_lift_link_init(&l, &k_cfg));
+    oamr_lift_link_enable_nmt_start(&l, true);
+    /* 60 s of PRE-OPERATIONAL heartbeats every 100 ms. */
+    CHECK(run_loop(&l, 0u, 60000000u, 100000u, OAMR_LIFT_NMT_PREOPERATIONAL) ==
+          OAMR_LIFT_NMT_START_MAX_TRIES);
+    CHECK(l.nmt_start.starts_sent == 3u);
+    CHECK(l.nmt_start.last_try_us == 2u * OAMR_LIFT_NMT_START_RETRY_US);
+}
+
+static void nmt_heartbeat_loss_no_start_spam(void)
+{
+    oamr_lift_link_t l;
+    CHECK(oamr_lift_link_init(&l, &k_cfg));
+    oamr_lift_link_enable_nmt_start(&l, true);
+    CHECK(hb(&l, OAMR_LIFT_NMT_PREOPERATIONAL, 0u) == OAMR_LIFT_RX_HEARTBEAT);
+    /* No more heartbeats: one start at once, the link is lost after 300 ms,
+     * and nothing is sent for the following minute. */
+    CHECK(run_loop(&l, 0u, 60000000u, 0u, 0u) == 1u);
+    CHECK(l.link == OAMR_LIFT_LINK_LOST);
+    CHECK(l.counters.heartbeat_losses == 1u);
+    /* The node comes back still PRE-OPERATIONAL: one new bounded series. */
+    CHECK(run_loop(&l, 60000000u, 120000000u, 100000u, OAMR_LIFT_NMT_PREOPERATIONAL) ==
+          OAMR_LIFT_NMT_START_MAX_TRIES);
+}
+
+static void nmt_option_off_sends_nothing(void)
+{
+    oamr_lift_link_t l;
+    oamr_can_frame_t out;
+    CHECK(oamr_lift_link_init(&l, &k_cfg)); /* disabled after init */
+    CHECK(hb(&l, OAMR_LIFT_NMT_BOOTUP, 0u) == OAMR_LIFT_RX_HEARTBEAT);
+    CHECK(!oamr_lift_link_nmt_start_due(&l, 0u, &out));
+    CHECK(run_loop(&l, 0u, 30000000u, 100000u, OAMR_LIFT_NMT_PREOPERATIONAL) == 0u);
+    CHECK(l.nmt_start.starts_sent == 0u);
+}
+
 int main(void)
 {
     RUN(aux_needs_fresh_operational_heartbeat_and_an_explicit_request);
@@ -314,5 +413,10 @@ int main(void)
     RUN(foreign_and_extended_ignored);
     RUN(emcy_decode);
     RUN(encoders);
+    RUN(nmt_start_frame_is_lift_node_only);
+    RUN(nmt_bootup_gives_one_start);
+    RUN(nmt_repeated_preop_retries_are_bounded);
+    RUN(nmt_heartbeat_loss_no_start_spam);
+    RUN(nmt_option_off_sends_nothing);
     return TEST_END();
 }

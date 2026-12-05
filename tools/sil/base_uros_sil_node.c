@@ -22,6 +22,7 @@
 #include "oamr/drive_control.h"
 #include "oamr/lift_link.h"
 #include "oamr/uros_app.h"
+#include "oamr/uros_range.h"
 #include "oamr/zlac_backend.h"
 
 #include <arpa/inet.h>
@@ -291,15 +292,8 @@ int main(int argc, char **argv)
     ucfg.imu_period_ms = 10u;
     ucfg.range_period_ms = 100u;
     ucfg.ping_timeout_ms = 50;
-    /* TF-Luna minimum 0.2 m (evidence in docs); maximum and FOV are
-     * TODO(Evans) parameters: left unset here, so those readings are NaN.
-     * The SIL sets them to test values to exercise the path. */
-    for (i = 0; i < (int)OAMR_UROS_RANGE_COUNT; ++i) {
-        ucfg.range[i].min_range_m = 0.2f;
-        ucfg.range[i].max_range_m = 5.0f;
-        ucfg.range[i].field_of_view_rad = 0.05f;
-        ucfg.range[i].radiation_type = i < 2 ? 1u : 0u;
-    }
+    /* Same datasheet metadata as the board image (oamr/uros_range.h). */
+    oamr_uros_range_meta_defaults(ucfg.range);
     ucfg.on_cmd_vel = on_cmd_vel;
     ucfg.monotonic_us = mono_us;
     if (!oamr_uros_app_init(&ucfg, &tr)) {

@@ -162,6 +162,9 @@ extern FDCAN_GlobalTypeDef fake_fdcan1;
 #define FDCAN_IT_DATA_PROTOCOL_ERROR UINT32_C(0x10000000)
 #define FDCAN_IT_RESERVED_ADDRESS_ACCESS UINT32_C(0x20000000)
 
+#define FDCAN_TIMESTAMP_INTERNAL UINT32_C(0x00000001)
+#define FDCAN_TIMESTAMP_PRESC_16 UINT32_C(0x000F0000)
+
 #define HAL_FDCAN_ERROR_NONE UINT32_C(0)
 #define HAL_FDCAN_ERROR_FIFO_FULL UINT32_C(0x00000200)
 
@@ -211,6 +214,11 @@ HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(
 uint32_t HAL_FDCAN_GetLatestTxFifoQRequestBuffer(const FDCAN_HandleTypeDef *hfdcan);
 HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef *hfdcan, uint32_t mask);
 uint32_t HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef *hfdcan);
+HAL_StatusTypeDef HAL_FDCAN_ConfigTimestampCounter(FDCAN_HandleTypeDef *hfdcan,
+                                                   uint32_t prescaler);
+HAL_StatusTypeDef HAL_FDCAN_EnableTimestampCounter(FDCAN_HandleTypeDef *hfdcan,
+                                                   uint32_t operation);
+uint16_t HAL_FDCAN_GetTimestampCounter(const FDCAN_HandleTypeDef *hfdcan);
 
 #ifdef __cplusplus
 }

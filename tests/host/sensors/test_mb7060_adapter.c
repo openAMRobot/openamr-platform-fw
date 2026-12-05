@@ -89,11 +89,69 @@ static void timer_failure_does_not_confirm_reading(void)
 
 static void timebase_wrap_is_extended(void)
 {
+    uint64_t before;
+
     htim13.counter = UINT16_MAX - 2U;
     CHECK(mb7060_sensor_init(120000U, 10000U));
-    (void)mb7060_sensor_now_us();
+    before = mb7060_sensor_now_us();
     htim13.counter = 1U;
-    CHECK(mb7060_sensor_now_us() >= UINT64_C(3));
+    /* 0xFFFD -> 0x0001 across the 16-bit wrap is 4 ticks of 1 us. */
+    CHECK(mb7060_sensor_now_us() - before == UINT64_C(4));
+}
+
+/* TIM13 runs at 1 MHz (MX_TIM13_Init): one tick is one microsecond. */
+static void timebase_counts_microseconds(void)
+{
+    uint64_t before;
+
+    htim13.counter = 1000U;
+    CHECK(mb7060_sensor_init(120000U, 10000U));
+    before = mb7060_sensor_now_us();
+    htim13.counter = 11000U;
+    CHECK(mb7060_sensor_now_us() - before == UINT64_C(10000));
+}
+
+static void timebase_is_monotonic_over_many_wraps(void)
+{
+    uint64_t start;
+    uint64_t prev;
+    unsigned int step;
+
+    htim13.counter = 0U;
+    CHECK(mb7060_sensor_init(120000U, 10000U));
+    start = mb7060_sensor_now_us();
+    prev = start;
+    for (step = 0U; step < 400U; ++step) {
+        uint64_t now;
+        htim13.counter = (uint16_t)(htim13.counter + 50000U);
+        now = mb7060_sensor_now_us();
+        CHECK(now - prev == UINT64_C(50000));
+        prev = now;
+    }
+    /* 400 x 50 ms = 20 s, beyond a 16-bit and any 32-bit microsecond scaling bug. */
+    CHECK(prev - start == UINT64_C(20000000));
+}
+
+/* A sample stamped at receive time is 10 ms old 10 000 ticks later, which is
+ * inside the 150 ms range freshness limit (app_base_io.c). */
+static void sample_age_is_in_microseconds(void)
+{
+    static const char reading[] = "R123\r";
+    mb7060_sensor_status_t status;
+    size_t i;
+
+    htim13.counter = 2000U;
+    CHECK(mb7060_sensor_init(120000U, 10000U));
+    mb7060_sensor_poll();
+    HAL_TIM_OC_DelayElapsedCallback(&htim13);
+    for (i = 0U; i < strlen(reading); ++i) {
+        mb7060_test_inject_rx_byte(&huart4, (uint8_t)reading[i]);
+        mb7060_sensor_uart_rx_complete(&huart4);
+    }
+    CHECK(mb7060_sensor_status(0U, &status));
+    CHECK(status.available);
+    htim13.counter = 12000U;
+    CHECK(mb7060_sensor_now_us() - status.timestamp_us == UINT64_C(10000));
 }
 
 int main(void)
@@ -101,5 +159,8 @@ int main(void)
     RUN(trigger_pulses_and_receives);
     RUN(timer_failure_does_not_confirm_reading);
     RUN(timebase_wrap_is_extended);
+    RUN(timebase_counts_microseconds);
+    RUN(timebase_is_monotonic_over_many_wraps);
+    RUN(sample_age_is_in_microseconds);
     return TEST_END();
 }

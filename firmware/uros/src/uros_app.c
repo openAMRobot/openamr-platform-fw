@@ -12,6 +12,7 @@
 #include "oamr/uros_app.h"
 
 #include "oamr/uros_alloc.h"
+#include "oamr/uros_range.h"
 #include "oamr/uros_time.h"
 
 #include <math.h>
@@ -73,9 +74,8 @@ enum {
 static const char *const k_range_topic[OAMR_UROS_RANGE_COUNT] = {
     "tof/front",           "tof/rear",           "ultrasonic/front_left",
     "ultrasonic/front_right", "ultrasonic/rear_left", "ultrasonic/rear_right"};
-static const char *const k_range_frame[OAMR_UROS_RANGE_COUNT] = {
-    "tof_front_link",           "tof_rear_link",           "ultrasonic_front_left_link",
-    "ultrasonic_front_right_link", "ultrasonic_rear_left_link", "ultrasonic_rear_right_link"};
+/* Host URDF link names (oamr/uros_range.h). */
+static const char *const k_range_frame[OAMR_UROS_RANGE_COUNT] = OAMR_UROS_RANGE_FRAMES;
 
 static uint8_t s_arena_mem[OAMR_UROS_ARENA_BYTES] __attribute__((aligned(8)));
 static oamr_arena_t s_arena;
@@ -708,8 +708,7 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
         for (i = 0u; i < OAMR_UROS_RANGE_COUNT; ++i) {
             sensor_msgs__msg__Range *r = &s_range_msg[i];
             const oamr_uros_range_meta_t *meta = &s_cfg.range[i];
-            bool known = snap->range[i].fresh && (meta->max_range_m > meta->min_range_m) &&
-                         isfinite(snap->range[i].range_m);
+            bool known = oamr_uros_range_known(meta, &snap->range[i]);
             epoch_sample = epoch_now;
             if (known &&
                 !oamr_uros_time_sample(&s_time, true, snap->range[i].stamp_us, now,
@@ -718,7 +717,7 @@ static void publish_due(const oamr_uros_snapshot_t *snap, bool report)
             }
             stamp(&r->header.stamp, epoch_sample);
             /* Unknown is NaN, never +Inf (free space). */
-            r->range = known ? snap->range[i].range_m : NAN;
+            r->range = oamr_uros_range_value(meta, &snap->range[i]);
             (void)PUB(PUB_RANGE0 + i, r);
         }
     }

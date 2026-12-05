@@ -34,6 +34,15 @@ extern "C" {
 #define OAMR_LIFT_COB_RPDO1 (0x200u + OAMR_LIFT_NODE_ID)
 #define OAMR_LIFT_COB_RPDO2 (0x300u + OAMR_LIFT_NODE_ID)
 #define OAMR_LIFT_COB_HEARTBEAT (0x700u + OAMR_LIFT_NODE_ID)
+/* CiA 301 NMT command: COB-ID 0x000, [command, node id]. */
+#define OAMR_LIFT_COB_NMT 0x000u
+#define OAMR_LIFT_NMT_CMD_START 0x01u
+/* NMT start supervision: at most this many starts per boot-up or entry into
+ * PRE-OPERATIONAL, at least this far apart. A node that stays
+ * PRE-OPERATIONAL after the last retry is left alone until it boots again
+ * or the link is lost and regained. */
+#define OAMR_LIFT_NMT_START_MAX_TRIES 3u
+#define OAMR_LIFT_NMT_START_RETRY_US UINT64_C(1000000)
 
 #define OAMR_LIFT_POSITION_UNKNOWN 0xFFFFu
 #define OAMR_LIFT_STOP_NONE 0xFFu
@@ -136,6 +145,16 @@ typedef struct {
     uint32_t bootups;          /* boot-up messages seen */
 } oamr_lift_counters_t;
 
+/* Bounded NMT start of the lift node (OAMR_LIFT_NODE_NMT_START). Pure state;
+ * the caller sends the frame. */
+typedef struct {
+    bool enabled;
+    bool armed;          /* node announced boot-up or PRE-OPERATIONAL */
+    uint8_t tries;       /* starts sent since armed */
+    uint64_t last_try_us;
+    uint32_t starts_sent;
+} oamr_lift_nmt_start_t;
+
 typedef struct {
     oamr_lift_link_config_t config;
     bool configured;
@@ -153,6 +172,7 @@ typedef struct {
     bool emcy_seen;
     oamr_lift_emcy_t last_emcy;
     oamr_lift_counters_t counters;
+    oamr_lift_nmt_start_t nmt_start;
 } oamr_lift_link_t;
 
 bool oamr_lift_link_config_valid(const oamr_lift_link_config_t *config);
@@ -166,6 +186,18 @@ void oamr_lift_link_poll(oamr_lift_link_t *link, uint64_t now_us);
 /* True if the lift status may be reported as current: link OK, counter in
  * sync and a TPDO1 decoded since the link came up. */
 bool oamr_lift_link_status_usable(const oamr_lift_link_t *link);
+
+/* Enable the bounded NMT start (off after init). */
+void oamr_lift_link_enable_nmt_start(oamr_lift_link_t *link, bool enabled);
+/* Called every control loop after rx and poll. True with *out set to the NMT
+ * start for node 0x10 when one is due: enabled, link OK, the last heartbeat
+ * is boot-up or PRE-OPERATIONAL, fewer than OAMR_LIFT_NMT_START_MAX_TRIES
+ * since the node entered that state, and OAMR_LIFT_NMT_START_RETRY_US since
+ * the previous one. Counts the start as sent. */
+bool oamr_lift_link_nmt_start_due(oamr_lift_link_t *link, uint64_t now_us,
+                                  oamr_can_frame_t *out);
+/* NMT "start remote node" for the lift node only: 0x000 [01 10]. */
+void oamr_lift_encode_nmt_start(oamr_can_frame_t *out);
 
 /* Pure codecs. Decoders return false on a wrong DLC or an out-of-range value. */
 bool oamr_lift_decode_status(const uint8_t *data, uint8_t dlc, oamr_lift_status_t *out);

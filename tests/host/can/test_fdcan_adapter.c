@@ -2,6 +2,7 @@
 #include "test_harness.h"
 
 #include "fdcan_adapter.h"
+#include "app_time.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -73,6 +74,9 @@ typedef struct {
     uint8_t tx_data[8];
     uint32_t tx_free;
     bool simulate_tx_fifo;
+    uint16_t timestamp_counter;
+    uint32_t timestamp_prescaler;
+    uint32_t timestamp_operation;
 } fake_bus_t;
 
 FDCAN_HandleTypeDef hfdcan1;
@@ -510,6 +514,37 @@ uint32_t HAL_FDCAN_GetTxFifoFreeLevel(const FDCAN_HandleTypeDef *hfdcan)
     return bus < FDCAN_ADAPTER_BUS_COUNT ? fake_buses[bus].tx_free : 0u;
 }
 
+HAL_StatusTypeDef HAL_FDCAN_ConfigTimestampCounter(FDCAN_HandleTypeDef *hfdcan,
+                                                   uint32_t prescaler)
+{
+    const fdcan_adapter_bus_t bus = bus_from_handle(hfdcan);
+
+    if (bus >= FDCAN_ADAPTER_BUS_COUNT) {
+        return HAL_ERROR;
+    }
+    fake_buses[bus].timestamp_prescaler = prescaler;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_FDCAN_EnableTimestampCounter(FDCAN_HandleTypeDef *hfdcan,
+                                                   uint32_t operation)
+{
+    const fdcan_adapter_bus_t bus = bus_from_handle(hfdcan);
+
+    if (bus >= FDCAN_ADAPTER_BUS_COUNT) {
+        return HAL_ERROR;
+    }
+    fake_buses[bus].timestamp_operation = operation;
+    return HAL_OK;
+}
+
+uint16_t HAL_FDCAN_GetTimestampCounter(const FDCAN_HandleTypeDef *hfdcan)
+{
+    const fdcan_adapter_bus_t bus = bus_from_handle(hfdcan);
+
+    return bus < FDCAN_ADAPTER_BUS_COUNT ? fake_buses[bus].timestamp_counter : 0u;
+}
+
 static void common_initialization_order_filters_and_notifications(void)
 {
     static const call_type_t tx_order[] = {
@@ -824,7 +859,7 @@ static void rx_queue_full_drops_newest_and_wraps_in_fifo_order(void)
 
     initialize_adapter();
     CHECK(FDCAN_ADAPTER_RX_QUEUE_CAPACITY == 8u);
-    CHECK(FDCAN_ADAPTER_POLL_LIMIT == 8u);
+    CHECK(FDCAN_ADAPTER_POLL_LIMIT == 16u);
     for (index = 0u; index < 8u; ++index) {
         inject_standard(FDCAN_ADAPTER_FDCAN1, (uint32_t)index,
                         FDCAN_DLC_BYTES_8, (uint8_t)index);
@@ -1119,6 +1154,183 @@ static void receive_capture_continues_across_hal_tick_rollover(void)
     CHECK(after.timestamp_us == before.timestamp_us + 2000u);
 }
 
+/* H723 bit timing (main.c MX_FDCAN*_Init, 48 MHz kernel clock): one nominal
+ * bit is 16 time quanta; FDCAN1/3 prescaler 6 (500 kbit/s, 2 us per bit),
+ * FDCAN2 prescaler 12 (250 kbit/s, 4 us per bit). The timestamp counter
+ * counts units of 16 bits: 32 us on FDCAN1/3, 64 us on FDCAN2. */
+static void set_h723_bit_timing(void)
+{
+    size_t index;
+
+    for (index = 0u; index < TEST_BUS_COUNT; ++index) {
+        handles[index]->Init.NominalTimeSeg1 = 13u;
+        handles[index]->Init.NominalTimeSeg2 = 2u;
+        handles[index]->Init.NominalPrescaler = (index == 1u) ? 12u : 6u;
+    }
+}
+
+static void inject_standard_at(fdcan_adapter_bus_t bus, uint32_t id, uint16_t stamp)
+{
+    FDCAN_RxHeaderTypeDef header;
+    uint8_t data[8] = {0};
+
+    set_standard_header(&header, id, FDCAN_DLC_BYTES_8);
+    header.RxTimestamp = stamp;
+    inject_frame(bus, &header, data);
+}
+
+static void rx_timestamp_counter_is_enabled_before_start(void)
+{
+    size_t index;
+
+    initialize_adapter();
+    for (index = 0u; index < TEST_BUS_COUNT; ++index) {
+        CHECK(fake_buses[index].timestamp_prescaler == FDCAN_TIMESTAMP_PRESC_16);
+        CHECK(fake_buses[index].timestamp_operation == FDCAN_TIMESTAMP_INTERNAL);
+    }
+}
+
+/* Frames captured at t and taken from the FIFO later keep t. */
+static void rx_frames_keep_capture_time_not_callback_time(void)
+{
+    oamr_can_frame_t frame;
+    uint64_t callback_us;
+
+    initialize_adapter();
+    set_h723_bit_timing();
+    /* A captured at counter 1000, B 100 ms later (3125 x 32 us); the
+     * interrupt runs 200 ms after A. */
+    inject_standard_at(FDCAN_ADAPTER_FDCAN1, 0x181u, 1000u);
+    inject_standard_at(FDCAN_ADAPTER_FDCAN1, 0x281u, 1000u + 3125u);
+    fake_buses[FDCAN_ADAPTER_FDCAN1].timestamp_counter = 1000u + 6250u;
+    fake_now_ms += 500u;
+    fdcan_adapter_rx_fifo0(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    callback_us = app_monotonic_us();
+    /* Delivered to the application 50 ms after the interrupt. */
+    fake_now_ms += 50u;
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &frame) == OAMR_STATUS_OK);
+    CHECK(frame.id == 0x181u);
+    CHECK(frame.timestamp_us == callback_us - 200000u);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN1, &frame) == OAMR_STATUS_OK);
+    CHECK(frame.id == 0x281u);
+    CHECK(frame.timestamp_us == callback_us - 100000u);
+}
+
+static void rx_capture_time_handles_counter_wrap_and_bus_rate(void)
+{
+    oamr_can_frame_t frame;
+    uint64_t callback_us;
+
+    initialize_adapter();
+    set_h723_bit_timing();
+    /* 16-bit wrap: 65500 -> 100 is 136 units of 32 us on FDCAN3. */
+    inject_standard_at(FDCAN_ADAPTER_FDCAN3, 0x710u, 65500u);
+    fake_buses[FDCAN_ADAPTER_FDCAN3].timestamp_counter = 100u;
+    fake_now_ms += 500u;
+    fdcan_adapter_rx_fifo0(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    callback_us = app_monotonic_us();
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK);
+    CHECK(frame.timestamp_us == callback_us - 136u * 32u);
+    /* FDCAN2 at 250 kbit/s: 100 units are 6.4 ms. */
+    {
+        FDCAN_RxHeaderTypeDef header;
+        uint8_t data[8] = {0};
+        set_daly_header(&header, FDCAN_DLC_BYTES_8);
+        header.RxTimestamp = 200u;
+        inject_frame(FDCAN_ADAPTER_FDCAN2, &header, data);
+    }
+    fake_buses[FDCAN_ADAPTER_FDCAN2].timestamp_counter = 300u;
+    fdcan_adapter_rx_fifo0(&hfdcan2, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN2, &frame) == OAMR_STATUS_OK);
+    CHECK(frame.timestamp_us == callback_us - 6400u);
+    /* A frame stamped just after the interrupt read the counter is not
+     * dated two seconds back by the wrap. */
+    inject_standard_at(FDCAN_ADAPTER_FDCAN3, 0x710u, 105u);
+    fdcan_adapter_rx_fifo0(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) == OAMR_STATUS_OK);
+    CHECK(frame.timestamp_us == app_monotonic_us());
+}
+
+/* FDCAN3 allow-list: RPDO2 0x310 always; the NMT start 0x000 [01 10] only
+ * with OAMR_LIFT_NODE_NMT_START; never another node, command or RPDO1. */
+static void fdcan3_allow_list_nmt_start_for_lift_node_only(void)
+{
+    oamr_can_frame_t start = {.id = 0x000u, .id_type = OAMR_CAN_ID_STANDARD,
+                              .dlc = 2u, .data = {0x01u, 0x10u}};
+    oamr_can_frame_t other;
+    unsigned int expected_calls = 0u;
+
+    initialize_adapter();
+#if OAMR_LIFT_NODE_NMT_START
+    CHECK(fdcan_adapter_send_aux_frame(&start) == OAMR_STATUS_OK);
+    expected_calls++;
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_header.Identifier == 0x000u);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_header.DataLength == FDCAN_DLC_BYTES_2);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_data[0] == 0x01u);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_data[1] == 0x10u);
+#else
+    CHECK(fdcan_adapter_send_aux_frame(&start) == OAMR_STATUS_INVALID);
+#endif
+    other = start;
+    other.data[1] = 0x00u; /* all nodes */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.data[1] = 0x11u; /* another node */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.data[0] = 0x80u; /* enter PRE-OPERATIONAL */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.data[0] = 0x81u; /* reset node */
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.dlc = 3u;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other = start;
+    other.id_type = OAMR_CAN_ID_EXTENDED;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    other.id_type = OAMR_CAN_ID_STANDARD;
+    other.id = 0x210u; /* RPDO1 LiftCommand */
+    other.dlc = 3u;
+    other.data[0] = 1u;
+    other.data[1] = 1u;
+    other.data[2] = 0u;
+    CHECK(fdcan_adapter_send_aux_frame(&other) == OAMR_STATUS_INVALID);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].tx_calls == expected_calls);
+}
+
+/* One interrupt empties the whole 16-element hardware FIFO (bounded). */
+static void rx_callback_drains_full_hardware_fifo(void)
+{
+    fdcan_adapter_diagnostics_t diagnostics;
+    oamr_can_frame_t frame;
+    size_t index;
+
+    initialize_adapter();
+    CHECK(FDCAN_ADAPTER_POLL_LIMIT >= hfdcan1.Init.RxFifo0ElmtsNbr);
+    for (index = 0u; index < 16u; ++index) {
+        inject_standard(FDCAN_ADAPTER_FDCAN3, 0x700u + (uint32_t)index,
+                        FDCAN_DLC_BYTES_8, (uint8_t)index);
+    }
+    fdcan_adapter_rx_fifo0(&hfdcan3, FDCAN_IT_RX_FIFO0_FULL);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].rx_head == 16u);
+    CHECK(HAL_FDCAN_GetRxFifoFillLevel(&hfdcan3, FDCAN_RX_FIFO0) == 0u);
+    get_diagnostics(FDCAN_ADAPTER_FDCAN3, &diagnostics);
+    CHECK(diagnostics.rx_frames + diagnostics.rx_queue_overflows == 16u);
+    for (index = 0u; index < 16u; ++index) {
+        if (fdcan_adapter_receive(FDCAN_ADAPTER_FDCAN3, &frame) != OAMR_STATUS_OK) {
+            break;
+        }
+        CHECK(frame.id == 0x700u + (uint32_t)index);
+    }
+    CHECK(index == FDCAN_ADAPTER_RX_QUEUE_CAPACITY);
+    /* Bounded: more than POLL_LIMIT pending frames are not all taken. */
+    initialize_adapter();
+    for (index = 0u; index < FDCAN_ADAPTER_POLL_LIMIT + 2u; ++index) {
+        inject_standard(FDCAN_ADAPTER_FDCAN3, 0x700u, FDCAN_DLC_BYTES_8, 0u);
+    }
+    fdcan_adapter_rx_fifo0(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+    CHECK(fake_buses[FDCAN_ADAPTER_FDCAN3].rx_head == FDCAN_ADAPTER_POLL_LIMIT);
+}
+
 int main(void)
 {
     RUN(common_initialization_order_filters_and_notifications);
@@ -1144,6 +1356,11 @@ int main(void)
     RUN(successful_restart_reopens_transport_tx_not_safety);
     RUN(receive_and_diagnostics_restore_primask);
     RUN(receive_capture_continues_across_hal_tick_rollover);
+    RUN(rx_timestamp_counter_is_enabled_before_start);
+    RUN(rx_frames_keep_capture_time_not_callback_time);
+    RUN(rx_capture_time_handles_counter_wrap_and_bus_rate);
+    RUN(rx_callback_drains_full_hardware_fifo);
+    RUN(fdcan3_allow_list_nmt_start_for_lift_node_only);
 
     return TEST_END();
 }
