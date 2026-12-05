@@ -74,5 +74,7 @@ def mc_e2e_clock():
         if value != 0:
             nvic.Frequency = int(value)
             print "E2E_CLOCK SystemCoreClock=%d" % value
-    bus.AddWatchpointHook(bus.GetSymbolAddress("SystemCoreClock"), SysbusAccessWidth.DoubleWord,
+    if "clock_addr" not in E2E:  # symbols are gone after machine Reset; keep the address
+        E2E["clock_addr"] = bus.GetSymbolAddress("SystemCoreClock")
+    bus.AddWatchpointHook(E2E["clock_addr"], SysbusAccessWidth.DoubleWord,
                           Access.Write, BusHookDelegate(on_write))

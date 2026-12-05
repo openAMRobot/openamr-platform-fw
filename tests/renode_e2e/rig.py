@@ -112,7 +112,7 @@ def symbol(elf, name):
 class Renode:
     """One Renode process on the monitor's stdin; replies are read back from its log."""
 
-    def __init__(self, elf, out):
+    def __init__(self, elf, out, rsr=None):
         self.out = out
         self.pty = out / "usart3.pty"
         if os.path.lexists(self.pty):
@@ -138,6 +138,10 @@ class Renode:
             f'emulation CreateUartPtyTerminal "usart3pty" "{self.pty}" true',
             "connector Connect sysbus.usart3 usart3pty",
             f"include @{TIME_SCRIPT}",
+            # RCC_RSR (RM0468 8.7.38, offset 0xD0) is not modelled; a read hook returns the flags
+            # a real reset would leave, so the reset-cause path of the image runs on them.
+            (f'sysbus SetHookAfterPeripheralRead sysbus.rcc "if offset == 0xD0: value = {rsr:#x}"'
+             if rsr is not None else ""),
             "logLevel 3",
             "e2e_clock" if os.environ.get("OAMR_E2E_CLOCK", "1") == "1" else "",
             f"e2e_throttle {THROTTLE_MS}" if THROTTLE_MS > 0 else "e2e_time",
@@ -187,6 +191,27 @@ class Renode:
 
     def write32(self, addr, value):
         self.query(f"sysbus WriteDoubleWord 0x{addr:08x} 0x{value & 0xFFFFFFFF:08x}")
+
+    def reset_with_rsr(self, rsr):
+        """Reset the MCU (Renode reloads the ELF) with RCC_RSR reading rsr afterwards."""
+        hook = f"if offset == 0xD0: value = {rsr:#x}" if rsr is not None else ""
+        self.query("pause")
+        self.query(f'sysbus SetHookAfterPeripheralRead sysbus.rcc "{hook}"')
+        self.query("machine Reset")
+        # The H743 model resets VTOR to 0; the image's vectors are in flash.
+        self.query("cpu VectorTableOffset 0x08000000")
+        # The reset drops bus watchpoints and the NVIC frequency; install the clock hook again.
+        self.query("cpu PerformanceInMips %d" % MIPS)
+        if os.environ.get("OAMR_E2E_CLOCK", "1") == "1":
+            self.query("e2e_clock")
+        self.query(f"e2e_throttle {THROTTLE_MS}" if THROTTLE_MS > 0 else "e2e_time")
+        self.query("start")
+
+    def bus_off(self, peripheral, on):
+        """Register-level bus-off: FDCAN PSR (offset 0x44) reads with BO (bit 7) set while on.
+        Nothing electrical is modelled: the MCAN model keeps sending and receiving."""
+        hook = 'if offset == 0x44: value = value | 0x80' if on else ""
+        self.query(f'sysbus SetHookAfterPeripheralRead sysbus.{peripheral} "{hook}"')
 
     def times(self):
         """(virtual_s, wall_s) since the throttle started."""
@@ -247,7 +272,7 @@ class Trace:
         self.path = out / f"{iface}.candump.log"
         self.fh = open(self.path, "w", encoding="utf-8")
         self.proc = subprocess.Popen(["candump", "-L", iface], stdout=self.fh,
-                                     stderr=subprocess.STDOUT)
+                                     stderr=subprocess.STDOUT, start_new_session=True)
 
     def frames(self, since=0.0):
         """[(t, id, bytes)] with t in host wall seconds (time.time())."""
@@ -363,6 +388,25 @@ class Ros:
             self.pub.publish(msg)
             time.sleep(1.0 / rate_hz)
 
+    def cmd_vel_stream(self, linear, angular, rate_hz=10.0):
+        """Start publishing in the background; returns a stop() callable."""
+        done = threading.Event()
+        msg = self.Twist()
+        msg.linear.x = float(linear)
+        msg.angular.z = float(angular)
+
+        def run():
+            while not done.is_set():
+                self.pub.publish(msg)
+                done.wait(1.0 / rate_hz)
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+
+        def stop():
+            done.set()
+            th.join(timeout=2)
+        return stop
+
     def stop(self):
         self._run = False
         self.thread.join(timeout=2)
@@ -374,24 +418,35 @@ class Ros:
 class Rig:
     """Brings the whole chain up for one image; stop() tears it down and keeps the artifacts."""
 
-    def __init__(self, image, out, zlac=True):
-        import can
+    def __init__(self, image, out, zlac=True, rsr=None):
+        self.rsr = rsr
         self.image, self.out = image, Path(out).resolve()
-        self.out.mkdir(parents=True, exist_ok=True)
+        if self.out.exists():
+            shutil.rmtree(self.out)
+        self.out.mkdir(parents=True)
         self.elf = ELF[image].resolve()
         self.parts = []
+        self.zlac = None
+        self.drive_bus = self.lift_bus = None
+        try:
+            self._start(zlac)
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self, zlac):
+        import can
         self.trace1 = self._keep(Trace(DRIVE_IF, self.out))
         self.trace3 = self._keep(Trace(LIFT_IF, self.out))
         self.drive_bus = can.Bus(interface="socketcan", channel=DRIVE_IF)
         self.lift_bus = can.Bus(interface="socketcan", channel=LIFT_IF)
-        self.zlac = None
         if zlac:
             from zlac8015d_pdo import ZlacPdoEmulator
             self.zlac = ZlacPdoEmulator(self.drive_bus, node_id=1, profile="commissioned").start()
         self.ctl017 = self._keep(Ctl017(self.out))
         self.ros = self._keep(Ros(self.out))
         self.t_start = time.time()
-        self.renode = self._keep(Renode(self.elf, self.out))
+        self.renode = self._keep(Renode(self.elf, self.out, self.rsr))
         if not wait_for(lambda: os.path.exists(self.renode.pty), 120):
             raise RuntimeError("Renode did not create the USART3 pty; see renode.log")
         self.agent = self._keep(Agent(self.renode.pty, self.out))
@@ -419,5 +474,6 @@ class Rig:
                 p.stop()
             except Exception as e:  # keep tearing down; the artifacts matter more
                 print(f"teardown {type(p).__name__}: {e}", file=sys.stderr)
-        self.drive_bus.shutdown()
-        self.lift_bus.shutdown()
+        for b in (self.drive_bus, self.lift_bus):
+            if b is not None:
+                b.shutdown()
