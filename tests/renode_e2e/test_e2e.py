@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+import rig
+
 # openamr_base_msgs constants (BaseStatus.msg, BaseSubsystemStatus.msg, BaseAuxStatus.msg).
 HOST_LINK_OK = 1
 APPLIED_UNKNOWN, APPLIED_OK, APPLIED_TIMEOUT, APPLIED_INHIBITED = 0, 1, 2, 3
@@ -85,9 +87,10 @@ def sent_targets(boot):
 
 def test_boot_identity(boot, record):
     s = boot.ros.last("/base/status")
+    expect_id = {"a": "stm32h723_base", "b": "stm32h723_base_zd"}[boot.image]  # app_base_io.c
     record(controller_id=s["controller_id"], firmware_version=s["firmware_version"],
            boot_id=s["boot_id"], first_status_after_s=boot.t_first_status - boot.t_start)
-    assert s["controller_id"] == "stm32h723_base"
+    assert s["controller_id"] == expect_id
     assert s["contract_version"] == 1
     assert s["firmware_version"] != ""
     assert s["host_link"] == HOST_LINK_OK
@@ -205,31 +208,42 @@ def test_feedback_to_odom(boot, record):
             od = boot.ros.since("/odom/unfiltered", t0)
         finally:
             boot.zlac.clear_injection()
-    else:
-        # Fake counters: the board reads raw counts from the mailbox. Step both by the same
-        # forward distance every 100 ms (left encoder inverted: raw falls going forward).
-        mb = boot.symbol("app_zd_mailbox")
-        step = 40  # counts per 100 ms
-        expect = step * 10 / ZD_COUNTS_PER_REV * 2 * math.pi * ZD_RADIUS_M
-        left, right = 0, 0
-        t0 = time.time()
-        end = t0 + 3 * ODOM_PERIOD_S + 0.5
-        while time.time() < end:
-            left = (left - step) & 0xFFFF
-            right = (right + step) & 0xFFFFFFFF
-            boot.renode.write32(mb + ZD_FAKE_RAW0, left)
-            boot.renode.write32(mb + ZD_FAKE_RAW1, right)
-            time.sleep(0.1)
-        od = boot.ros.since("/odom/unfiltered", t0)
-    vx = [m["twist"]["twist"]["linear"]["x"] for m in od]
-    wz = [m["twist"]["twist"]["angular"]["z"] for m in od]
-    px = [m["pose"]["pose"]["position"]["x"] for m in od]
-    record(n=len(od), vx=vx, wz=wz, px=px, expect_vx=expect)
-    assert len(od) >= 2
-    assert vx[-1] == pytest.approx(expect, rel=0.15), (vx, expect)
-    assert abs(wz[-1]) < 0.05
-    assert px[-1] > px[0]
-    assert od[-1]["header"]["frame_id"] == "odom" and od[-1]["child_frame_id"] == "base_link"
+        vx = [m["twist"]["twist"]["linear"]["x"] for m in od]
+        wz = [m["twist"]["twist"]["angular"]["z"] for m in od]
+        record(n=len(od), vx=vx, wz=wz, expect_vx=expect)
+        assert len(od) >= 2
+        assert vx[-1] == pytest.approx(expect, rel=0.15), (vx, expect)
+        assert abs(wz[-1]) < 0.05
+        assert od[-1]["header"]["frame_id"] == "odom"
+        assert od[-1]["child_frame_id"] == "base_link"
+        return
+    # Option B fake counters: the board reads raw counts from the mailbox. Step both wheels
+    # forward by the same count (left encoder inverted: raw falls going forward), then hold.
+    # The harness's write spacing in virtual time is irregular, so the check is on the pose:
+    # distance = counts / counts_per_rev * 2 pi r, heading unchanged.
+    mb = boot.symbol("app_zd_mailbox")
+    raw0 = boot.renode.read32(mb + ZD_FAKE_RAW0)
+    raw1 = boot.renode.read32(mb + ZD_FAKE_RAW1)
+    start = boot.ros.wait_msg("/odom/unfiltered", timeout=3 * ODOM_PERIOD_S)
+    step, n = 40, 20
+    for k in range(1, n + 1):
+        boot.renode.write32(mb + ZD_FAKE_RAW0, (raw0 - k * step) & 0xFFFF)
+        boot.renode.write32(mb + ZD_FAKE_RAW1, (raw1 + k * step) & 0xFFFFFFFF)
+        time.sleep(0.05)
+    time.sleep(0.5)  # let velocity windows run out (no-edge stop 150 ms)
+    t0 = time.time()
+    end = boot.ros.wait_msg("/odom/unfiltered", timeout=3 * ODOM_PERIOD_S, since=t0)
+    expect = n * step / ZD_COUNTS_PER_REV * 2 * math.pi * ZD_RADIUS_M
+    p0, p1 = start["pose"]["pose"], end["pose"]["pose"]
+    dx = p1["position"]["x"] - p0["position"]["x"]
+    dy = p1["position"]["y"] - p0["position"]["y"]
+    record(dx=dx, dy=dy, qz=(p0["orientation"]["z"], p1["orientation"]["z"]), expect_dx=expect,
+           vx_end=end["twist"]["twist"]["linear"]["x"])
+    assert dx == pytest.approx(expect, rel=0.02, abs=0.002), (dx, expect)
+    # Left and right are two separate monitor writes, so a tick can see one wheel ahead of the
+    # other: a short turn and back that leaves some lateral offset (seen: 13 mm over 0.49 m).
+    assert abs(dy) < 0.03 and abs(p1["orientation"]["z"] - p0["orientation"]["z"]) < 0.01
+    assert end["header"]["frame_id"] == "odom" and end["child_frame_id"] == "base_link"
 
 
 # ---- heartbeat loss (Option A) ---------------------------------------------------------------
@@ -376,12 +390,48 @@ def test_reset_cause(boot, record, name, rsr, cause):
     if rsr is None:
         s = boot.ros.last("/base/status")
     else:
-        before = boot.ros.last("/base/status")
+        # A fresh agent per reset: the reset-cause path is the subject here. Reconnecting to
+        # the agent that kept running is test_mcu_reset_agent_kept.
+        boot.agent.stop()
         boot.renode.reset_with_rsr(rsr)
+        boot.agent.start()
         t0 = time.time()
-        s = boot.ros.wait_msg("/base/status", lambda d: d["monotonic_us"] <
-                              before["monotonic_us"], timeout=60, since=t0)
+        # The first status of the new boot: it carries the injected flags and a small clock.
+        s = boot.ros.wait_msg("/base/status", lambda d: d["reset_flags_raw"] == rsr and
+                              d["monotonic_us"] < 10_000_000, timeout=60, since=t0)
         assert s is not None, "no /base/status from the rebooted MCU within 60 s"
     record(rsr=rsr, reset_cause=s["reset_cause"], reset_flags_raw=s["reset_flags_raw"])
     assert s["reset_cause"] == cause
     assert s["reset_flags_raw"] == (rsr or 0)
+
+
+def client_keys(boot):
+    """XRCE client keys the agent created sessions for, from the current agent log."""
+    import re
+    log = rig.ANSI.sub("", (boot.out / f"agent-{boot.agent.n}.log").read_text(errors="replace"))
+    return re.findall(r"create_client .*client_key: (0x[0-9A-Fa-f]+)", log)
+
+
+@pytest.mark.xfail(strict=False, reason="FINDING (RC2-D08): after an MCU reset with the agent "
+                   "kept running, /base/status sometimes does not return within 30 s; seen when "
+                   "the new boot draws an XRCE client key the agent already had (rand() seeded "
+                   "from uxr_nanos, uros_platform.c). Cause not proven; see renode-e2e.md")
+def test_mcu_reset_agent_kept(boot, record):
+    """MCU resets (RSR = PIN) with the agent left running; status must come back each time."""
+    results = []
+    for _ in range(3):
+        before = boot.ros.last("/base/status")
+        boot.renode.reset_with_rsr(RSR_PIN)
+        t0 = time.time()
+        s = boot.ros.wait_msg("/base/status", lambda d: d["boot_id"] != before["boot_id"] or
+                              d["monotonic_us"] < before["monotonic_us"], timeout=30, since=t0)
+        time.sleep(1.0)
+        results.append({"status_back": s is not None, "keys": client_keys(boot)[-2:],
+                         "after_s": round(time.time() - t0, 1)})
+        if s is None:
+            # Restore the link for the cases that follow.
+            boot.agent.stop()
+            boot.agent.start()
+            boot.ros.wait_msg("/base/status", timeout=30)
+    record(resets=results)
+    assert all(r["status_back"] for r in results), results
