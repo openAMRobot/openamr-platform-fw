@@ -2,6 +2,11 @@
 
 ## OpenAMRobot 2.0 — current firmware target
 
+> [!TIP]
+> **Join the team.** This repository is part of the OpenAMRobot track **Firmware and embedded**. STM32 base controller, CAN and CANopen drives, micro-ROS, lift and sensors, all testable in Renode before any board is on the bench. Most tasks start in simulation, no hardware needed. Take a [good first issue](https://github.com/search?q=org%3AopenAMRobot+label%3A%22good+first+issue%22+state%3Aopen&type=issues), open a draft pull request, and grow from one issue to owning a module. A maintainer answers within two working days, and contributors are credited on the [Team page](https://botshare.ai/team).
+>
+> **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
+
 **Status: development and bench validation; physical commissioning is not established by this README.** The target base controller is NUCLEO-H723ZG (STM32H723). CAN1 serves traction, CAN2 the isolated BMS link, and CAN3 auxiliary actuators including the lift. See the [2.0 controller interface](docs/architecture/base-controller-2-0-io.md) and [decision register](https://github.com/openAMRobot/.github/blob/main/decisions.yaml); reconcile any older interface revision against the current approved baseline.
 
 Powered motion requires the applicable hardware safety and firmware validation gates. Track the open [GPIO](https://github.com/openAMRobot/openamr-platform-fw/issues/66), [clock](https://github.com/openAMRobot/openamr-platform-fw/issues/67), [watchdog](https://github.com/openAMRobot/openamr-platform-fw/issues/69) and [UART](https://github.com/openAMRobot/openamr-platform-fw/issues/70) validation work.
