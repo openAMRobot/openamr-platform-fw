@@ -1,1 +1,12 @@
-* @evans-kwashie @BotshareAI
+# The electrical owner is code owner of the firmware.
+* @evans-kwashie
+# Safety paths: the electrical owner and the platform lead.
+*estop* @evans-kwashie @BotshareAI
+*e_stop* @evans-kwashie @BotshareAI
+*emergency* @evans-kwashie @BotshareAI
+*brake* @evans-kwashie @BotshareAI
+*contactor* @evans-kwashie @BotshareAI
+*watchdog* @evans-kwashie @BotshareAI
+*motor_enable* @evans-kwashie @BotshareAI
+*charge_inhibit* @evans-kwashie @BotshareAI
+*safety* @evans-kwashie @BotshareAI
