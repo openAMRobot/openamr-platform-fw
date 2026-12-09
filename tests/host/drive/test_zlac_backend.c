@@ -705,6 +705,218 @@ static void transport_health_inhibits_and_requires_new_commands(void)
     }
 }
 
+/* ---- RC2-F07 fault validation: backend inhibits with a permit double that grants everything ----
+ *
+ * t_permit above denies for stale heartbeat, read-back, bus-off, drive fault and invalid
+ * feedback by itself, so it hides the backend's own inhibit bits. The real permit provider
+ * is not in this tree. These cases use a double that grants whatever it is shown, so only
+ * the backend's inhibit bits stand between a fault and a non-zero target. The double is a
+ * test fixture, not a permit provider and not safety evidence. */
+
+static oamr_drive_permit_t t_permit_any(void *ctx, const oamr_drive_safety_view_t *v)
+{
+    (void)ctx;
+    (void)v;
+    return OAMR_DRIVE_PERMIT_GRANTED;
+}
+
+static oamr_drive_safety_hooks_t grant_all_hooks = {NULL, t_permit_any, t_fresh, t_fault, t_request};
+
+typedef struct {
+    bool heartbeat;
+    bool position;
+    bool velocity;
+    bool statusword;
+} parts_t;
+
+static void emit_parts(unsigned tick, const parts_t *p)
+{
+    oamr_co_frame_t f;
+    if (have_answer) {
+        have_answer = false;
+        deliver(&pending_answer);
+    }
+    if (p->heartbeat && tick % 5u == 0u) {
+        (void)memset(&f, 0, sizeof(f));
+        f.id = 0x700u + NODE;
+        f.dlc = 1u;
+        f.data[0] = 0x05u;
+        deliver(&f);
+    }
+    if (p->position) {
+        (void)memset(&f, 0, sizeof(f));
+        f.id = 0x180u + NODE;
+        f.dlc = 8u;
+        put32(&f.data[0], pos[0]);
+        put32(&f.data[4], pos[1]);
+        deliver(&f);
+    }
+    if (p->velocity) {
+        (void)memset(&f, 0, sizeof(f));
+        f.id = 0x280u + NODE;
+        f.dlc = 8u;
+        put32(&f.data[0], vel_raw[0]);
+        put32(&f.data[4], vel_raw[1]);
+        deliver(&f);
+    }
+    if (p->statusword) {
+        (void)memset(&f, 0, sizeof(f));
+        f.id = 0x380u + NODE;
+        f.dlc = 2u;
+        f.data[0] = (uint8_t)statusword;
+        f.data[1] = (uint8_t)(statusword >> 8);
+        deliver(&f);
+    }
+}
+
+static void run_parts(unsigned n, const parts_t *p, bool command)
+{
+    unsigned i;
+    oamr_twist_t t = {0.3f, 0.0f};
+    for (i = 0; i < n; ++i) {
+        now += 20000u;
+        emit_parts(i, p);
+        if (command) {
+            (void)oamr_drive_control_set_command(&ctl, &t, now);
+        }
+        CHECK(oamr_drive_control_tick(&ctl, now) == OAMR_STATUS_OK);
+    }
+}
+
+/* Healthy, read-back MATCH, moving, with the grant-everything permit double. */
+static void healthy_and_moving_with_grant_all(void)
+{
+    reset_world();
+    start(&grant_all_hooks);
+    make_all_compare();
+    run_ticks(200, false, 0.0f, 0.0f); /* read-back completes */
+    run_ticks(100, true, 0.3f, 0.0f);
+    CHECK(oamr_drive_control_status(&ctl)->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+}
+
+static void own_inhibit_bits_stop_motion_when_the_permit_double_grants_everything(void)
+{
+    static const struct {
+        const char *name;
+        parts_t parts;
+        unsigned ticks;
+        uint32_t bit;
+    } cases[] = {
+        {"heartbeat silent", {false, true, true, true}, 20u, OAMR_DRIVE_INHIBIT_HEARTBEAT},
+        {"statusword silent", {true, true, true, false}, 5u, OAMR_DRIVE_INHIBIT_FAULT},
+        {"wheel feedback silent", {true, false, false, true}, 5u, OAMR_DRIVE_INHIBIT_FEEDBACK},
+    };
+    unsigned i;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const oamr_drive_status_t *st;
+        unsigned mark;
+        healthy_and_moving_with_grant_all();
+        st = oamr_drive_control_status(&ctl);
+        run_parts(cases[i].ticks, &cases[i].parts, true);
+        CHECK((st->inhibit & cases[i].bit) == cases[i].bit);
+        CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+        mark = n_trace;
+        run_parts(5, &cases[i].parts, true);
+        CHECK(count_nonzero_rpdo(mark) == 0u);
+        if (count_nonzero_rpdo(mark) != 0u) {
+            (void)fprintf(stderr, "case \"%s\" sent a non-zero target\n", cases[i].name);
+        }
+    }
+
+    /* Drive stops answering SDO reads: the read-back pins go stale, state must not stay usable. */
+    healthy_and_moving_with_grant_all();
+    drive_silent = true;
+    run_ticks(350, true, 0.3f, 0.0f); /* 7 s > 5 s read-back age */
+    CHECK((oamr_drive_control_status(&ctl)->inhibit & OAMR_DRIVE_INHIBIT_READBACK) != 0u);
+    {
+        unsigned mark = n_trace;
+        run_ticks(5, true, 0.3f, 0.0f);
+        CHECK(count_nonzero_rpdo(mark) == 0u);
+    }
+}
+
+static void each_wheel_with_implausible_feedback_is_inhibited(void)
+{
+    unsigned wheel;
+    for (wheel = 0u; wheel < 2u; ++wheel) {
+        const oamr_drive_status_t *st;
+        unsigned mark;
+        healthy_and_moving_with_grant_all();
+        st = oamr_drive_control_status(&ctl);
+        vel_raw[wheel] = wheel == 0u ? 20000 : -20000; /* 2000 r/min > 1100 */
+        run_ticks(5, true, 0.3f, 0.0f);
+        CHECK(wheel == 0u ? !st->backend.left.valid : !st->backend.right.valid);
+        CHECK(wheel == 0u ? st->backend.right.valid : st->backend.left.valid);
+        CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_FEEDBACK) != 0u);
+        CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+        mark = n_trace;
+        run_ticks(5, true, 0.3f, 0.0f);
+        CHECK(count_nonzero_rpdo(mark) == 0u);
+    }
+}
+
+/* The backend refuses a non-zero target on its own inhibit, independent of the control
+ * layer above it, at the moment the target is handed over (no poll in between). Each case
+ * freshens every source except the one under test. */
+static void backend_refuses_a_non_zero_target_when_one_source_is_stale(void)
+{
+    static const struct {
+        const char *name;
+        parts_t fresh;
+        uint64_t advance_us;
+    } cases[] = {
+        {"nothing fresh", {false, false, false, false}, 1000000u},
+        {"statusword stale", {true, true, true, false}, 100000u},
+        {"heartbeat stale", {false, true, true, true}, 400000u},
+        {"read-back pins stale", {true, true, true, true}, 6000000u},
+    };
+    const oamr_wheel_speeds_t go = {2.0f, 2.0f};
+    unsigned i;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint32_t blocked;
+        healthy_and_moving_with_grant_all();
+        /* Positive control: the same call passes while everything is fresh. */
+        CHECK(oamr_zlac_backend_ops.set_wheel_velocities(&zb, &go, now) == OAMR_STATUS_OK);
+        CHECK(zb.last_target_raw[0] != 0 && zb.last_target_raw[1] != 0);
+        blocked = zb.nonzero_target_blocked;
+        now += cases[i].advance_us;
+        emit_parts(0u, &cases[i].fresh);
+        (void)oamr_zlac_backend_ops.set_wheel_velocities(&zb, &go, now);
+        CHECK(zb.last_target_raw[0] == 0 && zb.last_target_raw[1] == 0);
+        CHECK(zb.nonzero_target_blocked == blocked + 1u);
+        if (zb.nonzero_target_blocked != blocked + 1u) {
+            (void)fprintf(stderr, "case \"%s\" was not blocked by the backend\n", cases[i].name);
+        }
+    }
+}
+
+/* "Persistent" TX failure means consecutive: two failures, a success, two failures, and so on
+ * must never accumulate into the BUS inhibit, while three in a row must. */
+static void isolated_tx_failures_do_not_accumulate_into_a_bus_inhibit(void)
+{
+    unsigned round;
+    const oamr_drive_status_t *st;
+
+    healthy_and_moving_with_grant_all();
+    st = oamr_drive_control_status(&ctl);
+    for (round = 0u; round < 4u; ++round) {
+        tx_fail = true;
+        run_ticks(2, true, 0.3f, 0.0f);
+        tx_fail = false;
+        run_ticks(1, true, 0.3f, 0.0f);
+        CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0u);
+    }
+    CHECK(st->backend.tx_failures >= 8u);
+    /* The inhibit is evaluated at the start of a tick, before that tick's send fails, so the
+     * third consecutive failure shows as the BUS inhibit on the following tick. */
+    tx_fail = true;
+    run_ticks(4, true, 0.3f, 0.0f);
+    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_BUS) != 0u);
+    tx_fail = false;
+}
+
 static void zd_profile_is_not_implemented(void)
 {
     oamr_zd_pwm_encoder_backend_t zd;
@@ -766,6 +978,10 @@ int main(void)
     RUN(bad_backend_config_rejected);
     RUN(tx_failure_counted);
     RUN(transport_health_inhibits_and_requires_new_commands);
+    RUN(own_inhibit_bits_stop_motion_when_the_permit_double_grants_everything);
+    RUN(each_wheel_with_implausible_feedback_is_inhibited);
+    RUN(backend_refuses_a_non_zero_target_when_one_source_is_stale);
+    RUN(isolated_tx_failures_do_not_accumulate_into_a_bus_inhibit);
     RUN(zd_profile_is_not_implemented);
     return TEST_END();
 }
