@@ -447,6 +447,166 @@ static void clock_going_back_restarts_ramp(void)
     CHECK(fb.last_set.left_rad_s == 0.0f);
 }
 
+/* ---- RC2-F07 fault validation: cases the F05 mutation check found unguarded ---- */
+
+static bool h_always_fresh(void *ctx, uint64_t command_us, uint64_t now_us)
+{
+    (void)ctx;
+    (void)command_us;
+    (void)now_us;
+    return true;
+}
+
+static void fault_at(oamr_drive_fault_kind_t kind, uint64_t at_us)
+{
+    fb.pending[0].kind = kind;
+    fb.pending[0].at_us = at_us;
+    fb.n_pending = 1u;
+}
+
+/* Each of the three restart-class faults must, on its own, drop the pose and
+ * re-reference the odometry. The older test drove DRIVE_RESTART after the pose
+ * was already invalid and never drove BUS_RECOVERED, so neither was proven. */
+static void each_restart_class_fault_invalidates_the_pose_and_rebases(void)
+{
+    static const oamr_drive_fault_kind_t kinds[] = {OAMR_DRIVE_FAULT_DRIVE_RESTART,
+                                                    OAMR_DRIVE_FAULT_BUS_RECOVERED,
+                                                    OAMR_DRIVE_FAULT_BUS_OFF};
+    oamr_twist_t cmd = {0.0f, 0.0f};
+    unsigned k;
+
+    for (k = 0u; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        uint64_t now = 1000u;
+        const oamr_drive_status_t *st;
+        double x_before;
+
+        setup(true, OAMR_DRIVE_PERMIT_DENIED);
+        fb.counts.valid = true;
+        fb.counts.seq = 1u;
+        drive_ticks(1, &now, true, cmd); /* reference sample */
+        fb.counts.seq = 2u;
+        fb.counts.sample_us = now;
+        fb.counts.left = 4096;
+        fb.counts.right = 4096;
+        drive_ticks(1, &now, true, cmd);
+        st = oamr_drive_control_status(&ctl);
+        CHECK(st->odometry_valid);
+        x_before = st->pose.x_m;
+        CHECK(x_before > 0.5);
+
+        /* No new count sample on the fault tick: the pose can only drop through the fault. */
+        fault_at(kinds[k], now);
+        drive_ticks(1, &now, true, cmd);
+        CHECK(!st->odometry_valid);
+        CHECK(hc.faults == 1u && hc.last_fault == kinds[k]);
+
+        /* The drive restarted its counters: the next sample is a new reference, not a step. */
+        fb.counts.seq = 3u;
+        fb.counts.sample_us = now;
+        fb.counts.left = 2;
+        fb.counts.right = 2;
+        drive_ticks(1, &now, true, cmd);
+        CHECK(st->odometry_valid);
+        CHECK(st->odometry_jumps == 0u);
+        CHECK(fabs(st->pose.x_m - x_before) < 1e-9);
+
+        fb.counts.seq = 4u;
+        fb.counts.sample_us = now;
+        fb.counts.left = 2 + 4096;
+        fb.counts.right = 2 + 4096;
+        drive_ticks(1, &now, true, cmd);
+        CHECK(fabs(st->pose.x_m - 2.0 * x_before) < 1e-5);
+    }
+}
+
+/* On the ZLAC profile a restart-class fault discards a command stamped at or
+ * before the fault, even while that command is still inside the freshness window. */
+static oamr_drive_backend_ops_t zlac_posed_ops;
+
+static void restart_class_fault_discards_a_command_older_than_the_fault(void)
+{
+    static const oamr_drive_fault_kind_t kinds[] = {OAMR_DRIVE_FAULT_DRIVE_RESTART,
+                                                    OAMR_DRIVE_FAULT_BUS_RECOVERED,
+                                                    OAMR_DRIVE_FAULT_BUS_OFF};
+    oamr_twist_t cmd = {0.3f, 0.0f};
+    unsigned k;
+    unsigned later;
+
+    zlac_posed_ops = fake_ops;
+    zlac_posed_ops.profile = OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN;
+    for (k = 0u; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        for (later = 0u; later < 2u; ++later) {
+            oamr_drive_control_config_t c = control_cfg();
+            oamr_drive_backend_t be = {&zlac_posed_ops, &fb};
+            uint64_t now = 1000u;
+            const oamr_drive_status_t *st;
+
+            setup(true, OAMR_DRIVE_PERMIT_GRANTED);
+            c.configured_profile = OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN;
+            CHECK(oamr_drive_control_init(&ctl, OAMR_DRIVE_PROFILE_ZLTECH_CANOPEN, &c, be, NULL,
+                                          &hooks, now) == OAMR_STATUS_OK);
+            drive_ticks(50, &now, true, cmd);
+            st = oamr_drive_control_status(&ctl);
+            CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+
+            /* The command was stamped at `now`. later == 0: the fault is at that stamp. later == 1:
+             * the fault is one microsecond before it, so the command is newer and must survive. */
+            fault_at(kinds[k], later == 0u ? now : now - 1u);
+            drive_ticks(1, &now, false, cmd); /* age 20 ms, inside the 100 ms window */
+            if (later == 0u) {
+                CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+                CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_COMMAND) != 0u);
+                CHECK(fb.last_set.left_rad_s == 0.0f && fb.last_set.right_rad_s == 0.0f);
+                /* A new command restarts the ramp from zero. */
+                drive_ticks(1, &now, true, cmd);
+                CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+                CHECK(fabsf(fb.last_set.left_rad_s - 0.01f / 0.098f) < 1e-4f);
+            } else {
+                CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
+                CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_COMMAND) == 0u);
+            }
+        }
+    }
+}
+
+/* A freshness judge that accepts anything must not make "no command yet" usable. */
+static void no_command_means_zero_even_when_the_freshness_hook_accepts_anything(void)
+{
+    oamr_twist_t cmd = {0.3f, 0.0f};
+    uint64_t now = 1000u;
+    const oamr_drive_status_t *st;
+
+    setup(true, OAMR_DRIVE_PERMIT_GRANTED);
+    hooks.command_fresh = h_always_fresh;
+    drive_ticks(20, &now, false, cmd);
+    st = oamr_drive_control_status(&ctl);
+    CHECK((st->inhibit & OAMR_DRIVE_INHIBIT_COMMAND) != 0u);
+    CHECK(st->state == OAMR_DRIVE_STATE_DISABLED);
+    CHECK(fb.nonzero_sets == 0u);
+    CHECK(hc.requests == 0u); /* the drive was never asked to enable */
+    hooks.command_fresh = h_fresh;
+}
+
+/* The older clock test passes even if the step-back is not handled, because its
+ * freshness double rejects the future-stamped command by itself. With a judge that
+ * accepts the command, only the core's own handling restarts the ramp. */
+static void clock_step_back_restarts_the_ramp_when_the_command_is_still_accepted(void)
+{
+    oamr_twist_t cmd = {0.3f, 0.0f};
+    uint64_t now = 1000000u;
+
+    setup(true, OAMR_DRIVE_PERMIT_GRANTED);
+    hooks.command_fresh = h_always_fresh;
+    drive_ticks(100, &now, true, cmd);
+    CHECK(fb.last_set.left_rad_s > 3.0f);
+    now -= 500000u;
+    CHECK(oamr_drive_control_tick(&ctl, now) == OAMR_STATUS_OK);
+    CHECK(fabsf(fb.last_set.left_rad_s) < 1e-6f); /* no step from the wrapped interval */
+    drive_ticks(1, &now, false, cmd);
+    CHECK(fabsf(fb.last_set.left_rad_s - 0.01f / 0.098f) < 1e-4f); /* ramp restarts from zero */
+    hooks.command_fresh = h_fresh;
+}
+
 static void init_rejects_incomplete_ops(void)
 {
     oamr_drive_backend_ops_t ops = fake_ops;
@@ -479,6 +639,10 @@ int main(void)
     RUN(faults_forwarded_once_and_odometry_rebased);
     RUN(measured_twist_from_feedback);
     RUN(clock_going_back_restarts_ramp);
+    RUN(each_restart_class_fault_invalidates_the_pose_and_rebases);
+    RUN(restart_class_fault_discards_a_command_older_than_the_fault);
+    RUN(no_command_means_zero_even_when_the_freshness_hook_accepts_anything);
+    RUN(clock_step_back_restarts_the_ramp_when_the_command_is_still_accepted);
     RUN(init_rejects_incomplete_ops);
     return TEST_END();
 }
