@@ -1,0 +1,443 @@
+// Copyright (c) 2021 Juan Miguel Jimeno
+// SPDX-License-Identifier: Apache-2.0
+// Derived from linorobot2 firmware; substantially modified by OpenAMRobot in
+// 2026 to use the portable C drive controller and real Teensy board adapter.
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <Arduino.h>
+#include <micro_ros_platformio.h>
+#include <stdio.h>
+#include <time.h>
+
+#include <rcl/rcl.h>
+#include <rcl/error_handling.h>
+#include <rclc/rclc.h>
+#include <rclc/executor.h>
+#include <micro_ros_utilities/string_utilities.h>
+#include <nav_msgs/msg/odometry.h>
+#include <sensor_msgs/msg/imu.h>
+#include <sensor_msgs/msg/magnetic_field.h>
+#include <geometry_msgs/msg/twist.h>
+#include <geometry_msgs/msg/vector3.h>
+#include <std_msgs/msg/bool.h>
+#include <std_msgs/msg/float32_multi_array.h>
+
+#include "config.h"
+#include "syslog.h"
+#include "imu.h"
+#include "mag.h"
+#include "lidar.h"
+#include "wifis.h"
+#include "ota.h"
+#include "teensy_zd_board.h"
+#include "teensy_zd_command.h"
+
+#ifndef NODE_NAME
+#define NODE_NAME "linorobot_base_node"
+#endif
+#ifndef RCCHECK
+#define RCCHECK(fn) { rcl_ret_t temp_rc = fn; if ((temp_rc != RCL_RET_OK)) { rclErrorLoop(); } }
+#endif
+#define RCSOFTCHECK(fn) { rcl_ret_t temp_rc = fn; if ((temp_rc != RCL_RET_OK)) { ++teensy_zd.publish_errors; } }
+#define EXECUTE_EVERY_N_MS(MS, X) do { \
+  static volatile int64_t init = -1; \
+  if (init == -1) { init = uxr_millis(); } \
+  if (uxr_millis() - init > MS) { X; init = uxr_millis(); } \
+} while (0)
+
+static rcl_publisher_t odom_publisher;
+static rcl_publisher_t imu_publisher;
+static rcl_publisher_t mag_publisher;
+static rcl_publisher_t debug_left_publisher;
+static rcl_publisher_t debug_right_publisher;
+static rcl_publisher_t debug_pwm_publisher;
+static rcl_subscription_t twist_subscriber;
+static rcl_subscription_t tune_subscriber;
+static rcl_subscription_t enc_cal_subscriber;
+static rcl_subscription_t enable_subscriber;
+static rclc_executor_t executor;
+static rclc_support_t support;
+static rcl_allocator_t allocator;
+static rcl_node_t node;
+
+extern "C" int clock_gettime(clockid_t clock_id, struct timespec *tp)
+{
+    int64_t ns;
+    (void)clock_id;
+    if (tp == NULL) return -1;
+    ns = rmw_uros_epoch_nanos();
+    tp->tv_sec = (time_t)(ns / 1000000000LL);
+    tp->tv_nsec = (long)(ns % 1000000000LL);
+    return 0;
+}
+
+extern "C" int clock_settime(clockid_t clock_id, const struct timespec *tp)
+{
+    /* Agent session synchronization owns the micro-ROS epoch. */
+    (void)clock_id;
+    (void)tp;
+    return 0;
+}
+
+static nav_msgs__msg__Odometry odom_msg;
+static sensor_msgs__msg__Imu imu_msg;
+static sensor_msgs__msg__MagneticField mag_msg;
+static geometry_msgs__msg__Twist twist_msg;
+static geometry_msgs__msg__Twist tune_msg;
+static geometry_msgs__msg__Vector3 debug_left_msg;
+static geometry_msgs__msg__Vector3 debug_right_msg;
+static geometry_msgs__msg__Vector3 debug_pwm_msg;
+static std_msgs__msg__Float32MultiArray enc_cal_msg;
+static std_msgs__msg__Bool enable_msg;
+static float enc_cal_recv[2 * OAMR_ZD_CAL_BINS];
+static IMU imu;
+static MAG mag;
+static uint32_t next_control_us;
+static bool publish_due;
+static uint32_t last_publish_ms;
+static uint32_t entities_ready;
+
+enum {
+    ENTITY_SUPPORT = 1u << 0,
+    ENTITY_NODE = 1u << 1,
+    ENTITY_ODOM = 1u << 2,
+    ENTITY_LEFT = 1u << 3,
+    ENTITY_RIGHT = 1u << 4,
+    ENTITY_PWM = 1u << 5,
+    ENTITY_IMU = 1u << 6,
+    ENTITY_MAG = 1u << 7,
+    ENTITY_TWIST = 1u << 8,
+    ENTITY_TUNE = 1u << 9,
+    ENTITY_CAL = 1u << 10,
+    ENTITY_ENABLE = 1u << 11,
+    ENTITY_EXECUTOR = 1u << 12,
+};
+#define ENTITY_STEP(bit, fn) do { \
+    rcl_ret_t rc_ = (fn); \
+    if (rc_ != RCL_RET_OK) { teensy_zd_host_link(false); return false; } \
+    entities_ready |= (bit); \
+} while (0)
+
+enum states { WAITING_AGENT, AGENT_AVAILABLE, AGENT_CONNECTED, AGENT_DISCONNECTED } state;
+
+static double twist6(const geometry_msgs__msg__Twist *m, uint8_t i)
+{
+    static const double zero[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (m == NULL || i >= 6u) return zero[0];
+    switch (i) {
+    case 0: return m->linear.x;
+    case 1: return m->linear.y;
+    case 2: return m->linear.z;
+    case 3: return m->angular.x;
+    case 4: return m->angular.y;
+    default: return m->angular.z;
+    }
+}
+
+void twistCallback(const void *msgin)
+{
+    const geometry_msgs__msg__Twist *m = (const geometry_msgs__msg__Twist *)msgin;
+    double t[6];
+    for (uint8_t i = 0; i < 6; ++i) t[i] = twist6(m, i);
+    /* Invalid twists are not valid session activity and never refresh the
+     * command or host watchdog. A successful agent ping is handled separately. */
+    teensy_zd_command_received(t);
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+}
+
+void tuneCallback(const void *msgin)
+{
+    const geometry_msgs__msg__Twist *m = (const geometry_msgs__msg__Twist *)msgin;
+    double t[6];
+    for (uint8_t i = 0; i < 6; ++i) t[i] = twist6(m, i);
+    teensy_zd_tune(t);
+}
+
+void encCalCallback(const void *msgin)
+{
+    const std_msgs__msg__Float32MultiArray *m =
+        (const std_msgs__msg__Float32MultiArray *)msgin;
+    if (m != NULL) teensy_zd_enc_cal(m->data.data, (uint32_t)m->data.size);
+}
+
+void enableCallback(const void *msgin)
+{
+    const std_msgs__msg__Bool *m = (const std_msgs__msg__Bool *)msgin;
+    /* false is always accepted. true is a deliberate operator request; it
+     * does not itself issue a motor command or bypass feedback checks. */
+    teensy_zd_set_enabled(m != NULL && m->data);
+}
+
+static struct timespec getTime(void)
+{
+    struct timespec tp = {0};
+    clock_gettime(CLOCK_REALTIME, &tp);
+    return tp;
+}
+
+static void publishData(void)
+{
+    oamr_zd_debug_t debug;
+    oamr_zd_odom_t odom;
+    struct timespec stamp = getTime();
+    oamr_zd_app_debug(&teensy_zd.app, &debug);
+    oamr_zd_app_odom(&teensy_zd.app, &odom);
+
+    imu_msg = imu.getData();
+    mag_msg = mag.getData();
+    imu_msg.header.stamp.sec = stamp.tv_sec;
+    imu_msg.header.stamp.nanosec = stamp.tv_nsec;
+    mag_msg.header.stamp.sec = stamp.tv_sec;
+    mag_msg.header.stamp.nanosec = stamp.tv_nsec;
+    RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL));
+#ifndef USE_FAKE_MAG
+    RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL));
+#endif
+
+    (void)memset(&odom_msg, 0, sizeof(odom_msg));
+    odom_msg.header.stamp.sec = stamp.tv_sec;
+    odom_msg.header.stamp.nanosec = stamp.tv_nsec;
+    odom_msg.header.frame_id.data = (char *)"odom";
+    odom_msg.header.frame_id.size = strlen("odom");
+    odom_msg.header.frame_id.capacity = odom_msg.header.frame_id.size + 1;
+    odom_msg.child_frame_id.data = (char *)"base_footprint";
+    odom_msg.child_frame_id.size = strlen("base_footprint");
+    odom_msg.child_frame_id.capacity = odom_msg.child_frame_id.size + 1;
+    odom_msg.pose.pose.position.x = odom.x_m;
+    odom_msg.pose.pose.position.y = odom.y_m;
+    odom_msg.pose.pose.orientation.z = sin(odom.yaw_rad * 0.5);
+    odom_msg.pose.pose.orientation.w = cos(odom.yaw_rad * 0.5);
+    odom_msg.twist.twist.linear.x = odom.linear_mps;
+    odom_msg.twist.twist.angular.z = odom.angular_rps;
+    if (odom.valid) RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL));
+
+    debug_left_msg.x = debug.wheel[0].target_rpm;
+    debug_left_msg.y = debug.wheel[0].measured_rpm;
+    debug_left_msg.z = debug.wheel[0].counts;
+    debug_right_msg.x = debug.wheel[1].target_rpm;
+    debug_right_msg.y = debug.wheel[1].measured_rpm;
+    debug_right_msg.z = debug.wheel[1].counts;
+    debug_pwm_msg.x = debug.pwm[0];
+    debug_pwm_msg.y = debug.pwm[1];
+    debug_pwm_msg.z = teensy_zd_outputs_enabled() ? 1.0 : 0.0;
+    RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL));
+    RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL));
+    RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL));
+}
+
+static bool createEntities(void)
+{
+    rcl_ret_t rc;
+    entities_ready = 0u;
+    syslog(LOG_INFO, "%s %lu", __FUNCTION__, millis());
+    allocator = rcl_get_default_allocator();
+    ENTITY_STEP(ENTITY_SUPPORT, rclc_support_init(&support, 0, NULL, &allocator));
+    ENTITY_STEP(ENTITY_NODE, rclc_node_init_default(&node, NODE_NAME, "", &support));
+    ENTITY_STEP(ENTITY_ODOM, rclc_publisher_init_default(&odom_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry), "odom/unfiltered"));
+    ENTITY_STEP(ENTITY_LEFT, rclc_publisher_init_best_effort(&debug_left_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "debug/left"));
+    ENTITY_STEP(ENTITY_RIGHT, rclc_publisher_init_best_effort(&debug_right_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "debug/right"));
+    ENTITY_STEP(ENTITY_PWM, rclc_publisher_init_best_effort(&debug_pwm_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "debug/pwm"));
+    ENTITY_STEP(ENTITY_IMU, rclc_publisher_init_default(&imu_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu), "imu/data_raw"));
+#ifndef USE_FAKE_MAG
+    ENTITY_STEP(ENTITY_MAG, rclc_publisher_init_default(&mag_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, MagneticField), "imu/mag"));
+#endif
+    ENTITY_STEP(ENTITY_TWIST, rclc_subscription_init_default(&twist_subscriber, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
+    ENTITY_STEP(ENTITY_TUNE, rclc_subscription_init_default(&tune_subscriber, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "debug/tune"));
+    ENTITY_STEP(ENTITY_CAL, rclc_subscription_init_default(&enc_cal_subscriber, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "debug/enc_cal"));
+    ENTITY_STEP(ENTITY_ENABLE, rclc_subscription_init_default(&enable_subscriber, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "debug/enable"));
+    enc_cal_msg.data.data = enc_cal_recv;
+    enc_cal_msg.data.capacity = 2 * OAMR_ZD_CAL_BINS;
+    enc_cal_msg.data.size = 0;
+    enc_cal_msg.layout.dim.data = NULL;
+    enc_cal_msg.layout.dim.capacity = 0;
+    enc_cal_msg.layout.dim.size = 0;
+    executor = rclc_executor_get_zero_initialized_executor();
+    ENTITY_STEP(ENTITY_EXECUTOR, rclc_executor_init(&executor, &support.context, 4, &allocator));
+    ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &twist_subscriber, &twist_msg,
+        twistCallback, ON_NEW_DATA));
+    ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &tune_subscriber, &tune_msg,
+        tuneCallback, ON_NEW_DATA));
+    ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &enc_cal_subscriber, &enc_cal_msg,
+        encCalCallback, ON_NEW_DATA));
+    ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &enable_subscriber, &enable_msg,
+        enableCallback, ON_NEW_DATA));
+    rc = rmw_uros_sync_session(1000);
+    if (rc != RCL_RET_OK || !rmw_uros_epoch_synchronized()) {
+        teensy_zd_host_link(false);
+        return false;
+    }
+    digitalWrite(LED_PIN, HIGH);
+    return true;
+}
+
+static void destroyEntities(void)
+{
+    /* Safe after a partial create: only successfully initialised entities. */
+    teensy_zd_host_link(false);
+    if ((entities_ready & ENTITY_SUPPORT) != 0u) {
+        rmw_context_t *context = rcl_context_get_rmw_context(&support.context);
+        (void)rmw_uros_set_context_entity_destroy_session_timeout(context, 0);
+    }
+    if ((entities_ready & ENTITY_EXECUTOR) != 0u) RCSOFTCHECK(rclc_executor_fini(&executor));
+    if ((entities_ready & ENTITY_ENABLE) != 0u)
+        RCSOFTCHECK(rcl_subscription_fini(&enable_subscriber, &node));
+    if ((entities_ready & ENTITY_CAL) != 0u)
+        RCSOFTCHECK(rcl_subscription_fini(&enc_cal_subscriber, &node));
+    if ((entities_ready & ENTITY_TUNE) != 0u)
+        RCSOFTCHECK(rcl_subscription_fini(&tune_subscriber, &node));
+    if ((entities_ready & ENTITY_TWIST) != 0u)
+        RCSOFTCHECK(rcl_subscription_fini(&twist_subscriber, &node));
+#ifndef USE_FAKE_MAG
+    if ((entities_ready & ENTITY_MAG) != 0u) RCSOFTCHECK(rcl_publisher_fini(&mag_publisher, &node));
+#endif
+    if ((entities_ready & ENTITY_IMU) != 0u) RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node));
+    if ((entities_ready & ENTITY_PWM) != 0u) RCSOFTCHECK(rcl_publisher_fini(&debug_pwm_publisher, &node));
+    if ((entities_ready & ENTITY_RIGHT) != 0u)
+        RCSOFTCHECK(rcl_publisher_fini(&debug_right_publisher, &node));
+    if ((entities_ready & ENTITY_LEFT) != 0u)
+        RCSOFTCHECK(rcl_publisher_fini(&debug_left_publisher, &node));
+    if ((entities_ready & ENTITY_ODOM) != 0u) RCSOFTCHECK(rcl_publisher_fini(&odom_publisher, &node));
+    if ((entities_ready & ENTITY_NODE) != 0u) RCSOFTCHECK(rcl_node_fini(&node));
+    if ((entities_ready & ENTITY_SUPPORT) != 0u) RCSOFTCHECK(rclc_support_fini(&support));
+    entities_ready = 0u;
+    digitalWrite(LED_PIN, HIGH);
+}
+
+void setup(void)
+{
+    pinMode(LED_PIN, OUTPUT);
+    /* Motor outputs are made inactive before any IMU, transport or agent work. */
+    teensy_zd_board_setup();
+    Serial.begin(BAUDRATE);
+#ifdef ESP32
+    Serial.setRxBufferSize(1024);
+#endif
+#ifdef BOARD_INIT
+    BOARD_INIT
+#else
+    Wire.begin();
+#endif
+    initWifis();
+    initOta();
+    if (!imu.init()) {
+        Serial.println("IMU init failed");
+        syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
+        while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
+    }
+    if (!mag.init()) {
+        Serial.println("MAG init failed");
+        syslog(LOG_INFO, "%s MAG init failed %lu", __FUNCTION__, millis());
+        while (true) { flashLED(4); runWifis(); runOta(); teensy_zd_board_tick(); }
+    }
+    initLidar();
+#ifdef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
+    static struct micro_ros_agent_locator locator;
+    locator.address = AGENT_IP;
+    locator.port = AGENT_PORT;
+    rmw_uros_set_custom_transport(false, (void *)&locator, platformio_transport_open,
+        platformio_transport_close, platformio_transport_write, platformio_transport_read);
+#else
+    set_microros_serial_transports(Serial);
+#endif
+#ifdef BOARD_INIT_LATE
+    BOARD_INIT_LATE
+#endif
+    next_control_us = micros();
+    syslog(LOG_INFO, "%s Ready %lu", __FUNCTION__, millis());
+}
+
+void loop(void)
+{
+    /* Always-on scheduler: motor watchdog/disable still runs when the agent is
+     * absent or an RCL operation is waiting. */
+    uint32_t now_us = micros();
+    uint32_t late_us = (uint32_t)(now_us - next_control_us);
+    if ((int32_t)late_us >= 0) {
+        if (late_us > OAMR_ZD_LAB_CONTROL_PERIOD_US) {
+            /* A delayed motor tick must not carry a stale command through a
+             * blocked transport/IMU/telemetry operation. */
+            teensy_zd_set_enabled(false);
+            ++teensy_zd.provider.refused;
+        }
+        next_control_us = now_us + OAMR_ZD_LAB_CONTROL_PERIOD_US;
+        teensy_zd_board_tick();
+    }
+    if (state == AGENT_CONNECTED && (uint32_t)(millis() - last_publish_ms) >= 20u) {
+        last_publish_ms = millis();
+        publish_due = true;
+    }
+
+    switch (state) {
+    case WAITING_AGENT:
+        EXECUTE_EVERY_N_MS(500,
+            state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_AVAILABLE : WAITING_AGENT;);
+        break;
+    case AGENT_AVAILABLE:
+        syslog(LOG_INFO, "%s agent available %lu", __FUNCTION__, millis());
+        state = createEntities() ? AGENT_CONNECTED : WAITING_AGENT;
+        if (state == WAITING_AGENT) destroyEntities();
+        else teensy_zd_host_link(true);
+        break;
+    case AGENT_CONNECTED:
+#ifndef USE_STAY_CONNECTED
+        EXECUTE_EVERY_N_MS(200,
+            state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_CONNECTED : AGENT_DISCONNECTED;
+            if (state == AGENT_CONNECTED) teensy_zd_host_activity(););
+#endif
+        if (state == AGENT_CONNECTED) {
+            rcl_ret_t spin_rc = rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
+            if (spin_rc != RCL_RET_OK && spin_rc != RCL_RET_TIMEOUT) {
+                state = AGENT_DISCONNECTED;
+                teensy_zd_host_link(false);
+            } else if (publish_due) {
+                publish_due = false;
+                publishData();
+            }
+        }
+        break;
+    case AGENT_DISCONNECTED:
+        syslog(LOG_INFO, "%s agent disconnected %lu", __FUNCTION__, millis());
+        teensy_zd_host_link(false);
+        destroyEntities();
+        state = WAITING_AGENT;
+        break;
+    default:
+        break;
+    }
+    runWifis();
+    runOta();
+#ifdef BOARD_LOOP
+    BOARD_LOOP
+#endif
+}
+
+void rclErrorLoop(void)
+{
+    teensy_zd_host_link(false);
+    while (true) {
+        teensy_zd_board_tick();
+        flashLED(2);
+    }
+}
+
+void flashLED(int n_times)
+{
+    for (int i = 0; i < n_times; ++i) {
+        digitalWrite(LED_PIN, HIGH);
+        delay(150);
+        digitalWrite(LED_PIN, LOW);
+        delay(150);
+    }
+    delay(1000);
+}
