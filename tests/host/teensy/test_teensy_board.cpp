@@ -1,0 +1,226 @@
+/* Actual Teensy adapter with host Arduino/PIT/encoder doubles. */
+#include <cstring>
+#include <cstdint>
+#include <cmath>
+#include "Arduino.h"
+#include "IntervalTimer.h"
+#include "teensy_zd_board.h"
+#include "teensy_zd_command.h"
+#include "encoder.h"
+#include "test_harness.h"
+uint32_t test_micros;
+int test_interrupt_depth;
+int32_t test_encoder_values[2];
+test_timer_callback_t test_timer_callback;
+bool test_timer_available;
+unsigned test_timer_starts;
+unsigned IntervalTimer::test_timer_period_us;
+static int pwm[32], gpio[32];
+static bool inject_on_forward;
+static unsigned gpio_injections;
+static unsigned rearm_injections;
+extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
+                                    uint32_t compare, uint32_t period, uint64_t now_us);
+void analogWriteResolution(uint32_t) {}
+void analogWriteFrequency(uint8_t, uint32_t) {}
+void analogWrite(uint8_t pin, int value)
+{
+    pwm[pin] = value;
+    /* PIT time advances only in advance(), never as a side effect of GPIO. */
+}
+void digitalWrite(uint8_t pin, int value)
+{
+    gpio[pin] = value;
+    if (value == HIGH && inject_on_forward) {
+        /* Model preemption at the HIGH write: loop deadline expires here,
+         * while command and host sessions remain otherwise valid. */
+        teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
+        ++gpio_injections;
+        test_timer_callback();
+    }
+}
+void pinMode(uint8_t, int) {}
+static void advance(unsigned ms)
+{
+    for (unsigned i = 0; i < ms; ++i) { test_micros += 1000u; test_timer_callback(); }
+}
+static void setup(bool timer = true)
+{
+    std::memset(pwm, 0, sizeof(pwm)); std::memset(gpio, 0, sizeof(gpio));
+    test_micros = 1000u; test_interrupt_depth = 0;
+    test_encoder_values[0] = test_encoder_values[1] = 0;
+    test_timer_callback = nullptr; test_timer_available = timer; test_timer_starts = 0;
+    inject_on_forward = false; rearm_injections = 0u;
+    teensy_zd_board_setup();
+}
+static void tick(void) { advance(20u); teensy_zd_board_tick(); }
+static void command(double linear = 0.05)
+{
+    const double twist[6] = {linear, 0.0, 0.0, 0.0, 0.0, 0.0};
+    teensy_zd_cmd_vel(twist);
+}
+static void drive(void)
+{
+    setup(); teensy_zd_host_link(true); teensy_zd_set_enabled(true);
+    tick(); CHECK(!teensy_zd_outputs_enabled()); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled()); CHECK(pwm[1] != 0 || pwm[5] != 0);
+}
+static void boot_and_configuration(void)
+{
+    setup(); CHECK(test_timer_starts == 1u); CHECK(IntervalTimer::test_timer_period_us == 1000u);
+    CHECK(pwm[1] == 0 && pwm[5] == 0);
+    CHECK(gpio[20] == LOW && gpio[21] == LOW && gpio[6] == LOW && gpio[8] == LOW);
+    CHECK(teensy_zd.app.backend_cfg.quad[0].counter_bits == 32u);
+    CHECK(teensy_zd.app.backend_cfg.quad[1].counter_bits == 32u);
+    CHECK(!teensy_zd.app.backend_cfg.quad[0].invert && !teensy_zd.app.backend_cfg.quad[1].invert);
+    command(); tick(); CHECK(!teensy_zd_outputs_enabled());
+}
+static void no_timer_never_initialises_outputs(void)
+{
+    setup(false); CHECK(!teensy_zd.app.initialised); CHECK(!teensy_zd_outputs_enabled());
+    CHECK(pwm[1] == 0 && pwm[5] == 0);
+    teensy_zd_host_link(true); teensy_zd_set_enabled(true); CHECK(!teensy_zd_outputs_enabled());
+}
+static void blocked_main_loop_cuts_output(void)
+{
+    drive(); advance(21u);
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(teensy_zd.safety_cutoffs != 0u);
+    CHECK((teensy_zd.safety_cutoff_mask & 4u) != 0u); CHECK(pwm[1] == 0 && pwm[5] == 0);
+    teensy_zd_board_tick(); CHECK(teensy_zd.app.host_loss_latched); CHECK(!teensy_zd_outputs_enabled());
+}
+static void command_timeout_boundary_with_live_loop(void)
+{
+    drive();
+    /* Start at a known command, then withhold only commands for 499 ms. */
+    command();
+    for (int i = 0; i < 24; ++i) { tick(); teensy_zd_host_activity(); }
+    advance(19u); CHECK(teensy_zd_outputs_enabled());
+    advance(1u); CHECK(!teensy_zd_outputs_enabled());
+    CHECK((teensy_zd.safety_cutoff_mask & 1u) != 0u);
+    command(); teensy_zd_board_tick(); CHECK(!teensy_zd_outputs_enabled());
+}
+static void host_expiry_with_live_loop(void)
+{
+    setup(); teensy_zd_host_link(true); teensy_zd_set_enabled(true);
+    for (int i = 0; i < 100; ++i) tick();
+    advance(1u); CHECK((teensy_zd.safety_cutoff_mask & 2u) != 0u);
+    CHECK(!teensy_zd_outputs_enabled()); teensy_zd_host_link(true); CHECK(!teensy_zd_outputs_enabled());
+}
+static void cutoff_latch_and_deliberate_recovery(void)
+{
+    drive();
+    advance(21u);
+    CHECK(teensy_zd.safety_isr_latched != 0u);
+    /* Opus regression: callbacks before reconciliation cannot clear cutoff. */
+    command();
+    teensy_zd_host_activity();
+    teensy_zd_host_link(true);
+    CHECK(teensy_zd.safety_isr_latched != 0u);
+    CHECK(!teensy_zd_outputs_enabled());
+    teensy_zd_board_tick();
+    CHECK(teensy_zd.safety_main_latched != 0u);
+    CHECK(teensy_zd.app.host_loss_latched);
+    teensy_zd_set_enabled(true);
+    tick(); /* seed after rearm */
+    CHECK(!oamr_zd_output_provider_armed(&teensy_zd.provider));
+    tick(); /* fresh accepted observation */
+    CHECK(oamr_zd_output_provider_armed(&teensy_zd.provider));
+    command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+
+static void command_timeout_exact_age_and_disconnect_recovery(void)
+{
+    drive();
+    command();
+    for (int i = 0; i < 24; ++i) { tick(); teensy_zd_host_activity(); }
+    advance(19u);
+    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 499000u);
+    CHECK(teensy_zd_outputs_enabled());
+    advance(1u);
+    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 500000u);
+    CHECK(!teensy_zd_outputs_enabled());
+    /* Reconcile, then deliberate enable and fresh feedback/command recovers. */
+    teensy_zd_board_tick();
+    teensy_zd_set_enabled(true);
+    tick();
+    tick();
+    command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+    teensy_zd_host_link(false);
+    CHECK(!teensy_zd_outputs_enabled());
+    teensy_zd_host_link(true);
+    command();
+    CHECK(!teensy_zd_outputs_enabled());
+}
+
+static void invalid_commands_do_not_refresh_host_or_command(void)
+{
+    drive();
+    const double nan_command[6] = {NAN, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const double range_command[6] = {100.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const double holonomic_command[6] = {0.05, 0.01, 0.0, 0.0, 0.0, 0.0};
+    const uint64_t command_time = teensy_zd.safety_cmd_us;
+    const uint64_t host_time = teensy_zd.safety_host_us;
+    teensy_zd_command_received(nan_command);
+    teensy_zd_command_received(range_command);
+    teensy_zd_command_received(holonomic_command);
+    CHECK(teensy_zd.safety_cmd_us == command_time);
+    CHECK(teensy_zd.safety_host_us == host_time);
+    for (int i = 0; i < 25; ++i) { tick(); teensy_zd_command_received(nan_command); }
+    CHECK(!teensy_zd_outputs_enabled());
+    CHECK((teensy_zd.safety_cutoff_mask & 1u) != 0u);
+}
+
+static void interrupted_write_cannot_restore_motion(void)
+{
+    drive();
+    inject_on_forward = true; gpio_injections = 0u;
+    /* Race the actual real-output entry point, not an assumption that a
+     * controller tick must rewrite an unchanged direction pin. */
+    (void)teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 512u, 1024u,
+                              teensy_zd.safety_now_us);
+    CHECK(gpio_injections != 0u);
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(pwm[1] == 0 && pwm[5] == 0);
+    CHECK(gpio[20] == LOW && gpio[21] == LOW && gpio[6] == LOW && gpio[8] == LOW);
+    inject_on_forward = false; teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+static void inject_after_provider_rearm(void *ctx)
+{
+    (void)ctx;
+    teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
+    ++rearm_injections;
+    test_timer_callback();
+}
+static void cutoff_during_rearm_cannot_clear_latch(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    CHECK(teensy_zd.safety_main_latched != 0u);
+    teensy_zd.safety_rearm_hook = inject_after_provider_rearm;
+    teensy_zd_set_enabled(true);
+    teensy_zd.safety_rearm_hook = NULL;
+    CHECK(rearm_injections != 0u);
+    CHECK(teensy_zd.safety_isr_latched != 0u);
+    CHECK(teensy_zd.safety_main_latched != 0u);
+    CHECK(!teensy_zd_outputs_enabled());
+    command(); tick(); CHECK(!teensy_zd_outputs_enabled());
+    /* A later deliberate enable can still start a fresh qualified session. */
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+int main(void)
+{
+    RUN(boot_and_configuration); RUN(no_timer_never_initialises_outputs);
+    RUN(blocked_main_loop_cuts_output); RUN(command_timeout_boundary_with_live_loop);
+    RUN(cutoff_latch_and_deliberate_recovery);
+    RUN(command_timeout_exact_age_and_disconnect_recovery);
+    RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
+    RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
+    return TEST_END();
+}
