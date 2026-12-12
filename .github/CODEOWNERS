@@ -1,12 +1,79 @@
-# The electrical owner is code owner of the firmware.
-* @evans-kwashie
-# Safety paths: the electrical owner and the platform lead.
-*estop* @evans-kwashie @BotshareAI
-*e_stop* @evans-kwashie @BotshareAI
-*emergency* @evans-kwashie @BotshareAI
-*brake* @evans-kwashie @BotshareAI
-*contactor* @evans-kwashie @BotshareAI
-*watchdog* @evans-kwashie @BotshareAI
-*motor_enable* @evans-kwashie @BotshareAI
-*charge_inhibit* @evans-kwashie @BotshareAI
-*safety* @evans-kwashie @BotshareAI
+# CODEOWNERS for openamr-platform-fw.
+# Owner decision of 12 Dec 2026: @Evans-Kwashie is the firmware owner and decision maker
+# for this repository, including all safety-critical firmware. Later matching lines win.
+# The shared AGENTS.md rule "a safety-path change needs two human approvals including the
+# platform lead" still applies until it is changed in openAMRobot/.github; that is a ruleset
+# requirement, not expressed here.
+
+# Everything in the repository.
+*                                                                @Evans-Kwashie
+
+# --- Safety-critical firmware: explicit paths (source tree inspected 12 Dec 2026, main bb03151) ---
+
+# Gate A base controller application (Teensy 4.0, linorobot2 overlay). Holds the 200 ms
+# /cmd_vel command watchdog (cmd_stale -> fullStop and PID reset), fullStop() with
+# motor brake(), the stop on micro-ROS agent disconnect, the ESP task watchdog reset
+# (WDT_TIMEOUT), the ENABLE_POWERED_DEBUG gate and the open-loop PWM clamp: every path
+# that gates the drive outputs.
+/boards/teensy_4_0/linorobot2_overlay/src/firmware.ino           @Evans-Kwashie
+
+# Gate A drive output configuration: motor driver selection, PWM (ENABLE) and direction
+# pins, motor and PWM limits (MOTOR_MAX_RPM, MAX_RPM_RATIO, PWM_MAX).
+/boards/teensy_4_0/linorobot2_overlay/config/lino_base_config.h  @Evans-Kwashie
+
+# Gate A drive control: PID output clamping to PWM_MIN/PWM_MAX before the outputs.
+/boards/teensy_4_0/linorobot2_overlay/lib/pid/                   @Evans-Kwashie
+
+# Gate A build configuration: board environment and build flags of the drive firmware.
+/boards/teensy_4_0/linorobot2_overlay/firmware/platformio.ini    @Evans-Kwashie
+
+# Gate B base controller (STM32H723): application entry and Error_Handler (fault reaction:
+# interrupts disabled, halt), FDCAN buses to the drives, GPIO set-up; drive control code
+# goes into its USER CODE sections.
+/boards/stm32/OpenAMRobot/Core/Src/main.c                        @Evans-Kwashie
+/boards/stm32/OpenAMRobot/Core/Inc/main.h                        @Evans-Kwashie
+
+# Gate B fault reaction: HardFault, MemManage, BusFault, UsageFault and NMI handlers, and
+# the FDCAN interrupt handlers.
+/boards/stm32/OpenAMRobot/Core/Src/stm32h7xx_it.c                @Evans-Kwashie
+/boards/stm32/OpenAMRobot/Core/Inc/stm32h7xx_it.h                @Evans-Kwashie
+
+# Gate B watchdog switch: HAL_IWDG_MODULE_ENABLED and HAL_WWDG_MODULE_ENABLED.
+/boards/stm32/OpenAMRobot/Core/Inc/stm32h7xx_hal_conf.h          @Evans-Kwashie
+
+# Gate B pins and peripheral set-up (watchdog, CAN to the drives, outputs): CubeMX project,
+# MSP pin configuration, vector table (WWDG and fault vectors), linker memory layout.
+/boards/stm32/OpenAMRobot/OpenAMRobot.ioc                        @Evans-Kwashie
+/boards/stm32/OpenAMRobot/Core/Src/stm32h7xx_hal_msp.c           @Evans-Kwashie
+/boards/stm32/OpenAMRobot/startup_stm32h723xx.s                  @Evans-Kwashie
+/boards/stm32/OpenAMRobot/STM32H723xG_flash.ld                   @Evans-Kwashie
+
+# Reserved safety and drive modules (placeholders today): safety I/O (E-stop, brake,
+# contactor, motor enable), drive output bridge, battery monitor (charge inhibit) and their
+# configuration.
+/firmware/safety_io/                                             @Evans-Kwashie
+/firmware/motor_controller_bridge/                               @Evans-Kwashie
+/firmware/battery_monitor/                                       @Evans-Kwashie
+/configs/safety/                                                 @Evans-Kwashie
+/configs/motor_controllers/                                      @Evans-Kwashie
+
+# Safety name patterns, a catch-all for files added later (in addition to the explicit
+# paths above, not instead of them).
+*estop*                                                          @Evans-Kwashie
+*e_stop*                                                         @Evans-Kwashie
+*emergency*                                                      @Evans-Kwashie
+*brake*                                                          @Evans-Kwashie
+*contactor*                                                      @Evans-Kwashie
+*watchdog*                                                       @Evans-Kwashie
+*wdt*                                                            @Evans-Kwashie
+*iwdg*                                                           @Evans-Kwashie
+*motor_enable*                                                   @Evans-Kwashie
+*enable_outputs*                                                 @Evans-Kwashie
+*charge_inhibit*                                                 @Evans-Kwashie
+*safety*                                                         @Evans-Kwashie
+
+# --- CI ---
+/.github/workflows/                                              @Evans-Kwashie @KARTHIKEYAN124
+
+# --- This file ---
+/.github/CODEOWNERS                                              @Evans-Kwashie
