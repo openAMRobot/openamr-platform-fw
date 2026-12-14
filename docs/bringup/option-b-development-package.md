@@ -12,6 +12,24 @@ the micro-ROS application. Shared C interfaces and logic
 remain in `firmware/drive_core/` and `firmware/drive/zd_pwm_encoder/`; the Teensy board owns
 only clock, encoders, GPIO/PWM and transport glue.
 
+**Status on 14 December 2026 (Stage 1 motion limits):**
+
+- Evans approved the Stage 1 bench motion limits (0.30 m/s, 0.6 rad/s, 0.45 m/s rim;
+  0.3/0.5 m/s² and 1.0/1.5 rad/s²). They are in commit
+  `8006fa19ce0933bf28e38cc37c2edca7666886e4` on the PR branch.
+- At that commit, on Composio x86_64 Debian 13 (GCC 14.2.0, ASan/UBSan), `tests/host/common` 1/1,
+  `tests/host/drive` 11/11 and the Python suite (14 tests) pass. `test_zd_backend` now pins the
+  limits, the clamp and the ramp rates.
+- A full `build.sh` from a fresh public clone of that commit (PlatformIO 6.2.0, Teensy 5.1.0,
+  ARM GCC 11.3.1) produced `firmware.hex` SHA-256
+  `a7ef160032ecc87587a6c34adabd68abaf5b096d50ffdf93d3376dfa7a4d0390` and `firmware.elf` SHA-256
+  `6c8eb60e357c0ead8dc340004b38a45d3b45347b7bdc2d586bd0c5a3009dbb5c`. This is the image for the
+  Stage 1 bench session. The same full build of `5e5527e` reproduced the 11 December HEX byte
+  for byte, so the new hash comes from the limit change.
+- The 11 December artifact below (`0f583024…`) is superseded and must not be flashed.
+- Ubuntu 24.04 reproduction is still pending. No flashing or physical test of this image is
+  recorded.
+
 **Status on 11 December 2026:**
 
 - Source and build instructions are in the user-authorised private build snapshot
