@@ -58,16 +58,18 @@ void oamr_zd_lab_drive_config(oamr_drive_control_config_t *c)
     c->configured_profile = OAMR_DRIVE_PROFILE_ZD_PWM_ENCODER;
     c->geometry.wheel_radius_m = OAMR_ZD_LAB_WHEEL_DIAMETER_M * 0.5f;
     c->geometry.track_m = OAMR_ZD_LAB_TRACK_M;
-    /* Same proposed limits as the Option A image (app_drive.c); the rim
-     * ceiling stays at the common 0.5 m/s, below the legacy 68 rpm
-     * (0.71 m/s at 0.2 m). TODO(Evans): confirm for the lab robot. */
-    c->limits.max_linear_mps = OAMR_LINEAR_CEILING_MPS;
-    c->limits.max_angular_rps = 1.0f;
-    c->limits.max_wheel_rim_mps = OAMR_LINEAR_CEILING_MPS;
-    c->limits.linear_accel_mps2 = 0.5f;
-    c->limits.linear_decel_mps2 = 1.5f;
-    c->limits.angular_accel_rps2 = 2.0f;
-    c->limits.angular_decel_rps2 = 3.0f;
+    /* Stage 1 bench limits approved by Evans, 14 Dec 2026: <= 0.3 m/s Stage 1
+     * rule; lab robot has no brakes and coasts; gentler deceleration limits
+     * regen spikes on the lead-acid bus. The compile-time ceiling
+     * OAMR_LINEAR_CEILING_MPS (0.5 m/s) is unchanged; the 0.45 m/s rim limit
+     * stays below the legacy 68 rpm (0.71 m/s at 0.2 m). */
+    c->limits.max_linear_mps = 0.30f;
+    c->limits.max_angular_rps = 0.6f;
+    c->limits.max_wheel_rim_mps = 0.45f;
+    c->limits.linear_accel_mps2 = 0.3f;
+    c->limits.linear_decel_mps2 = 0.5f;
+    c->limits.angular_accel_rps2 = 1.0f;
+    c->limits.angular_decel_rps2 = 1.5f;
     c->odometry.geometry = c->geometry;
     c->odometry.counts_per_rev = OAMR_ZD_LAB_COUNTS_PER_REV;
     c->odometry.max_delta_counts = OAMR_ZD_LAB_MAX_DELTA_COUNTS;

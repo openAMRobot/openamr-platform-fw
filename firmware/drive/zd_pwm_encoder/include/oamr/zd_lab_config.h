@@ -67,8 +67,8 @@ extern "C" {
  * output and pwm_period are the caller's (board or test). */
 void oamr_zd_lab_backend_config(oamr_zd_backend_config_t *config);
 
-/* Fills the drive-core config (profile zd_pwm_encoder, 0.46 m track, legacy
- * ceilings) from the values above. */
+/* Fills the drive-core config (profile zd_pwm_encoder, 0.46 m track) from the
+ * values above, with the Stage 1 bench motion limits set in zd_lab_config.c. */
 void oamr_zd_lab_drive_config(oamr_drive_control_config_t *config);
 
 #ifdef __cplusplus

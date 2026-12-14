@@ -25,8 +25,9 @@ extern "C" {
 
 /* /cmd_vel plausibility bound: values beyond it are rejected (logged as
  * CMD_REJECTED), values between the drive ceiling and it are clamped by the
- * drive core. Four times the 0.5 m/s ceiling and ten times the 1 rad/s
- * proposed yaw limit: no teleop or Nav2 output is expected that high. */
+ * drive core. Four times the 0.5 m/s compile-time ceiling and ten times the
+ * 1 rad/s yaw limit first proposed (the Stage 1 lab limits, 0.30 m/s and
+ * 0.6 rad/s, are lower): no teleop or Nav2 output is expected that high. */
 #define OAMR_ZD_CMD_MAX_ABS_LINEAR_MPS 2.0
 #define OAMR_ZD_CMD_MAX_ABS_ANGULAR_RPS 10.0
 

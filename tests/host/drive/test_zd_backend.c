@@ -116,6 +116,16 @@ static void boots_valid_and_disabled(void)
     CHECK(app.drive_cfg.geometry.track_m == 0.46f);
     CHECK(app.backend_cfg.command_timeout_us == 500000u);
     CHECK(oamr_zd_backend_status(&app.backend)->command_timeout_us == 500000u);
+    /* Stage 1 bench limits approved 14 Dec 2026; ceiling and reject bounds unchanged. */
+    CHECK(app.drive_cfg.limits.max_linear_mps == 0.30f);
+    CHECK(app.drive_cfg.limits.max_angular_rps == 0.6f);
+    CHECK(app.drive_cfg.limits.max_wheel_rim_mps == 0.45f);
+    CHECK(app.drive_cfg.limits.linear_accel_mps2 == 0.3f);
+    CHECK(app.drive_cfg.limits.linear_decel_mps2 == 0.5f);
+    CHECK(app.drive_cfg.limits.angular_accel_rps2 == 1.0f);
+    CHECK(app.drive_cfg.limits.angular_decel_rps2 == 1.5f);
+    CHECK(OAMR_LINEAR_CEILING_MPS == 0.5f);
+    CHECK(OAMR_ZD_CMD_MAX_ABS_LINEAR_MPS == 2.0 && OAMR_ZD_CMD_MAX_ABS_ANGULAR_RPS == 10.0);
 }
 
 static void no_provider_never_drives(void)
@@ -224,11 +234,48 @@ static void malformed_commands_logged_and_ignored(void)
     CHECK(app.log.by_event[OAMR_ZD_EVT_CMD_REJECTED] == 5u);
     CHECK(app.n.cmd_rejected == 5u && app.n.cmd_accepted == 0u);
     CHECK(st()->command_us == 0u);
-    /* In range but above the drive ceiling: accepted and clamped. */
+    /* In range but above the Stage 1 limit: accepted and clamped. */
     CHECK(oamr_zd_app_cmd_vel(&app, 1.5, 0, 0, 0, 0, 0, 20u) == OAMR_ZD_CMD_ACCEPTED);
     run(100u, true, 1.5, 0.0);
     CHECK(st()->clamped > 0u);
-    CHECK(fabs(wheel_rpm[0]) < 50.0); /* 0.5 m/s ceiling = 47.7 rpm */
+    CHECK(fabsf(st()->limited.linear_mps - 0.30f) < 1e-4f);
+    CHECK(fabsf(app.backend.st.target_rpm[0] - 28.65f) < 0.2f); /* 0.30 m/s = 28.6 rpm */
+    CHECK(fabs(wheel_rpm[0]) < 31.0);
+}
+
+static void stage1_rate_limits(void)
+{
+    float before;
+    setup(true);
+    /* 20 ms ticks. Linear: +0.006 m/s (0.3 m/s2) up to 0.30 m/s, -0.010 m/s (0.5 m/s2). */
+    run(5u, true, 0.3, 0.0);
+    before = st()->limited.linear_mps;
+    run(1u, true, 0.3, 0.0);
+    CHECK(fabsf(st()->limited.linear_mps - before - 0.006f) < 1e-4f);
+    run(60u, true, 0.3, 0.0);
+    CHECK(fabsf(st()->limited.linear_mps - 0.30f) < 1e-4f);
+    before = st()->limited.linear_mps;
+    run(1u, true, 0.0, 0.0);
+    CHECK(fabsf(before - st()->limited.linear_mps - 0.010f) < 1e-4f);
+    run(40u, true, 0.0, 0.0);
+    CHECK(fabsf(st()->limited.linear_mps) < 1e-6f);
+    /* Yaw, 1.0 rad/s requested: +0.02 rad/s (1.0 rad/s2) up to 0.6 rad/s,
+     * -0.03 rad/s (1.5 rad/s2). */
+    run(5u, true, 0.0, 1.0);
+    before = st()->limited.angular_rps;
+    run(1u, true, 0.0, 1.0);
+    CHECK(fabsf(st()->limited.angular_rps - before - 0.02f) < 1e-4f);
+    run(40u, true, 0.0, 1.0);
+    CHECK(fabsf(st()->limited.angular_rps - 0.6f) < 1e-4f);
+    before = st()->limited.angular_rps;
+    run(1u, true, 0.0, 0.0);
+    CHECK(fabsf(before - st()->limited.angular_rps - 0.03f) < 1e-4f);
+    /* Both at their limits: outer rim 0.30 + 0.6 * 0.23 = 0.438 m/s, under the
+     * 0.45 m/s rim limit, so the turn is not rescaled. */
+    run(60u, true, 0.3, 0.6);
+    CHECK(fabsf(st()->limited.linear_mps - 0.30f) < 1e-4f);
+    CHECK(fabsf(st()->limited.angular_rps - 0.6f) < 1e-4f);
+    CHECK(st()->wheel_scaled == 0u);
 }
 
 static void reconnect_logged(void)
@@ -414,6 +461,7 @@ int main(void)
     RUN(direction_reversal_passes_neutral);
     RUN(timeout_boundary_injected_clock);
     RUN(malformed_commands_logged_and_ignored);
+    RUN(stage1_rate_limits);
     RUN(reconnect_logged);
     RUN(counter_failure_invalidates_feedback);
     RUN(odometry_first_sample_and_large_dt);

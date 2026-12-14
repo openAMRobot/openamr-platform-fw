@@ -24,6 +24,11 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 - `/debug/enable` `true` is the deliberate operator enable request. It does not issue motion.
 - Two accepted counter observations and a live host are required before outputs can enable.
 - A **new** `/cmd_vel` after enabling is required; a command alone never arms the controller.
+- Stage 1 bench motion limits (approved by Evans, 14 Dec 2026): **0.30 m/s** linear,
+  **0.6 rad/s** angular and **0.45 m/s** wheel rim speed; acceleration/deceleration
+  **0.3/0.5 m/s²** linear and **1.0/1.5 rad/s²** angular. Larger in-range commands are
+  clamped; |linear.x| > 2.0 m/s, |angular.z| > 10 rad/s or a non-zero holonomic field is
+  rejected. The 0.5 m/s compile-time ceiling is unchanged.
 - The normal controller runs at 50 Hz. A 1 ms hardware PIT ISR cuts physical outputs on
   control-loop, command or host expiry even while micro-ROS blocks the main loop.
   Timer allocation failure leaves the board uninitialised and outputs disabled.
