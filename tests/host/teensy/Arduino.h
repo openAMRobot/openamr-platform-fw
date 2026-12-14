@@ -1,0 +1,20 @@
+/* Host-only Arduino facade. Never used in the board image. */
+#ifndef OAMR_TEST_ARDUINO_H
+#define OAMR_TEST_ARDUINO_H
+#include <cstdint>
+#define OUTPUT 1
+#define LOW 0
+#define HIGH 1
+#define PWM_BITS 10
+#define PWM_FREQUENCY 3000
+extern uint32_t test_micros;
+extern int test_interrupt_depth;
+inline uint32_t micros(void) { return test_micros; }
+inline void noInterrupts(void) { ++test_interrupt_depth; }
+inline void interrupts(void) { --test_interrupt_depth; }
+void analogWriteResolution(uint32_t bits);
+void analogWriteFrequency(uint8_t pin, uint32_t hz);
+void analogWrite(uint8_t pin, int value);
+void digitalWrite(uint8_t pin, int value);
+void pinMode(uint8_t pin, int mode);
+#endif

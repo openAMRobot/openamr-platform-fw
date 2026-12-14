@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.16)
+
+project(oamr_host_drive_backend_tests LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(OAMR_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" ON)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    if(OAMR_SANITIZE)
+        add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all
+                            -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
+enable_testing()
+
+set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+
+add_library(oamr_drive_all STATIC
+    ${REPO_ROOT}/firmware/drive_core/src/diff_drive.c
+    ${REPO_ROOT}/firmware/drive_core/src/motion_limits.c
+    ${REPO_ROOT}/firmware/drive_core/src/drive_units.c
+    ${REPO_ROOT}/firmware/drive_core/src/diff_odometry.c
+    ${REPO_ROOT}/firmware/drive_core/src/drive_control.c
+    ${REPO_ROOT}/firmware/drive/src/drive_profile.c
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_backend.c
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_pinned_table.c
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_telemetry.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_pwm_encoder_backend.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_quadrature.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_wheel_ctrl.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_output.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_lab_config.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_app.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_session.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_output_provider.c
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/src/zd_test_provider.c
+    ${REPO_ROOT}/firmware/canopen/src/co_sdo.c
+    ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
+    ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
+    ${REPO_ROOT}/firmware/canopen/src/co_upload_sched.c
+    ${REPO_ROOT}/firmware/canopen/src/co_sdo_download.c
+    ${REPO_ROOT}/firmware/canopen/src/config_readback.c
+)
+target_include_directories(oamr_drive_all PUBLIC
+    ${REPO_ROOT}/firmware/common/include
+    ${REPO_ROOT}/firmware/drive_core/include
+    ${REPO_ROOT}/firmware/drive/include
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/include
+    ${REPO_ROOT}/firmware/drive/zd_pwm_encoder/include
+    ${REPO_ROOT}/firmware/canopen/include
+)
+target_link_libraries(oamr_drive_all PUBLIC m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oamr_drive_all PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+
+add_executable(test_zlac_backend test_zlac_backend.c)
+target_include_directories(test_zlac_backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_backend PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_backend PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wno-float-equal)
+endif()
+add_test(NAME test_zlac_backend COMMAND test_zlac_backend)
+
+add_executable(test_zlac_config_seq test_zlac_config_seq.c)
+target_include_directories(test_zlac_config_seq PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_config_seq PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_config_seq PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wno-float-equal)
+endif()
+add_test(NAME test_zlac_config_seq COMMAND test_zlac_config_seq)
+
+foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
+        test_zd_output_integrity test_zd_readiness test_zd_inputs test_zd_session)
+    add_executable(${t} ${t}.c)
+    target_include_directories(${t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+    target_link_libraries(${t} PRIVATE oamr_drive_all)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow
+                               -Wstrict-prototypes -Wno-float-equal)
+    endif()
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+add_executable(test_teensy_board
+    ../teensy/test_teensy_board.cpp
+    ${REPO_ROOT}/boards/teensy_4_0/portable_zd/teensy_zd_board.cpp)
+target_include_directories(test_teensy_board PRIVATE
+    ../common ../teensy ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+target_link_libraries(test_teensy_board PRIVATE oamr_drive_all)
+target_compile_definitions(test_teensy_board PRIVATE OAMR_TEENSY_HOST_TEST=1)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_teensy_board PRIVATE -Wall -Wextra -Werror -Wshadow -Wpedantic
+                           -Wno-missing-field-initializers)
+    if(OAMR_SANITIZE)
+        target_compile_options(test_teensy_board PRIVATE -fsanitize=address,undefined
+                                -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(test_teensy_board PRIVATE -fsanitize=address,undefined)
+    endif()
+endif()
+add_test(NAME test_teensy_board COMMAND test_teensy_board)
+
+# Option B no-output trace for review (prints the adapter log; not a test).
+add_executable(zd_no_output_trace zd_no_output_trace.c)
+target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)

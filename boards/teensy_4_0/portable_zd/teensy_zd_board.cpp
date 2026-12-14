@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: MIT
+// Real Teensy 4.0 outputs with a hardware-timer cutoff. The ISR never calls
+// the portable controller: it owns only its volatile latch, clock and neutral GPIO.
+#include "teensy_zd_board.h"
+
+#include <Arduino.h>
+#include <IntervalTimer.h>
+#include <string.h>
+
+/* Teensy newlib sys/types.h defines the BSD alias quad -> quad_t. */
+#ifdef quad
+#undef quad
+#endif
+
+#define ENCODER_USE_INTERRUPTS
+#define ENCODER_OPTIMIZE_INTERRUPTS
+#include "encoder.h"
+#include "lino_base_config.h"
+
+#if !defined(USE_GENERIC_2_IN_MOTOR_DRIVER)
+#error "The portable Teensy ZBLD adapter requires the deployed two-direction motor interface"
+#endif
+
+typedef struct {
+    uint8_t pwm;
+    uint8_t fwd;
+    uint8_t rev;
+} teensy_motor_pin_t;
+
+static const teensy_motor_pin_t motor_pins[OAMR_ZD_WHEELS] = {
+    {MOTOR1_PWM, MOTOR1_IN_A, MOTOR1_IN_B},
+    {MOTOR2_PWM, MOTOR2_IN_A, MOTOR2_IN_B},
+};
+
+/* PJRC applies the deployed mounting inversion once. */
+static Encoder encoders[OAMR_ZD_WHEELS] = {
+    Encoder(MOTOR1_ENCODER_A, MOTOR1_ENCODER_B, COUNTS_PER_REV1, MOTOR1_ENCODER_INV),
+    Encoder(MOTOR2_ENCODER_A, MOTOR2_ENCODER_B, COUNTS_PER_REV2, MOTOR2_ENCODER_INV),
+};
+
+teensy_zd_board_t teensy_zd;
+static IntervalTimer safety_timer;
+static const uint32_t LOOP_CUTOFF_US = OAMR_ZD_LAB_CONTROL_PERIOD_US + 1000u;
+
+enum {
+    CUTOFF_COMMAND = 1u << 0,
+    CUTOFF_HOST = 1u << 1,
+    CUTOFF_LOOP = 1u << 2,
+    CUTOFF_LINK = 1u << 3,
+    CUTOFF_SETUP = 1u << 4,
+};
+
+extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
+                                    uint32_t compare, uint32_t period, uint64_t now_us);
+extern "C" bool teensy_output_disable(void *ctx, uint64_t now_us);
+
+static bool safety_latched(void)
+{
+    return teensy_zd.safety_isr_latched != 0u || teensy_zd.safety_main_latched != 0u;
+}
+
+static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
+{
+    const teensy_motor_pin_t *p = &motor_pins[wheel];
+    analogWrite(p->pwm, 0u);
+    digitalWrite(p->fwd, LOW);
+    digitalWrite(p->rev, LOW);
+    if (compare != 0u) {
+        if (dir == OAMR_ZD_DIR_FWD) digitalWrite(p->fwd, HIGH);
+        else if (dir == OAMR_ZD_DIR_REV) digitalWrite(p->rev, HIGH);
+        /* A real ISR may preempt the direction write. Recheck before PWM so
+         * an interrupted caller cannot restore power after neutral_raw(). */
+        if (safety_latched()) {
+            analogWrite(p->pwm, 0u);
+            digitalWrite(p->fwd, LOW);
+            digitalWrite(p->rev, LOW);
+            return;
+        }
+        analogWrite(p->pwm, (int)compare);
+    }
+}
+
+static void neutral_raw(void)
+{
+    motor_write_raw(0u, OAMR_ZD_DIR_NONE, 0u);
+    motor_write_raw(1u, OAMR_ZD_DIR_NONE, 0u);
+}
+
+static void safety_cutoff_isr(void)
+{
+    uint64_t now;
+    uint64_t command;
+    uint64_t host;
+    uint64_t tick;
+    uint32_t mask = 0u;
+
+    if (teensy_zd.safety_running == 0u) return;
+    /* One PIT millisecond is the sole board safety timebase. It is independent
+     * of millis()/micros() wrap and of a blocked main loop. */
+    now = teensy_zd.safety_now_us + 1000u;
+    teensy_zd.safety_now_us = now;
+    if (teensy_zd.safety_isr_latched != 0u) {
+        neutral_raw(); /* remain neutral until deliberate main-loop enable */
+        return;
+    }
+    command = teensy_zd.safety_cmd_us;
+    host = teensy_zd.safety_host_us;
+    tick = teensy_zd.safety_tick_us;
+    if (now < tick || now - tick >= LOOP_CUTOFF_US) mask |= CUTOFF_LOOP;
+    if (command != 0u && (now < command ||
+                          now - command >= OAMR_ZD_LAB_COMMAND_TIMEOUT_US)) {
+        mask |= CUTOFF_COMMAND;
+    }
+    if (now < host || now - host > 2000000u) mask |= CUTOFF_HOST;
+    if (mask == 0u) return;
+
+    /* Do not modify app/backend/session objects in interrupt context. Main
+     * reconciles this dedicated latch before any command/activity/link path. */
+    neutral_raw();
+    teensy_zd.safety_cutoff_mask |= mask;
+    ++teensy_zd.safety_cutoffs;
+    teensy_zd.safety_isr_latched = 1u;
+}
+
+static uint64_t board_now_us(void)
+{
+    uint64_t now;
+    noInterrupts();
+    now = teensy_zd.safety_now_us;
+    interrupts();
+    return now;
+}
+
+static void safety_reconcile(uint64_t now_us)
+{
+    bool latched;
+    noInterrupts();
+    if (teensy_zd.safety_isr_latched != 0u) teensy_zd.safety_main_latched = 1u;
+    latched = safety_latched();
+    interrupts();
+    if (latched) {
+        /* A cutoff is a session disconnect, not an invented encoder fault.
+         * The next deliberate enable must seed fresh encoder observations. */
+        oamr_zd_output_provider_disable(&teensy_zd.provider, now_us);
+        teensy_zd.app.host_loss_latched = true;
+    }
+}
+
+static void safety_disable(uint64_t now_us, uint32_t cause)
+{
+    noInterrupts();
+    if (teensy_zd.safety_isr_latched == 0u) ++teensy_zd.safety_cutoffs;
+    teensy_zd.safety_isr_latched = 1u;
+    teensy_zd.safety_main_latched = 1u;
+    teensy_zd.safety_cutoff_mask |= cause;
+    neutral_raw();
+    interrupts();
+    oamr_zd_output_provider_disable(&teensy_zd.provider, now_us);
+    teensy_zd.app.host_loss_latched = true;
+}
+
+static bool safety_timer_start(void)
+{
+    return safety_timer.begin(safety_cutoff_isr, 1000u);
+}
+
+static oamr_zd_output_ops_t output_ops(void)
+{
+    oamr_zd_output_ops_t ops;
+    (void)memset(&ops, 0, sizeof(ops));
+    ops.apply = teensy_output_apply;
+    ops.disable_all = teensy_output_disable;
+    return ops;
+}
+
+extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
+                                    uint32_t compare, uint32_t period, uint64_t now_us)
+{
+    bool accepted;
+    (void)ctx;
+    (void)now_us;
+    if (wheel >= OAMR_ZD_WHEELS || period != (1u << PWM_BITS) || compare > period ||
+        (dir != OAMR_ZD_DIR_NONE && dir != OAMR_ZD_DIR_FWD && dir != OAMR_ZD_DIR_REV) ||
+        (dir == OAMR_ZD_DIR_NONE && compare != 0u)) {
+        return false;
+    }
+    noInterrupts();
+    accepted = !safety_latched();
+    if (accepted) {
+        motor_write_raw(wheel, dir, compare == period ? period - 1u : compare);
+    } else {
+        motor_write_raw(wheel, OAMR_ZD_DIR_NONE, 0u);
+    }
+    interrupts();
+    /* GPIO write confirmation only; not external conditioning or motion. */
+    return accepted;
+}
+
+extern "C" bool teensy_output_disable(void *ctx, uint64_t now_us)
+{
+    (void)ctx;
+    (void)now_us;
+    noInterrupts();
+    neutral_raw();
+    interrupts();
+    return true;
+}
+
+extern "C" bool teensy_counter_read(void *ctx, uint8_t wheel, uint32_t *raw)
+{
+    (void)ctx;
+    if (wheel >= OAMR_ZD_WHEELS || raw == NULL) return false;
+    *raw = (uint32_t)encoders[wheel].read();
+    return true;
+}
+
+static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_config_t *drive)
+{
+    (void)drive;
+    backend->quad[0].counter_bits = 32u;
+    backend->quad[1].counter_bits = 32u;
+    backend->quad[0].invert = false;
+    backend->quad[1].invert = false;
+}
+
+void teensy_zd_board_setup(void)
+{
+    oamr_zd_output_ops_t ops;
+    oamr_status_t status;
+    uint64_t now_us;
+    uint8_t w;
+
+    (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
+    analogWriteResolution(PWM_BITS);
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        analogWrite(motor_pins[w].pwm, 0u);
+        digitalWrite(motor_pins[w].fwd, LOW);
+        digitalWrite(motor_pins[w].rev, LOW);
+        pinMode(motor_pins[w].pwm, OUTPUT);
+        pinMode(motor_pins[w].fwd, OUTPUT);
+        pinMode(motor_pins[w].rev, OUTPUT);
+        analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
+    }
+    neutral_raw();
+    now_us = (uint64_t)micros() + 1u;
+    teensy_zd.safety_now_us = now_us;
+    teensy_zd.safety_host_us = now_us;
+    teensy_zd.safety_tick_us = now_us;
+    if (!safety_timer_start()) {
+        teensy_zd.safety_cutoff_mask = CUTOFF_SETUP;
+        teensy_zd.safety_cutoffs = 1u;
+        teensy_zd.safety_isr_latched = 1u;
+        teensy_zd.safety_main_latched = 1u;
+        oamr_zd_output_provider_init(&teensy_zd.provider, &teensy_zd.app, &teensy_zd.hooks);
+        teensy_zd.boot_disabled = 1u;
+        return; /* no real-output app without the independent cutoff */
+    }
+    teensy_zd.safety_running = 1u;
+    ops = output_ops();
+    oamr_zd_output_provider_init(&teensy_zd.provider, &teensy_zd.app, &teensy_zd.hooks);
+    status = oamr_zd_app_init_config(&teensy_zd.app, teensy_counter_read, NULL, &ops,
+                                     (1u << PWM_BITS), &teensy_zd.hooks, now_us, teensy_config);
+    oamr_zd_app_set_encoder_source(&teensy_zd.app, OAMR_ZD_ENC_SOURCE_REAL, true);
+    teensy_zd.boot_disabled = 1u;
+    if (status != OAMR_STATUS_OK) safety_disable(now_us, CUTOFF_SETUP);
+}
+
+void teensy_zd_board_tick(void)
+{
+    uint64_t now_us = board_now_us();
+    safety_reconcile(now_us);
+    if (safety_latched()) return;
+    noInterrupts();
+    teensy_zd.safety_tick_us = now_us;
+    interrupts();
+    (void)oamr_zd_app_tick(&teensy_zd.app, now_us);
+    oamr_zd_output_provider_tick(&teensy_zd.provider, now_us);
+    /* If a long portable operation crossed a deadline, do not leave its
+     * software state armed merely because the ISR already neutralised GPIO. */
+    safety_reconcile(board_now_us());
+}
+
+bool teensy_zd_cmd_vel(const double twist[6])
+{
+    uint64_t now_us;
+    oamr_zd_cmd_result_t result;
+    if (twist == NULL) return false;
+    now_us = board_now_us();
+    safety_reconcile(now_us);
+    if (safety_latched()) return false;
+    result = oamr_zd_app_cmd_vel(&teensy_zd.app, twist[0], twist[1], twist[2], twist[3],
+                                 twist[4], twist[5], now_us);
+    if (result == OAMR_ZD_CMD_ACCEPTED) {
+        noInterrupts();
+        if (!safety_latched()) teensy_zd.safety_cmd_us = now_us;
+        interrupts();
+        return true;
+    }
+    return false;
+}
+
+void teensy_zd_tune(const double twist[6])
+{
+    if (twist != NULL) {
+        (void)oamr_zd_app_tune(&teensy_zd.app, twist[0], twist[1], twist[2], twist[3],
+                               twist[4], twist[5]);
+    }
+}
+
+void teensy_zd_enc_cal(const float *data, uint32_t count)
+{
+    (void)oamr_zd_app_enc_cal(&teensy_zd.app, data, count);
+}
+
+void teensy_zd_set_enabled(bool enable)
+{
+    uint64_t now_us = board_now_us();
+    uint32_t before;
+    bool ok;
+    if (!enable) {
+        safety_disable(now_us, CUTOFF_LINK);
+        return;
+    }
+    safety_reconcile(now_us);
+    if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) {
+        safety_disable(now_us, CUTOFF_LINK);
+        return;
+    }
+    /* Only this deliberate action establishes a new timing baseline. Command
+     * traffic, host activity and link-up never clear either cutoff latch. */
+    noInterrupts();
+    teensy_zd.safety_cmd_us = 0u;
+    teensy_zd.safety_host_us = now_us;
+    teensy_zd.safety_tick_us = now_us;
+    before = teensy_zd.safety_cutoffs;
+    interrupts();
+    ok = oamr_zd_output_provider_request_enable(&teensy_zd.provider, now_us);
+#ifdef OAMR_TEENSY_HOST_TEST
+    if (teensy_zd.safety_rearm_hook != NULL) {
+        teensy_zd.safety_rearm_hook(teensy_zd.safety_rearm_hook_ctx);
+        if (teensy_zd.safety_isr_latched != 0u) ++teensy_zd.safety_cutoffs;
+    }
+#endif
+    noInterrupts();
+    if (ok && before == teensy_zd.safety_cutoffs && teensy_zd.app.initialised &&
+        teensy_zd.app.host_up) {
+        teensy_zd.safety_isr_latched = 0u;
+        teensy_zd.safety_main_latched = 0u;
+        interrupts();
+    } else {
+        interrupts();
+        safety_disable(now_us, CUTOFF_LINK);
+    }
+}
+
+void teensy_zd_host_link(bool up)
+{
+    uint64_t now_us = board_now_us();
+    safety_reconcile(now_us);
+    if (!up) {
+        safety_disable(now_us, CUTOFF_LINK);
+        return;
+    }
+    oamr_zd_output_provider_host_link(&teensy_zd.provider, true, now_us);
+    noInterrupts();
+    if (!safety_latched() && !teensy_zd.app.host_loss_latched) {
+        teensy_zd.safety_host_us = now_us;
+    }
+    interrupts();
+}
+
+void teensy_zd_host_activity(void)
+{
+    uint64_t now_us = board_now_us();
+    safety_reconcile(now_us);
+    if (safety_latched()) return;
+    oamr_zd_app_host_activity(&teensy_zd.app, now_us);
+    noInterrupts();
+    if (!safety_latched() && !teensy_zd.app.host_loss_latched) {
+        teensy_zd.safety_host_us = now_us;
+    }
+    interrupts();
+}
+
+bool teensy_zd_outputs_enabled(void)
+{
+    bool enabled;
+    noInterrupts();
+    enabled = teensy_zd.app.backend.out.enabled && !safety_latched();
+    interrupts();
+    return enabled;
+}
+
+uint32_t teensy_zd_inhibit(void)
+{
+    return oamr_drive_control_status(&teensy_zd.app.ctl)->inhibit;
+}
+
+void teensy_zd_debug(oamr_zd_debug_t *debug)
+{
+    oamr_zd_app_debug(&teensy_zd.app, debug);
+}
+
+void teensy_zd_odom(oamr_zd_odom_t *odom)
+{
+    oamr_zd_app_odom(&teensy_zd.app, odom);
+}
