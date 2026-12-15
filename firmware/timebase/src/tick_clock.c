@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: MIT */
+#include "oamr/tick_clock.h"
+
+#include <stddef.h>
+
+#define OAMR_TICK_US_PER_S UINT64_C(1000000)
+
+uint64_t oamr_tick_clock_ticks_to_us(uint64_t ticks, uint32_t hz)
+{
+    uint64_t whole;
+    uint64_t rest;
+
+    if (hz == 0u) {
+        return 0u;
+    }
+    whole = ticks / hz;
+    rest = ticks % hz;
+    return (whole * OAMR_TICK_US_PER_S) + ((rest * OAMR_TICK_US_PER_S) / hz);
+}
+
+bool oamr_tick_clock_init(oamr_tick_clock_t *clock, uint8_t fine_bits,
+                          uint32_t fine_hz, uint32_t reference_tolerance_ms)
+{
+    uint64_t range;
+    uint64_t tolerance;
+
+    if (clock == NULL) {
+        return false;
+    }
+    clock->fine_mask = 0u;
+    clock->fine_hz = 0u;
+    clock->ticks_per_ms = 0u;
+    clock->tolerance_ticks = 0u;
+    clock->last_fine = 0u;
+    clock->last_ref_ms = 0u;
+    clock->ticks = 0u;
+    clock->last_us = 0u;
+    clock->epoch = 0u;
+    clock->discontinuities = 0u;
+    clock->started = false;
+
+    if (fine_bits < 8u || fine_bits > 32u || fine_hz == 0u ||
+        (fine_hz % 1000u) != 0u || reference_tolerance_ms == 0u) {
+        return false;
+    }
+    range = UINT64_C(1) << fine_bits;
+    tolerance = (uint64_t)reference_tolerance_ms * (fine_hz / 1000u);
+    if (tolerance * 2u >= range || tolerance > UINT32_MAX) {
+        return false;
+    }
+    clock->fine_mask = (uint32_t)(range - 1u);
+    clock->fine_hz = fine_hz;
+    clock->ticks_per_ms = fine_hz / 1000u;
+    clock->tolerance_ticks = (uint32_t)tolerance;
+    return true;
+}
+
+static bool oamr_tick_usable(const oamr_tick_clock_t *clock)
+{
+    return clock != NULL && clock->fine_hz != 0u;
+}
+
+static uint64_t oamr_tick_publish(oamr_tick_clock_t *clock)
+{
+    uint64_t us = oamr_tick_clock_ticks_to_us(clock->ticks, clock->fine_hz);
+
+    if (us < clock->last_us) {
+        us = clock->last_us;
+    }
+    if (us == 0u) {
+        us = 1u;
+    }
+    clock->last_us = us;
+    return us;
+}
+
+static void oamr_tick_discontinuity(oamr_tick_clock_t *clock)
+{
+    clock->epoch += 1u;
+    clock->discontinuities += 1u;
+}
+
+static oamr_tick_status_t oamr_tick_start(oamr_tick_clock_t *clock,
+                                          uint32_t fine, uint32_t reference_ms,
+                                          uint64_t *now_us)
+{
+    clock->last_fine = fine & clock->fine_mask;
+    clock->last_ref_ms = reference_ms;
+    clock->ticks = 0u;
+    clock->started = true;
+    clock->epoch += 1u;
+    *now_us = oamr_tick_publish(clock);
+    return OAMR_TICK_STARTED;
+}
+
+oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
+                                          uint32_t fine, uint32_t reference_ms,
+                                          uint64_t *now_us)
+{
+    uint32_t delta_fine;
+    uint32_t delta_ref;
+    uint64_t expected;
+    uint64_t low;
+    uint64_t high;
+    uint64_t range;
+    uint64_t wraps = 0u;
+    uint64_t candidate;
+
+    if (!oamr_tick_usable(clock) || now_us == NULL) {
+        return OAMR_TICK_INVALID_ARG;
+    }
+    fine &= clock->fine_mask;
+    if (!clock->started) {
+        return oamr_tick_start(clock, fine, reference_ms, now_us);
+    }
+
+    delta_ref = reference_ms - clock->last_ref_ms;
+    if (delta_ref >= UINT32_C(0x80000000)) {
+        clock->last_fine = fine;
+        clock->last_ref_ms = reference_ms;
+        oamr_tick_discontinuity(clock);
+        *now_us = oamr_tick_publish(clock);
+        return OAMR_TICK_BACKWARDS;
+    }
+
+    delta_fine = (fine - clock->last_fine) & clock->fine_mask;
+    range = (uint64_t)clock->fine_mask + 1u;
+    expected = (uint64_t)delta_ref * clock->ticks_per_ms;
+    low = expected > clock->tolerance_ticks ? expected - clock->tolerance_ticks : 0u;
+    high = expected + clock->tolerance_ticks;
+    if (low > delta_fine) {
+        wraps = (low - delta_fine + range - 1u) / range;
+    }
+    candidate = delta_fine + (wraps * range);
+
+    clock->last_fine = fine;
+    clock->last_ref_ms = reference_ms;
+    if (candidate <= high) {
+        clock->ticks += candidate;
+        *now_us = oamr_tick_publish(clock);
+        return OAMR_TICK_OK;
+    }
+    clock->ticks += expected;
+    oamr_tick_discontinuity(clock);
+    *now_us = oamr_tick_publish(clock);
+    return OAMR_TICK_RESYNCED;
+}
+
+oamr_tick_status_t oamr_tick_clock_update_unreferenced(oamr_tick_clock_t *clock,
+                                                       uint32_t fine,
+                                                       uint64_t *now_us)
+{
+    uint32_t delta_fine;
+    uint64_t range;
+
+    if (!oamr_tick_usable(clock) || now_us == NULL) {
+        return OAMR_TICK_INVALID_ARG;
+    }
+    fine &= clock->fine_mask;
+    if (!clock->started) {
+        return oamr_tick_start(clock, fine, 0u, now_us);
+    }
+    delta_fine = (fine - clock->last_fine) & clock->fine_mask;
+    range = (uint64_t)clock->fine_mask + 1u;
+    clock->last_fine = fine;
+    if ((uint64_t)delta_fine >= (range / 2u)) {
+        oamr_tick_discontinuity(clock);
+        *now_us = oamr_tick_publish(clock);
+        return OAMR_TICK_AMBIGUOUS;
+    }
+    clock->ticks += delta_fine;
+    *now_us = oamr_tick_publish(clock);
+    return OAMR_TICK_OK;
+}
+
+uint32_t oamr_tick_clock_epoch(const oamr_tick_clock_t *clock)
+{
+    return clock != NULL ? clock->epoch : 0u;
+}
