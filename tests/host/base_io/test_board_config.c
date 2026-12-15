@@ -46,6 +46,21 @@ static void test_timebase_parameters(void)
     CHECK(now == 1000u);
 }
 
+static void test_watchdog_timeout(void)
+{
+    /* timeout = prescaler * (reload + 1) / f_LSI with the LSI limits of DS13313 Table 38. */
+    CHECK(OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) == 16000u);
+    CHECK(OAMR_IWDG_TIMEOUT_NOMINAL_MS == 500u);
+    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS == 476u);
+    CHECK(OAMR_IWDG_TIMEOUT_MAX_MS == 544u);
+    /* Even the shortest timeout leaves at least twice the allowed main-loop stall. */
+    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS >= 2u * OAMR_MAIN_LOOP_STALL_BUDGET_MS);
+    /* The LSI limits themselves must bracket the nominal value. */
+    CHECK(OAMR_LSI_MIN_HZ < OAMR_LSI_NOMINAL_HZ && OAMR_LSI_NOMINAL_HZ < OAMR_LSI_MAX_HZ);
+    /* The 12-bit reload leaves room to lengthen the timeout up to 4096 ms at this prescaler. */
+    CHECK((OAMR_IWDG_PRESCALER_DIV * 4096u * 1000u) / OAMR_LSI_MAX_HZ == 3900u);
+}
+
 static void test_sense_divider(void)
 {
     const oamr_adc_divider_t d = {OAMR_SENSE_R_TOP_OHM, OAMR_SENSE_R_BOTTOM_OHM, OAMR_ADC_VREF_MV,
@@ -111,6 +126,7 @@ int main(void)
 {
     RUN(test_can_bit_timing);
     RUN(test_timebase_parameters);
+    RUN(test_watchdog_timeout);
     RUN(test_sense_divider);
     RUN(test_boot_output_table);
     return TEST_END();

@@ -22,7 +22,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "board_boot.h"
+#include "board_clock.h"
+#include "board_watchdog.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -66,6 +68,8 @@ FDCAN_HandleTypeDef hfdcan1;
 FDCAN_HandleTypeDef hfdcan2;
 FDCAN_HandleTypeDef hfdcan3;
 
+IWDG_HandleTypeDef hiwdg1;
+
 SPI_HandleTypeDef hspi4;
 TIM_HandleTypeDef htim13;
 
@@ -103,6 +107,7 @@ static void MX_ETH_Init(void);
 static void MX_UART8_Init(void);
 static void MX_UART4_Init(void);
 static void MX_UART5_Init(void);
+static void MX_IWDG1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -119,6 +124,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  /* Before HAL_Init() and before any peripheral starts: keep the reset cause,
+   * then drive every output to its inactive level (board_boot.h). */
+  board_boot_capture_reset_cause();
+  board_boot_safe_outputs();
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
@@ -137,6 +146,8 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+  /* The IWDG stops counting while a debugger halts the core. */
+  board_watchdog_freeze_in_debug();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -155,6 +166,7 @@ int main(void)
   MX_UART8_Init();
   MX_UART4_Init();
   MX_UART5_Init();
+  MX_IWDG1_Init();
   /* USER CODE BEGIN 2 */
   /*
    * Pin-map exceptions (NUCLEO-H723ZG pin map, Section 7):
@@ -177,7 +189,7 @@ int main(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-
+  board_clock_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -187,6 +199,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* Thread mode only: this is the only place the watchdog is refreshed. */
+    {
+      uint64_t now_us;
+      (void)board_clock_now_us(&now_us);
+    }
+    (void)board_watchdog_refresh();
   }
   /* USER CODE END 3 */
 }
@@ -456,6 +474,35 @@ static void MX_FDCAN3_Init(void)
   /* Normal mode, 4-element TX FIFO (.ioc FDCAN3.TxFifoQueueElmtsNbr). The
    * peripheral is configured here and not started in this phase. */
   /* USER CODE END FDCAN3_Init 2 */
+
+}
+
+/**
+  * @brief IWDG1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG1_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG1_Init 0 */
+
+  /* USER CODE END IWDG1_Init 0 */
+
+  /* USER CODE BEGIN IWDG1_Init 1 */
+
+  /* USER CODE END IWDG1_Init 1 */
+  hiwdg1.Instance = IWDG1;
+  hiwdg1.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg1.Init.Window = 4095;
+  hiwdg1.Init.Reload = 499;
+  if (HAL_IWDG_Init(&hiwdg1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG1_Init 2 */
+
+  /* USER CODE END IWDG1_Init 2 */
 
 }
 

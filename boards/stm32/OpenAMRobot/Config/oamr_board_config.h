@@ -109,6 +109,43 @@ _Static_assert(OAMR_TIM13_TICK_HZ == UINT32_C(2000000), "TIM13 counts at 2 MHz")
 _Static_assert(OAMR_TIM13_TICK_HZ % UINT32_C(1000) == 0u, "TIM13 rate is a whole number of ticks per ms");
 _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1u, "TIM13 runs the full 16 bits");
 
+/* ---- Independent watchdog (IWDG1) ---------------------------------------- */
+
+/* The counter runs from the LSI, 32 kHz typical, 29.4 .. 33.6 kHz over
+ * -40..125 C and 1.62..3.6 V (DS13313 Rev 5 Table 38, page 117). Timeout =
+ * prescaler * (reload + 1) / f_LSI. Prescaler 32 gives a 1 ms step (reload
+ * range 1..4096 ms). Window mode is off (window = 4095). Option bytes: the
+ * IWDG must be in software mode (IWDG1_HW = 0) so that it starts only here.
+ *
+ * TODO(Evans): the 500 ms nominal timeout is a conservative default, not a
+ * measured figure. Reasoning: it is more than twice the 200 ms STM32 command
+ * watchdog planned for the drive (so that watchdog acts first and the IWDG
+ * only catches a hung or looping main loop), and more than 20 times a 20 ms
+ * (50 Hz) loop period; it is short enough to recover a hang in about half a
+ * second, which matters because every output is released at an IWDG reset.
+ * Lengthen it only if a legitimate step blocks the loop longer than the stall
+ * budget below. */
+#define OAMR_LSI_NOMINAL_HZ UINT32_C(32000)
+#define OAMR_LSI_MIN_HZ UINT32_C(29400)
+#define OAMR_LSI_MAX_HZ UINT32_C(33600)
+#define OAMR_IWDG_PRESCALER_DIV UINT32_C(32)
+#define OAMR_IWDG_RELOAD UINT32_C(499)
+#define OAMR_IWDG_TIMEOUT_NOMINAL_MS \
+    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_NOMINAL_HZ)
+/* Shortest timeout (fastest LSI) and longest (slowest LSI). */
+#define OAMR_IWDG_TIMEOUT_MIN_MS \
+    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MAX_HZ)
+#define OAMR_IWDG_TIMEOUT_MAX_MS \
+    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MIN_HZ)
+/* Longest time the main loop may go between two refreshes in normal operation.
+ * TODO(Evans): measure on the full image (IMU poll, CAN, micro-ROS reconnect). */
+#define OAMR_MAIN_LOOP_STALL_BUDGET_MS UINT32_C(100)
+
+_Static_assert(OAMR_IWDG_RELOAD <= UINT32_C(4095), "IWDG reload is 12 bits");
+_Static_assert(OAMR_IWDG_TIMEOUT_NOMINAL_MS == UINT32_C(500), "IWDG nominal timeout is 500 ms");
+_Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BUDGET_MS,
+               "the shortest IWDG timeout is at least twice the stall budget");
+
 /* ---- Voltage sense: A (always-on bus) and M (soft-start node) ------------ */
 
 /* Each input is a 47 kohm / 3.9 kohm divider: ratio 3.9 / 50.9 = 0.07662. */

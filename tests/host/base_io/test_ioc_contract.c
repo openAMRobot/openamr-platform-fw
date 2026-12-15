@@ -18,6 +18,9 @@
 #ifndef OAMR_IOC_PATH
 #error "OAMR_IOC_PATH must name OpenAMRobot.ioc"
 #endif
+#ifndef OAMR_MAIN_C_PATH
+#error "OAMR_MAIN_C_PATH must name the generated main.c"
+#endif
 
 typedef struct {
     char port;
@@ -35,13 +38,38 @@ typedef struct {
     char signal[64];
 } ioc_pin_t;
 
+static char *main_text;
 static char *ioc_text;
 static size_t ioc_size;
 static ioc_pin_t ioc_pins[128];
 static size_t ioc_pin_count;
 
+static char *read_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    char *text;
+    size_t got;
+
+    if (f == NULL) {
+        return NULL;
+    }
+    text = malloc(1u << 20);
+    if (text == NULL) {
+        (void)fclose(f);
+        return NULL;
+    }
+    got = fread(text, 1u, (1u << 20) - 1u, f);
+    (void)fclose(f);
+    text[got] = '\0';
+    return got > 0u ? text : NULL;
+}
+
 static int load_ioc(void)
 {
+    main_text = read_file(OAMR_MAIN_C_PATH);
+    if (main_text == NULL) {
+        return 0;
+    }
     FILE *f = fopen(OAMR_IOC_PATH, "rb");
     size_t got;
 
@@ -289,6 +317,61 @@ static void test_can_matches_header(void)
     CHECK(strcmp(find_ioc_pin('D', 12u)->signal, "FDCAN3_RX") == 0);
 }
 
+static int main_c_has(const char *fmt, unsigned long value)
+{
+    char needle[96];
+
+    (void)snprintf(needle, sizeof(needle), fmt, value);
+    return strstr(main_text, needle) != NULL;
+}
+
+static void test_watchdog_matches_header_and_init(void)
+{
+    char ip[32];
+    char v[96];
+    unsigned int i;
+    int found = 0;
+
+    for (i = 0u; i < 64u; i++) {
+        (void)snprintf(ip, sizeof(ip), "Mcu.IP%u", i);
+        if (ioc_get(ip, v, sizeof(v)) && strcmp(v, "IWDG1") == 0) {
+            found = 1;
+        }
+    }
+    CHECK(found);
+    CHECK(OAMR_IWDG_PRESCALER_DIV == 32u);
+    CHECK(ioc_is("IWDG1.Prescaler", "IWDG_PRESCALER_32"));
+    CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RELOAD);
+    /* The generated init code carries the same numbers. */
+    CHECK(main_c_has("hiwdg1.Init.Reload = %lu;", OAMR_IWDG_RELOAD));
+    CHECK(main_c_has("hiwdg1.Init.Window = %lu;", 4095ul));
+    CHECK(strstr(main_text, "hiwdg1.Init.Prescaler = IWDG_PRESCALER_32;") != NULL);
+    /* The watchdog is started in the generated init sequence and refreshed only from the loop. */
+    CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
+    CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
+    CHECK(strstr(main_text, "board_watchdog_refresh();") != NULL);
+    /* The IWDG function is last in the sequence, after the peripherals it supervises. */
+    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_IWDG1_Init();") != NULL);
+}
+
+static void test_main_c_matches_header(void)
+{
+    CHECK(main_c_has("htim13.Init.Prescaler = %lu;", OAMR_TIM13_PRESCALER));
+    CHECK(main_c_has("hfdcan1.Init.NominalPrescaler = %lu;", OAMR_FDCAN1_PRESCALER));
+    CHECK(main_c_has("hfdcan2.Init.NominalPrescaler = %lu;", OAMR_FDCAN2_PRESCALER));
+    CHECK(main_c_has("hfdcan3.Init.NominalPrescaler = %lu;", OAMR_FDCAN3_PRESCALER));
+    CHECK(main_c_has("hfdcan1.Init.NominalTimeSeg1 = %lu;", OAMR_FDCAN1_SEG1));
+    CHECK(main_c_has("hfdcan2.Init.NominalTimeSeg2 = %lu;", OAMR_FDCAN2_SEG2));
+    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLM = %lu;", OAMR_PLL1_DIVM));
+    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLN = %lu;", OAMR_PLL1_DIVN));
+    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLQ = %lu;", OAMR_PLL1_DIVQ));
+    CHECK(strstr(main_text, "RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;") != NULL);
+    /* No part of the application glue of later phases is linked into this image. */
+    CHECK(strstr(main_text, "HAL_FDCAN_Start") == NULL);
+    CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);
+    CHECK(strstr(main_text, "app_drive") == NULL);
+}
+
 static void test_timer_and_uart_policy(void)
 {
     char v[96];
@@ -326,7 +409,10 @@ int main(void)
     RUN(test_outputs_match_ioc_and_boot_level);
     RUN(test_clock_tree_matches_header);
     RUN(test_can_matches_header);
+    RUN(test_watchdog_matches_header_and_init);
+    RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
     free(ioc_text);
+    free(main_text);
     return TEST_END();
 }
