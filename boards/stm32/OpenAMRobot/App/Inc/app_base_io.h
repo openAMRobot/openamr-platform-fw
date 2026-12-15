@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Base I/O glue (lane A2, RC2-F08/F09): CTL-017 lift link on FDCAN3, the I8
+ * base status, and (with OAMR_BASE_UROS) the micro-ROS node on USART3.
+ *
+ * Without OAMR_BASE_UROS the module still decodes the lift link and builds
+ * the status records, but nothing is published and USART3 stays with the
+ * diagnostics stream (Evans #78).
+ */
+#ifndef APP_BASE_IO_H
+#define APP_BASE_IO_H
+
+#include "oamr/base_status.h"
+#include "stm32h7xx_hal.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void app_base_io_init(uint32_t reset_flags);
+void app_base_io_poll(void);
+
+/* USART3 callbacks; only used with OAMR_BASE_UROS. */
+void app_base_io_uart_rx(UART_HandleTypeDef *huart);
+void app_base_io_uart_error(UART_HandleTypeDef *huart);
+bool app_base_io_owns_usart3(void);
+
+const oamr_lift_link_t *app_base_io_lift(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* APP_BASE_IO_H */

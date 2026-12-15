@@ -6,9 +6,8 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
-            "cacheVariables": {
-            }
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "cacheVariables": {}
         },
         {
             "name": "Debug",
@@ -23,6 +22,48 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "zltech_canopen-Debug",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "OAMR_DRIVE_PROFILE": "zltech_canopen"
+            }
+        },
+        {
+            "name": "zltech_canopen-standalone-Debug",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "OAMR_DRIVE_PROFILE": "zltech_canopen",
+                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
+            }
+        },
+        {
+            "name": "zltech_canopen-Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_DRIVE_PROFILE": "zltech_canopen"
+            }
+        },
+        {
+            "name": "zltech_canopen-standalone-Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_DRIVE_PROFILE": "zltech_canopen",
+                "OAMR_DRIVE_STANDALONE_LOOP": "ON"
+            }
+        },
+        {
+            "name": "zd_pwm_encoder-Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_DRIVE_PROFILE": "zd_pwm_encoder"
+            }
         }
     ],
     "buildPresets": [
@@ -33,6 +74,26 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "zltech_canopen-Debug",
+            "configurePreset": "zltech_canopen-Debug"
+        },
+        {
+            "name": "zltech_canopen-standalone-Debug",
+            "configurePreset": "zltech_canopen-standalone-Debug"
+        },
+        {
+            "name": "zltech_canopen-Release",
+            "configurePreset": "zltech_canopen-Release"
+        },
+        {
+            "name": "zltech_canopen-standalone-Release",
+            "configurePreset": "zltech_canopen-standalone-Release"
+        },
+        {
+            "name": "zd_pwm_encoder-Release",
+            "configurePreset": "zd_pwm_encoder-Release"
         }
     ]
 }

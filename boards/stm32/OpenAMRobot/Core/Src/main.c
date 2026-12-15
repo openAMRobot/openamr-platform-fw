@@ -18,11 +18,20 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "diagnostics_uart.h"
+#include "fault_capture.h"
+#include "fault_reporter.h"
+#include "fdcan_adapter.h"
+#include "oamr_board_smoke.h"
+#include "mb7060_sensor.h"
+#include "sensor_dma.h"
 #include "string.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include "app_drive.h"
+#include "app_base_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -67,15 +76,22 @@ FDCAN_HandleTypeDef hfdcan2;
 FDCAN_HandleTypeDef hfdcan3;
 
 SPI_HandleTypeDef hspi4;
+TIM_HandleTypeDef htim13;
+
+DMA_HandleTypeDef hdma_usart2_rx;
+DMA_HandleTypeDef hdma_usart6_rx;
 
 UART_HandleTypeDef huart4;
 UART_HandleTypeDef huart5;
 UART_HandleTypeDef huart7;
 UART_HandleTypeDef huart8;
 UART_HandleTypeDef huart2;
+UART_HandleTypeDef huart3;
 UART_HandleTypeDef huart6;
 
 /* USER CODE BEGIN PV */
+static uint32_t diagnostics_reset_flags;
+static fault_reporter_t fault_reporter;
 
 /* USER CODE END PV */
 
@@ -83,12 +99,20 @@ UART_HandleTypeDef huart6;
 void SystemClock_Config(void);
 static void MPU_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
+static void MX_TIM13_Init(void);
+
+/* Provisional sensor scheduling values for non-actuating bench configuration;
+ * response/acoustic timing still requires measurement and approval. */
+#define MB7060_READING_TIMEOUT_US UINT64_C(120000)
+#define MB7060_INTER_SENSOR_GAP_US UINT64_C(10000)
 static void MX_FDCAN1_Init(void);
 static void MX_FDCAN2_Init(void);
 static void MX_FDCAN3_Init(void);
 static void MX_SPI4_Init(void);
 static void MX_UART7_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_USART3_UART_Init(void);
 static void MX_USART6_UART_Init(void);
 static void MX_ETH_Init(void);
 static void MX_UART8_Init(void);
@@ -100,7 +124,30 @@ static void MX_UART5_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+#if defined(DEBUG)
+extern uint32_t _sstack;
 
+/* Keep watermark locals out of the region being painted. High-water measurement
+ * is intentionally not provided yet. */
+__attribute__((naked, noinline, used)) static void Debug_StackWatermarkInit(void)
+{
+  __asm volatile
+  (
+    "ldr r0, =_sstack\n"
+    "mrs r1, MSP\n"
+    "bic r1, r1, #3\n"
+    "ldr r2, =0xA5A5A5A5\n"
+    "1: cmp r0, r1\n"
+    "bcs 2f\n"
+    "str r2, [r0], #4\n"
+    "b 1b\n"
+    "2: bx lr\n"
+    :
+    :
+    : "r0", "r1", "r2", "memory"
+  );
+}
+#endif
 /* USER CODE END 0 */
 
 /**
@@ -111,7 +158,11 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* Preserve every reset cause before any initialization can clear RSR. */
+  diagnostics_reset_flags = diagnostics_uart_capture_reset_flags();
+#if defined(DEBUG)
+  Debug_StackWatermarkInit();
+#endif
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
@@ -121,6 +172,9 @@ int main(void)
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
+  /* Enable the backup regulator only after HAL's timebase is running, then
+   * copy validated retained evidence before other peripheral initialization. */
+  fault_capture_boot_init();
 
   /* USER CODE BEGIN Init */
 
@@ -130,23 +184,28 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  fault_capture_boot_complete();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_TIM13_Init();
   MX_FDCAN1_Init();
   MX_FDCAN2_Init();
   MX_FDCAN3_Init();
   MX_SPI4_Init();
   MX_UART7_Init();
   MX_USART2_UART_Init();
+  MX_USART3_UART_Init();
   MX_USART6_UART_Init();
   MX_ETH_Init();
   MX_UART8_Init();
   MX_UART4_Init();
   MX_UART5_Init();
   /* USER CODE BEGIN 2 */
+  /* Retain an embedded API consumer without enabling any peripheral behavior. */
+  (void)oamr_board_smoke();
 
   /*
    * Pin-map exceptions (NUCLEO-H723ZG pin map, Section 7):
@@ -168,6 +227,51 @@ int main(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+
+  /* Raw DMA may run before the delivered TF-Luna units are confirmed, but
+   * sensor_dma_init leaves parsing disabled until explicit configuration. */
+  (void)diagnostics_uart_init(&huart3, diagnostics_reset_flags);
+  (void)fault_reporter_init(&fault_reporter, diagnostics_uart_transport_write, NULL);
+  if (fault_capture_boot_has_record())
+  {
+    oamr_fault_record_t boot_fault;
+    oamr_exception_capture_metadata_t boot_metadata;
+    if (fault_capture_boot_get_snapshot(&boot_fault, &boot_metadata))
+    {
+      (void)fault_reporter_submit(&fault_reporter, &boot_fault, &boot_metadata);
+    }
+  }
+  bool sensors_ready = sensor_dma_init();
+  if (!sensors_ready)
+  {
+    diagnostics_uart_report_startup_failure("sensor_dma", huart2.ErrorCode | huart6.ErrorCode);
+  }
+  if (sensors_ready && !mb7060_sensor_init(MB7060_READING_TIMEOUT_US, MB7060_INTER_SENSOR_GAP_US))
+  {
+    diagnostics_uart_report_startup_failure("mb7060", 1U);
+    sensors_ready = false;
+  }
+
+  /* Start CAN receive/error paths only: FDCAN1/3 are bus-monitoring diagnostics,
+   * FDCAN2 has no scheduled request, and no actuator state is changed. */
+  bool fdcan_ready = fdcan_adapter_init();
+  if (!fdcan_ready)
+  {
+    uint32_t fdcan_error = hfdcan1.ErrorCode | hfdcan2.ErrorCode | hfdcan3.ErrorCode;
+    diagnostics_uart_report_startup_failure("fdcan", fdcan_error);
+  }
+  diagnostics_uart_report_boot(sensors_ready, fdcan_ready);
+  /* Option A drive core (PR 1: no permit provider, the drive stays disabled)
+   * and the base I/O glue (lift link, I8 status, micro-ROS when built). */
+  app_drive_init();
+  app_base_io_init(diagnostics_reset_flags);
+  if (!sensors_ready)
+  {
+    /* Keep the established sensor failure behavior; reporting never replaces it.
+     * Error_Handler disables interrupts, so queued diagnostics are best-effort
+     * only and may remain undelivered on this terminal path. */
+    Error_Handler();
+  }
   
   /* USER CODE END 2 */
 
@@ -175,6 +279,16 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    sensor_dma_poll(HAL_GetTick());
+    mb7060_sensor_poll();
+    fdcan_adapter_poll(HAL_GetTick());
+    app_drive_tick();
+    app_base_io_poll();
+    (void)fault_reporter_poll(&fault_reporter);
+    if (!app_base_io_owns_usart3())
+    {
+      diagnostics_uart_poll();
+    }
 
     /* USER CODE END WHILE */
 
@@ -307,7 +421,7 @@ static void MX_FDCAN1_Init(void)
   /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
+  hfdcan1.Init.Mode = FDCAN_MODE_BUS_MONITORING;
   hfdcan1.Init.AutoRetransmission = ENABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
   hfdcan1.Init.ProtocolException = DISABLE;
@@ -330,7 +444,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan1.Init.TxEventsNbr = 0;
   hfdcan1.Init.TxBuffersNbr = 0;
-  hfdcan1.Init.TxFifoQueueElmtsNbr = 8;
+  hfdcan1.Init.TxFifoQueueElmtsNbr = 0;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan1.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
@@ -338,7 +452,8 @@ static void MX_FDCAN1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
-
+  /* Diagnostic-only bus monitoring is intentional until exact CANopen filters
+   * are approved. No FDCAN1 transmission API is provided by the application. */
   /* USER CODE END FDCAN1_Init 2 */
 
 }
@@ -372,9 +487,9 @@ static void MX_FDCAN2_Init(void)
   hfdcan2.Init.DataSyncJumpWidth = 1;
   hfdcan2.Init.DataTimeSeg1 = 1;
   hfdcan2.Init.DataTimeSeg2 = 1;
-  hfdcan2.Init.MessageRAMOffset = 256;
-  hfdcan2.Init.StdFiltersNbr = 1;
-  hfdcan2.Init.ExtFiltersNbr = 0;
+  hfdcan2.Init.MessageRAMOffset = 512;
+  hfdcan2.Init.StdFiltersNbr = 0;
+  hfdcan2.Init.ExtFiltersNbr = 1;
   hfdcan2.Init.RxFifo0ElmtsNbr = 16;
   hfdcan2.Init.RxFifo0ElmtSize = FDCAN_DATA_BYTES_8;
   hfdcan2.Init.RxFifo1ElmtsNbr = 0;
@@ -413,7 +528,7 @@ static void MX_FDCAN3_Init(void)
   /* USER CODE END FDCAN3_Init 1 */
   hfdcan3.Instance = FDCAN3;
   hfdcan3.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan3.Init.Mode = FDCAN_MODE_NORMAL;
+  hfdcan3.Init.Mode = FDCAN_MODE_BUS_MONITORING;
   hfdcan3.Init.AutoRetransmission = ENABLE;
   hfdcan3.Init.TransmitPause = DISABLE;
   hfdcan3.Init.ProtocolException = DISABLE;
@@ -425,7 +540,7 @@ static void MX_FDCAN3_Init(void)
   hfdcan3.Init.DataSyncJumpWidth = 1;
   hfdcan3.Init.DataTimeSeg1 = 1;
   hfdcan3.Init.DataTimeSeg2 = 1;
-  hfdcan3.Init.MessageRAMOffset = 512;
+  hfdcan3.Init.MessageRAMOffset = 1024;
   hfdcan3.Init.StdFiltersNbr = 1;
   hfdcan3.Init.ExtFiltersNbr = 0;
   hfdcan3.Init.RxFifo0ElmtsNbr = 16;
@@ -436,7 +551,7 @@ static void MX_FDCAN3_Init(void)
   hfdcan3.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan3.Init.TxEventsNbr = 0;
   hfdcan3.Init.TxBuffersNbr = 0;
-  hfdcan3.Init.TxFifoQueueElmtsNbr = 8;
+  hfdcan3.Init.TxFifoQueueElmtsNbr = 0;
   hfdcan3.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan3.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan3) != HAL_OK)
@@ -444,7 +559,8 @@ static void MX_FDCAN3_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN3_Init 2 */
-
+  /* Diagnostic-only bus monitoring is intentional until exact CANopen filters
+   * are approved. No FDCAN3 transmission API is provided by the application. */
   /* USER CODE END FDCAN3_Init 2 */
 
 }
@@ -742,6 +858,35 @@ static void MX_USART2_UART_Init(void)
 }
 
 /**
+  * @brief USART3 Initialization Function: ST-LINK VCP diagnostics.
+  * @retval None
+  */
+static void MX_USART3_UART_Init(void)
+{
+  huart3.Instance = USART3;
+  huart3.Init.BaudRate = 115200;
+  huart3.Init.WordLength = UART_WORDLENGTH_8B;
+  huart3.Init.StopBits = UART_STOPBITS_1;
+  huart3.Init.Parity = UART_PARITY_NONE;
+  huart3.Init.Mode = UART_MODE_TX_RX;
+  huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart3.Init.OverSampling = UART_OVERSAMPLING_16;
+  huart3.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+  huart3.Init.ClockPrescaler = UART_PRESCALER_DIV1;
+  huart3.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+  if (HAL_UART_Init(&huart3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_SetTxFifoThreshold(&huart3, UART_TXFIFO_THRESHOLD_1_8) != HAL_OK ||
+      HAL_UARTEx_SetRxFifoThreshold(&huart3, UART_RXFIFO_THRESHOLD_1_8) != HAL_OK ||
+      HAL_UARTEx_DisableFifoMode(&huart3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
   * @brief USART6 Initialization Function
   * @param None
   * @retval None
@@ -787,6 +932,44 @@ static void MX_USART6_UART_Init(void)
 
   /* USER CODE END USART6_Init 2 */
 
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Stream0_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);
+  /* DMA1_Stream1_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+
+}
+
+/**
+  * @brief TIM13 Initialization Function: 1 MHz timebase for MB7060 scheduling.
+  */
+static void MX_TIM13_Init(void)
+{
+  htim13.Instance = TIM13;
+  htim13.Init.Prescaler = 47; /* 48 MHz timer kernel clock -> 1 MHz */
+  htim13.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim13.Init.Period = 0xFFFF;
+  htim13.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim13.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim13) != HAL_OK ||
+      HAL_TIM_OC_Init(&htim13) != HAL_OK ||
+      HAL_TIM_Base_Start(&htim13) != HAL_OK)
+  {
+    Error_Handler();
+  }
 }
 
 /**
