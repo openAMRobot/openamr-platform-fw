@@ -36,6 +36,7 @@ target_include_directories(oamr_base_io PUBLIC
     ${REPO_ROOT}/firmware/battery_monitor/include
     ${REPO_ROOT}/firmware/safety_io/include
     ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/Config
 )
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oamr_base_io PRIVATE -Wall -Wextra -Werror -Wconversion
@@ -57,3 +58,7 @@ oamr_add_base_io_test(test_tick_clock)
 oamr_add_base_io_test(test_adc_divider)
 oamr_add_base_io_test(test_output_safe_state)
 oamr_add_base_io_test(test_reset_cause)
+oamr_add_base_io_test(test_board_config)
+oamr_add_base_io_test(test_ioc_contract)
+target_compile_definitions(test_ioc_contract PRIVATE
+    OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc")
