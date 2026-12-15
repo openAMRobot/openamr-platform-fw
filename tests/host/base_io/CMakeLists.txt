@@ -26,11 +26,16 @@ set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 add_library(oamr_base_io STATIC
     ${REPO_ROOT}/firmware/timebase/src/tick_clock.c
     ${REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
+    ${REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
+    ${REPO_ROOT}/firmware/safety_io/src/reset_cause.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/stm32h7_reset_flags.c
 )
 target_include_directories(oamr_base_io PUBLIC
     ${REPO_ROOT}/firmware/common/include
     ${REPO_ROOT}/firmware/timebase/include
     ${REPO_ROOT}/firmware/battery_monitor/include
+    ${REPO_ROOT}/firmware/safety_io/include
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc
 )
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oamr_base_io PRIVATE -Wall -Wextra -Werror -Wconversion
@@ -50,3 +55,5 @@ endfunction()
 
 oamr_add_base_io_test(test_tick_clock)
 oamr_add_base_io_test(test_adc_divider)
+oamr_add_base_io_test(test_output_safe_state)
+oamr_add_base_io_test(test_reset_cause)
