@@ -7,10 +7,14 @@ on:
   pull_request:
     paths:
       - "boards/stm32/**"
+      - "firmware/**"
+      - "tools/ci/**"
   push:
     branches: [main]
     paths:
       - "boards/stm32/**"
+      - "firmware/**"
+      - "tools/ci/**"
 
 permissions:
   contents: read
@@ -47,13 +51,25 @@ jobs:
 
       - name: No compiler warnings in project code
         run: |
-          if grep -E '(Core|firmware)/[^:]*:[0-9]+:[0-9]+: warning:' build.log; then
+          if grep -E '(Core|App|firmware)/[^:]*:[0-9]+:[0-9]+: warning:' build.log; then
             echo "::error::Compiler warnings in project code (vendored Drivers are not checked)"
             exit 1
           fi
 
       - name: Ethernet DMA descriptors in RAM_D2
         run: python3 ../../../tools/ci/check_dma_placement.py build/${{ matrix.preset }}/OpenAMRobot.elf
+
+      - name: STM32 memory policy (descriptors, stack, SRAM split)
+        run: |
+          python3 ../../../tools/ci/check_stm32_memory.py --profile memory-init \
+            --map build/${{ matrix.preset }}/OpenAMRobot.map build/${{ matrix.preset }}/OpenAMRobot.elf
+
+      - name: FDCAN .ioc, C init and message RAM
+        run: python3 ../../../tools/ci/check_fdcan_config.py
+
+      - name: CI tool tests
+        working-directory: tools/ci
+        run: python3 -m unittest discover -s . -p 'test_*.py'
 
       - name: Size report
         run: |
