@@ -91,10 +91,17 @@ _Static_assert(OAMR_FDCAN_BITRATE(OAMR_FDCAN3_PRESCALER, OAMR_FDCAN3_SEG1, OAMR_
 
 /* TIM13 sits on APB1. With TIMPRE = 0 and D2PPRE1 = /2 the timer kernel clock
  * is 2 x PCLK1 = HCLK (RM0468 Rev 3 section 8.5.6, Table 53, page 332). The
- * .ioc prescaler 47 therefore gives 96 MHz / 48 = 2 MHz (0.5 us per count);
- * the 16-bit counter wraps every 65536 / 2 MHz = 32.768 ms. */
+ * prescaler 95 therefore gives 96 MHz / 96 = 1 MHz (1 us per count) and the
+ * 16-bit counter wraps every 65536 / 1 MHz = 65.536 ms.
+ *
+ * Why 1 MHz: later carry-overs from the earlier firmware (the MB7060 sensor
+ * ages and timeouts) assume a 1 MHz microsecond counter, and at 1 MHz one
+ * count is exactly one microsecond, so no scaling is needed. The wrap
+ * period doubles (the reference tick must still be read at least once per
+ * 65.536 ms; the clock handles a longer gap by the 1 ms HAL tick). The
+ * resolution of 1 us is far finer than the 1 ms tick and the 20 ms loop. */
 #define OAMR_TIM13_KERNEL_HZ (UINT32_C(2) * OAMR_PCLK1_HZ)
-#define OAMR_TIM13_PRESCALER UINT32_C(47)
+#define OAMR_TIM13_PRESCALER UINT32_C(95)
 #define OAMR_TIM13_PERIOD UINT32_C(65535)
 #define OAMR_TIM13_TICK_HZ (OAMR_TIM13_KERNEL_HZ / (OAMR_TIM13_PRESCALER + UINT32_C(1)))
 #define OAMR_TIM13_COUNTER_BITS UINT8_C(16)
@@ -105,7 +112,8 @@ _Static_assert(OAMR_FDCAN_BITRATE(OAMR_FDCAN3_PRESCALER, OAMR_FDCAN3_SEG1, OAMR_
 #define OAMR_CLOCK_REFERENCE_TOLERANCE_MS UINT32_C(2)
 
 _Static_assert(OAMR_TIM13_KERNEL_HZ == UINT32_C(96000000), "TIM13 kernel clock is 96 MHz");
-_Static_assert(OAMR_TIM13_TICK_HZ == UINT32_C(2000000), "TIM13 counts at 2 MHz");
+_Static_assert(OAMR_TIM13_TICK_HZ == UINT32_C(1000000), "TIM13 counts at 1 MHz");
+_Static_assert(OAMR_TIM13_PRESCALER <= UINT32_C(65535), "the TIM13 prescaler register is 16 bits");
 _Static_assert(OAMR_TIM13_TICK_HZ % UINT32_C(1000) == 0u, "TIM13 rate is a whole number of ticks per ms");
 _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1u, "TIM13 runs the full 16 bits");
 

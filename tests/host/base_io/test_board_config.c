@@ -35,14 +35,18 @@ static void test_timebase_parameters(void)
     oamr_tick_clock_t clock;
     uint64_t now = 0u;
 
-    CHECK(OAMR_TIM13_TICK_HZ == 2000000u);
-    /* 65536 counts at 2 MHz is 32.768 ms: the wrap period the clock must outrun. */
-    CHECK((((uint64_t)1u << OAMR_TIM13_COUNTER_BITS) * 1000000u) / OAMR_TIM13_TICK_HZ == 32768u);
+    CHECK(OAMR_TIM13_KERNEL_HZ == 96000000u);
+    CHECK(OAMR_TIM13_PRESCALER == 95u);
+    CHECK(OAMR_TIM13_TICK_HZ == 1000000u);
+    /* One count is one microsecond: code that assumes a 1 MHz counter is right. */
+    CHECK(OAMR_TIM13_TICK_HZ / 1000000u == 1u);
+    /* 65536 counts at 1 MHz is 65.536 ms: the wrap period the clock must outrun. */
+    CHECK((((uint64_t)1u << OAMR_TIM13_COUNTER_BITS) * 1000000u) / OAMR_TIM13_TICK_HZ == 65536u);
     CHECK(oamr_tick_clock_init(&clock, OAMR_TIM13_COUNTER_BITS, OAMR_TIM13_TICK_HZ,
                                OAMR_CLOCK_REFERENCE_TOLERANCE_MS));
     CHECK(oamr_tick_clock_update(&clock, 0u, 0u, &now) == OAMR_TICK_STARTED);
-    /* One HAL tick is 2000 timer counts. */
-    CHECK(oamr_tick_clock_update(&clock, 2000u, 1u, &now) == OAMR_TICK_OK);
+    /* One HAL tick is 1000 timer counts. */
+    CHECK(oamr_tick_clock_update(&clock, 1000u, 1u, &now) == OAMR_TICK_OK);
     CHECK(now == 1000u);
 }
 

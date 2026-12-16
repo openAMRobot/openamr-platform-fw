@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /*
- * Boot-relative 64-bit monotonic microseconds from TIM13 (16 bits, 2 MHz) with
+ * Boot-relative 64-bit monotonic microseconds from TIM13 (16 bits, 1 MHz) with
  * the 1 ms HAL tick as the wrap reference. Usable from the main loop and from
  * interrupts (the update runs with interrupts masked). Never returns 0 or a
  * smaller value than before. On a discontinuity (counter reset, reference step

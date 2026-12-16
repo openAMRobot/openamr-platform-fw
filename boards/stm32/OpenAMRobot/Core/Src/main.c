@@ -901,9 +901,9 @@ static void MX_TIM13_Init(void)
 {
   htim13.Instance = TIM13;
   /* PCLK1 is 48 MHz (D2PPRE1 = /2). With TIMPRE = 0 the TIM13 kernel clock is
-   * 2 x PCLK1 = 96 MHz (RM0468 Rev 3, Table 53), so prescaler 47 gives a
-   * 2 MHz count (0.5 us) and the 16-bit counter wraps every 32.768 ms. */
-  htim13.Init.Prescaler = 47;
+   * 2 x PCLK1 = 96 MHz (RM0468 Rev 3, Table 53), so prescaler 95 gives a
+   * 1 MHz count (1 us) and the 16-bit counter wraps every 65.536 ms. */
+  htim13.Init.Prescaler = 95;
   htim13.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim13.Init.Period = 0xFFFF;
   htim13.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;

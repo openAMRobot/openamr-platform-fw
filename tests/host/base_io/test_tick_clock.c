@@ -8,11 +8,14 @@
 
 __extension__ typedef unsigned __int128 u128;
 
-/* The H723 board setting: TIM13 is 16 bits at 2 MHz, the reference is the
- * 1 ms HAL tick, tolerance 2 ms. */
+/* The H723 board setting: TIM13 is 16 bits at 1 MHz (96 MHz / 96), so it
+ * wraps every 65.536 ms; the reference is the 1 ms HAL tick, tolerance 2 ms.
+ * GENERIC_HZ is a second rate that the module must handle too (it was the
+ * rate of the earlier prescaler, 2 MHz), so the rate stays a parameter. */
 #define FINE_BITS 16u
-#define FINE_HZ UINT32_C(2000000)
-#define TICKS_PER_MS UINT32_C(2000)
+#define FINE_HZ UINT32_C(1000000)
+#define TICKS_PER_MS UINT32_C(1000)
+#define GENERIC_HZ UINT32_C(2000000)
 #define TOL_MS 2u
 
 static uint32_t rng_state = 12345u;
@@ -33,13 +36,18 @@ static uint64_t ref_us(uint64_t ticks, uint32_t hz)
 static void test_ticks_to_us(void)
 {
     CHECK(oamr_tick_clock_ticks_to_us(0u, FINE_HZ) == 0u);
-    CHECK(oamr_tick_clock_ticks_to_us(1u, FINE_HZ) == 0u);
-    CHECK(oamr_tick_clock_ticks_to_us(2u, FINE_HZ) == 1u);
-    CHECK(oamr_tick_clock_ticks_to_us(3u, FINE_HZ) == 1u);
-    CHECK(oamr_tick_clock_ticks_to_us(2000000u, FINE_HZ) == 1000000u);
+    CHECK(oamr_tick_clock_ticks_to_us(1u, FINE_HZ) == 1u);
+    CHECK(oamr_tick_clock_ticks_to_us(3u, FINE_HZ) == 3u);
+    CHECK(oamr_tick_clock_ticks_to_us(1000000u, FINE_HZ) == 1000000u);
+    CHECK(oamr_tick_clock_ticks_to_us(0u, GENERIC_HZ) == 0u);
+    CHECK(oamr_tick_clock_ticks_to_us(1u, GENERIC_HZ) == 0u);
+    CHECK(oamr_tick_clock_ticks_to_us(2u, GENERIC_HZ) == 1u);
+    CHECK(oamr_tick_clock_ticks_to_us(3u, GENERIC_HZ) == 1u);
+    CHECK(oamr_tick_clock_ticks_to_us(2000000u, GENERIC_HZ) == 1000000u);
     CHECK(oamr_tick_clock_ticks_to_us(5u, 0u) == 0u);
     CHECK(oamr_tick_clock_ticks_to_us(UINT64_MAX, 1000000u) == UINT64_MAX);
     CHECK(oamr_tick_clock_ticks_to_us(UINT64_MAX, FINE_HZ) == ref_us(UINT64_MAX, FINE_HZ));
+    CHECK(oamr_tick_clock_ticks_to_us(UINT64_MAX, GENERIC_HZ) == ref_us(UINT64_MAX, GENERIC_HZ));
     CHECK(oamr_tick_clock_ticks_to_us(UINT64_MAX, UINT32_MAX) == ref_us(UINT64_MAX, UINT32_MAX));
     CHECK(oamr_tick_clock_ticks_to_us(UINT64_C(1) << 63, 48000000u) ==
           ref_us(UINT64_C(1) << 63, 48000000u));
@@ -61,9 +69,12 @@ static void test_init_validation(void)
     CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, 0u, TOL_MS));
     CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, 1500u + 1u, TOL_MS));
     CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, 0u));
-    /* Twice the tolerance must be shorter than one range (32.768 ms). */
-    CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, 16u));
-    CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, 17u));
+    /* Twice the tolerance must be shorter than one range (65.536 ms at 1 MHz,
+     * 32.768 ms at 2 MHz). */
+    CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, 32u));
+    CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, 33u));
+    CHECK(oamr_tick_clock_init(&clock, FINE_BITS, GENERIC_HZ, 16u));
+    CHECK(!oamr_tick_clock_init(&clock, FINE_BITS, GENERIC_HZ, 17u));
     /* A clock whose init failed refuses to run. */
     CHECK(!oamr_tick_clock_init(&clock, 7u, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update(&clock, 0u, 0u, &now) == OAMR_TICK_INVALID_ARG);
@@ -85,7 +96,7 @@ static void test_first_sample(void)
     CHECK(now == 1u);
     CHECK(oamr_tick_clock_epoch(&clock) == 1u);
     /* Counter bits above the width are ignored. */
-    CHECK(oamr_tick_clock_update(&clock, 0xABCD1234u + 2000u, 5001u, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 0xABCD1234u + 1000u, 5001u, &now) == OAMR_TICK_OK);
     CHECK(now == 1000u);
 }
 
@@ -96,15 +107,15 @@ static void test_wrap_with_reference(void)
 
     CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update(&clock, 65000u, 1000u, &now) == OAMR_TICK_STARTED);
-    /* +10 ms = 20000 ticks: 65000 + 20000 wraps the 16-bit counter. */
-    CHECK(oamr_tick_clock_update(&clock, (65000u + 20000u) & 0xFFFFu, 1010u, &now) == OAMR_TICK_OK);
+    /* +10 ms = 10000 ticks: 65000 + 10000 wraps the 16-bit counter (65536). */
+    CHECK(oamr_tick_clock_update(&clock, (65000u + 10000u) & 0xFFFFu, 1010u, &now) == OAMR_TICK_OK);
     CHECK(now == 10000u);
-    /* A 100 ms stall is 3.05 wraps of the 16-bit counter. */
-    CHECK(oamr_tick_clock_update(&clock, (uint32_t)((85000u + 200000u) & 0xFFFFu), 1110u, &now) ==
+    /* A 100 ms stall is 1.5 wraps of the 16-bit counter. */
+    CHECK(oamr_tick_clock_update(&clock, (uint32_t)((75000u + 100000u) & 0xFFFFu), 1110u, &now) ==
           OAMR_TICK_OK);
     CHECK(now == 110000u);
     /* A 3 s stall. */
-    CHECK(oamr_tick_clock_update(&clock, (uint32_t)((285000u + 6000000u) & 0xFFFFu), 4110u, &now) ==
+    CHECK(oamr_tick_clock_update(&clock, (uint32_t)((175000u + 3000000u) & 0xFFFFu), 4110u, &now) ==
           OAMR_TICK_OK);
     CHECK(now == 3110000u);
     CHECK(oamr_tick_clock_epoch(&clock) == 1u);
@@ -120,9 +131,9 @@ static void test_equal_and_tiny_steps(void)
     CHECK(oamr_tick_clock_update(&clock, 10u, 50u, &a) == OAMR_TICK_STARTED);
     CHECK(oamr_tick_clock_update(&clock, 10u, 50u, &b) == OAMR_TICK_OK);
     CHECK(b == a);
-    CHECK(oamr_tick_clock_update(&clock, 12u, 50u, &b) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 11u, 50u, &b) == OAMR_TICK_OK);
     CHECK(b == a);
-    CHECK(oamr_tick_clock_update(&clock, 14u, 50u, &b) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 12u, 50u, &b) == OAMR_TICK_OK);
     CHECK(b == a + 1u);
 }
 
@@ -134,7 +145,7 @@ static void test_reference_wrap(void)
     CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update(&clock, 0u, 0xFFFFFFF0u, &now) == OAMR_TICK_STARTED);
     /* 32 ms later the 32-bit millisecond tick has wrapped. */
-    CHECK(oamr_tick_clock_update(&clock, 64000u & 0xFFFFu, 0x00000010u, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 32000u & 0xFFFFu, 0x00000010u, &now) == OAMR_TICK_OK);
     CHECK(now == 32000u);
     CHECK(oamr_tick_clock_epoch(&clock) == 1u);
 }
@@ -162,19 +173,19 @@ static void test_reference_backwards(void)
 
     CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update(&clock, 0u, 1000u, &before) == OAMR_TICK_STARTED);
-    CHECK(oamr_tick_clock_update(&clock, 20000u, 1010u, &before) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 10000u, 1010u, &before) == OAMR_TICK_OK);
     CHECK(before == 10000u);
     /* The millisecond reference steps back by 1 ms. */
-    CHECK(oamr_tick_clock_update(&clock, 22000u, 1009u, &after) == OAMR_TICK_BACKWARDS);
+    CHECK(oamr_tick_clock_update(&clock, 11000u, 1009u, &after) == OAMR_TICK_BACKWARDS);
     CHECK(after == before);
     CHECK(oamr_tick_clock_epoch(&clock) == 2u);
     /* Exactly 2^31 ms is also treated as backwards, not as a 24.8 day step. */
-    CHECK(oamr_tick_clock_update(&clock, 22000u, 1009u + UINT32_C(0x80000000), &after) ==
+    CHECK(oamr_tick_clock_update(&clock, 11000u, 1009u + UINT32_C(0x80000000), &after) ==
           OAMR_TICK_BACKWARDS);
     CHECK(after == before);
     CHECK(oamr_tick_clock_epoch(&clock) == 3u);
     /* The clock continues from the new reference. */
-    CHECK(oamr_tick_clock_update(&clock, 26000u, 1009u + UINT32_C(0x80000000) + 2u, &after) ==
+    CHECK(oamr_tick_clock_update(&clock, 13000u, 1009u + UINT32_C(0x80000000) + 2u, &after) ==
           OAMR_TICK_OK);
     CHECK(after == before + 2000u);
     CHECK(clock.discontinuities == 2u);
@@ -194,10 +205,10 @@ static void test_fine_counter_reset(void)
     CHECK(oamr_tick_clock_update(&clock, 0u, 101u, &after) == OAMR_TICK_RESYNCED);
     CHECK(after == 1000u);
     CHECK(oamr_tick_clock_epoch(&clock) == 2u);
-    CHECK(oamr_tick_clock_update(&clock, 2000u, 102u, &after) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 1000u, 102u, &after) == OAMR_TICK_OK);
     CHECK(after == 2000u);
     /* A counter that stops (frozen timer) while the reference runs 48 ms. */
-    CHECK(oamr_tick_clock_update(&clock, 2000u, 150u, &after) == OAMR_TICK_RESYNCED);
+    CHECK(oamr_tick_clock_update(&clock, 1000u, 150u, &after) == OAMR_TICK_RESYNCED);
     CHECK(after == 50000u);
     CHECK(oamr_tick_clock_epoch(&clock) == 3u);
 }
@@ -210,10 +221,10 @@ static void test_reference_tolerance(void)
     CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update(&clock, 0u, 100u, &now) == OAMR_TICK_STARTED);
     /* The reference lags by 1.9 ms (a long interrupt hid the 1 ms tick). */
-    CHECK(oamr_tick_clock_update(&clock, 20000u, 108u, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 10000u, 108u, &now) == OAMR_TICK_OK);
     CHECK(now == 10000u);
     /* Lagging by more than the tolerance is a disagreement. */
-    CHECK(oamr_tick_clock_update(&clock, 40000u, 118u - 3u, &now) == OAMR_TICK_RESYNCED);
+    CHECK(oamr_tick_clock_update(&clock, 20000u, 118u - 3u, &now) == OAMR_TICK_RESYNCED);
 }
 
 static void test_unreferenced(void)
@@ -225,10 +236,10 @@ static void test_unreferenced(void)
     CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
     CHECK(oamr_tick_clock_update_unreferenced(&clock, 65530u, &now) == OAMR_TICK_STARTED);
     CHECK(oamr_tick_clock_update_unreferenced(&clock, 10u, &now) == OAMR_TICK_OK);
-    CHECK(now == 8u);
+    CHECK(now == 16u);
     CHECK(oamr_tick_clock_update_unreferenced(&clock, 10u + 32767u, &now) == OAMR_TICK_OK);
     held = now;
-    CHECK(held == 8u + 16383u);
+    CHECK(held == 16u + 32767u);
     /* A step of half a range or more cannot be told from a backwards step. */
     CHECK(oamr_tick_clock_update_unreferenced(&clock, (10u + 32767u + 32768u) & 0xFFFFu, &now) ==
           OAMR_TICK_AMBIGUOUS);
@@ -239,7 +250,7 @@ static void test_unreferenced(void)
           OAMR_TICK_AMBIGUOUS);
     CHECK(now == held);
     CHECK(oamr_tick_clock_epoch(&clock) == 3u);
-    CHECK(oamr_tick_clock_update_unreferenced(&clock, (((10u + 32767u + 32768u) - 10u) + 2000u) & 0xFFFFu, &now) ==
+    CHECK(oamr_tick_clock_update_unreferenced(&clock, (((10u + 32767u + 32768u) - 10u) + 1000u) & 0xFFFFu, &now) ==
           OAMR_TICK_OK);
     CHECK(now == held + 1000u);
 }
@@ -318,9 +329,14 @@ static void run_random(uint8_t bits, uint32_t hz)
     CHECK(oamr_tick_clock_epoch(&clock) == 1u);
 }
 
-static void test_random_16_bit_2mhz(void)
+static void test_random_16_bit_1mhz(void)
 {
     run_random(16u, FINE_HZ);
+}
+
+static void test_random_16_bit_2mhz(void)
+{
+    run_random(16u, GENERIC_HZ);
 }
 
 static void test_random_32_bit_1mhz(void)
@@ -368,6 +384,7 @@ int main(void)
     RUN(test_reference_tolerance);
     RUN(test_unreferenced);
     RUN(test_32_bit_fine_counter);
+    RUN(test_random_16_bit_1mhz);
     RUN(test_random_16_bit_2mhz);
     RUN(test_random_32_bit_1mhz);
     RUN(test_random_nonmonotonic_input_never_decreases);
