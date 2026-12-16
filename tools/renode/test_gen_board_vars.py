@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT
+import json
+import os
+import tempfile
+import unittest
+
+import gen_board_vars as g
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+class BoardVars(unittest.TestCase):
+    def test_default_source_numbers(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual(b["hse_source"], "STLINK_MCO_8MHZ")
+        self.assertEqual((b["hse_hz"], b["hse_bypass"]), (8000000, 1))
+        self.assertEqual(b["sysclk_hz"], 192000000)
+        self.assertEqual(b["fdcan_kernel_hz"], 48000000)
+        self.assertEqual(b["pll1"], {"divm": 2, "divn": 96, "divp": 2, "divq": 8, "divr": 2})
+
+    def test_x3_source_numbers(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, "X3_25MHZ"))
+        self.assertEqual(b["hse_source"], "X3_25MHZ")
+        self.assertEqual((b["hse_hz"], b["hse_bypass"]), (25000000, 0))
+        self.assertEqual(b["sysclk_hz"], 192000000)
+        self.assertEqual(b["fdcan_kernel_hz"], 48000000)
+        self.assertEqual(b["pll1"]["divm"], 25)
+
+    def test_unknown_source_is_refused(self):
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "X4")
+
+    def test_watchdog_and_outputs(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual((b["iwdg_pr_code"], b["iwdg_run_reload"], b["iwdg_run_timeout_ms"]), (1, 399, 100))
+        names = [o["name"] for o in b["outputs"]]
+        self.assertIn("CYCLE_OUT", names)
+        self.assertIn("MAKE_OUT", names)
+        by = {o["name"]: o for o in b["outputs"]}
+        self.assertEqual((by["CYCLE_OUT"]["port"], by["CYCLE_OUT"]["pin"], by["CYCLE_OUT"]["inactive"]), ("G", 0, 0))
+        self.assertEqual((by["MAKE_OUT"]["port"], by["MAKE_OUT"]["pin"], by["MAKE_OUT"]["inactive"]), ("G", 1, 0))
+        self.assertEqual(by["IMU_CS_N"]["inactive"], 1)  # the one active-low output
+        self.assertEqual(b["contact_sense"], {"stop1": "NC", "stop2": "NC", "reset": "NO"})
+
+    def test_overrides_follow_the_source_and_wire_every_output(self):
+        for source, hz in (("", 8000000), ("X3_25MHZ", 25000000)):
+            b = g.parse_dump(g.build_and_run_dump(REPO, source))
+            text = g.board_repl(b, "/x/stm32h723.repl")
+            self.assertIn('using "/x/stm32h723.repl"', text)
+            self.assertIn("hseFrequency: %d" % hz, text)
+            self.assertIn("numberOfPins: %d" % len(b["outputs"]), text)
+            self.assertEqual(text.count("-> pins@"), len(b["outputs"]))
+            self.assertIn("gpioPortG:", text)
+
+    def test_main_writes_both_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(g.main(["--repo", REPO, "--hse-source", "X3_25MHZ", "--out", tmp]), 0)
+            with open(os.path.join(tmp, "board.json")) as f:
+                self.assertEqual(json.load(f)["hse_hz"], 25000000)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "oamr_h723_board.repl")))
+
+
+if __name__ == "__main__":
+    unittest.main()
