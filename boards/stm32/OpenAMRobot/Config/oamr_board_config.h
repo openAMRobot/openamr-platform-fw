@@ -273,7 +273,7 @@ _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the ope
  * enabled in addition while the pin is an input. */
 #define OAMR_CYCLE_MAKE_ACTIVE_LEVEL UINT32_C(1)
 
-/* ---- E-stop buttons and RESET: dry contacts, no isolation ---------------- */
+/* ---- E-stop buttons and RESET: dry contacts straight to GPIO ------------- */
 
 /* The two E-stop buttons (STOP_CH1_IN, STOP_CH2_IN) and RESET (RESET_DIAG_IN)
  * are read through spare dry contact blocks wired straight to GPIO with

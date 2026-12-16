@@ -13,7 +13,7 @@ extern "C" {
 /*
  * A dry contact block wired straight to a GPIO input that has a pull-up to
  * 3.3 V: the contact connects the pin to ground when it is closed, so a closed
- * contact reads low and an open contact reads high. No isolation.
+ * contact reads low and an open contact reads high.
  *
  * Which block is fitted on a button decides what "pressed" looks like:
  *   NO (normally open)   pressed = contact closed = pin low

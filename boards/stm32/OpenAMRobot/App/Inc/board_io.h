@@ -13,7 +13,7 @@ extern "C" {
 
 /*
  * The discrete inputs, in the order of OAMR_BOARD_INPUT_TABLE: the two E-stop
- * buttons and RESET (dry contacts to ground with pull-ups, no isolation) and
+ * buttons and RESET (dry contacts to ground with pull-ups, wired straight to the GPIO) and
  * the IMU INT1 line. The first three are debounced from the main loop; EXTI
  * only counts edges.
  */
