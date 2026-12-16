@@ -119,7 +119,14 @@ uint32_t board_io_edge_count(board_input_id_t input)
 }
 
 /* EXTI edges, from the handlers in stm32h7xx_it.c. They only count; the level
- * is read and debounced by board_io_poll() in the main loop. */
+ * is read and debounced by board_io_poll() in the main loop.
+ *
+ * Which callback the HAL calls depends on its version. The vendored driver
+ * (STM32H7 HAL v1.11.6, stm32h7xx_hal_gpio.c) calls HAL_GPIO_EXTI_Callback for
+ * an edge of either polarity and has no edge-specific callbacks; newer releases
+ * call HAL_GPIO_EXTI_Rising_Callback and HAL_GPIO_EXTI_Falling_Callback and not
+ * the generic one. All three count, so a driver update does not stop the count
+ * (the Renode boot test reads the counters through the ELF). */
 static void board_io_count_edge(uint16_t gpio_pin)
 {
   uint32_t i;
@@ -131,6 +138,11 @@ static void board_io_count_edge(uint16_t gpio_pin)
       edge_count[i] = edge_count[i] + 1U;
     }
   }
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  board_io_count_edge(GPIO_Pin);
 }
 
 void HAL_GPIO_EXTI_Rising_Callback(uint16_t GPIO_Pin)
