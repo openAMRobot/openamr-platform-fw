@@ -49,16 +49,25 @@ static void test_timebase_parameters(void)
 static void test_watchdog_timeout(void)
 {
     /* timeout = prescaler * (reload + 1) / f_LSI with the LSI limits of DS13313 Table 38. */
-    CHECK(OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) == 16000u);
-    CHECK(OAMR_IWDG_TIMEOUT_NOMINAL_MS == 500u);
-    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS == 476u);
-    CHECK(OAMR_IWDG_TIMEOUT_MAX_MS == 544u);
+    CHECK(OAMR_IWDG_TIMEOUT_MS == 100u);
+    CHECK(OAMR_IWDG_PRESCALER_DIV == 8u);
+    CHECK(OAMR_IWDG_RELOAD == 399u);
+    CHECK(OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) == 3200u);
+    CHECK(OAMR_IWDG_TIMEOUT_NOMINAL_MS == 100u);
+    /* Worst case: fastest LSI 33.6 kHz gives 95.2 ms; slowest 29.4 kHz gives 108.8 ms. */
+    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS == 95u);
+    CHECK(OAMR_IWDG_TIMEOUT_MAX_MS == 108u);
+    CHECK((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) * 10000u) / OAMR_LSI_MAX_HZ == 952u);
+    CHECK((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) * 10000u) / OAMR_LSI_MIN_HZ == 1088u);
     /* Even the shortest timeout leaves at least twice the allowed main-loop stall. */
+    CHECK(OAMR_MAIN_LOOP_STALL_BUDGET_MS == 45u);
     CHECK(OAMR_IWDG_TIMEOUT_MIN_MS >= 2u * OAMR_MAIN_LOOP_STALL_BUDGET_MS);
     /* The LSI limits themselves must bracket the nominal value. */
     CHECK(OAMR_LSI_MIN_HZ < OAMR_LSI_NOMINAL_HZ && OAMR_LSI_NOMINAL_HZ < OAMR_LSI_MAX_HZ);
-    /* The 12-bit reload leaves room to lengthen the timeout up to 4096 ms at this prescaler. */
-    CHECK((OAMR_IWDG_PRESCALER_DIV * 4096u * 1000u) / OAMR_LSI_MAX_HZ == 3900u);
+    /* The 12-bit reload leaves room to lengthen the timeout to about 975 ms (fastest LSI) at this prescaler. */
+    CHECK((OAMR_IWDG_PRESCALER_DIV * 4096u * 1000u) / OAMR_LSI_MAX_HZ == 975u);
+    /* A prescaler 4 / reload 799 pair would also give 100 ms; it is not the chosen one. */
+    CHECK((4u * 800u * 1000u) / OAMR_LSI_NOMINAL_HZ == OAMR_IWDG_TIMEOUT_MS);
 }
 
 static void test_sense_divider(void)

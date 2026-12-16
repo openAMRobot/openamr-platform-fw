@@ -11,7 +11,7 @@ extern "C" {
 
 /*
  * Independent watchdog (IWDG1). The peripheral is started by the generated
- * MX_IWDG1_Init() from the .ioc values (prescaler 32, reload 499; see
+ * MX_IWDG1_Init() from the .ioc values (prescaler 8, reload 399, 100 ms; see
  * oamr_board_config.h for the timeout arithmetic).
  *
  * board_watchdog_freeze_in_debug() sets DBGMCU_APB4FZ1.IWDG1 so the counter

@@ -111,25 +111,38 @@ _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1
 
 /* ---- Independent watchdog (IWDG1) ---------------------------------------- */
 
-/* The counter runs from the LSI, 32 kHz typical, 29.4 .. 33.6 kHz over
- * -40..125 C and 1.62..3.6 V (DS13313 Rev 5 Table 38, page 117). Timeout =
- * prescaler * (reload + 1) / f_LSI. Prescaler 32 gives a 1 ms step (reload
- * range 1..4096 ms). Window mode is off (window = 4095). Option bytes: the
- * IWDG must be in software mode (IWDG1_HW = 0) so that it starts only here.
+/* The counter runs from the LSI: 32 kHz typical, 29.4 .. 33.6 kHz over
+ * -40..125 C and 1.62..3.6 V (DS13313 Rev 5 Table 38, page 117; the start-up
+ * time tsu(LSI) is 80 us typical, 130 us maximum).
  *
- * TODO(Evans): the 500 ms nominal timeout is a conservative default, not a
- * measured figure. Reasoning: it is more than twice the 200 ms STM32 command
- * watchdog planned for the drive (so that watchdog acts first and the IWDG
- * only catches a hung or looping main loop), and more than 20 times a 20 ms
- * (50 Hz) loop period; it is short enough to recover a hang in about half a
- * second, which matters because every output is released at an IWDG reset.
- * Lengthen it only if a legitimate step blocks the loop longer than the stall
- * budget below. */
+ *   timeout = prescaler * (reload + 1) / f_LSI
+ *
+ * The timeout is 100 ms, the same as the lift node. It is a named parameter
+ * (OAMR_IWDG_TIMEOUT_MS); the prescaler and reload follow from it:
+ *
+ *   prescaler 8  -> one count is 8 / 32 kHz = 250 us
+ *   reload    399 -> 400 counts = 100 ms nominal
+ *   fastest LSI (33.6 kHz): 3200 / 33.6 kHz = 95.2 ms  (the worst case: the
+ *                           loop must refresh inside this)
+ *   slowest LSI (29.4 kHz): 3200 / 29.4 kHz = 108.8 ms
+ *
+ * Prescaler 8 rather than 4 (reload 799 also gives 100 ms): both resolve
+ * 100 ms to well under 1 %, but at prescaler 8 the 12-bit reload reaches
+ * 4096 x 8 / 32 kHz = 1.024 s, so the timeout can be raised without changing
+ * the prescaler. Window mode is off (window = 4095). The option byte IWDG1_HW
+ * must be 0 (software mode) so the watchdog starts only in MX_IWDG1_Init().
+ *
+ * TODO(Evans): raise OAMR_IWDG_TIMEOUT_MS only if the bench shows that the
+ * micro-ROS agent link or a blocking serial transfer legitimately holds the
+ * main loop longer than OAMR_MAIN_LOOP_STALL_BUDGET_MS; do not raise it to
+ * make a stall disappear without finding the stall. */
 #define OAMR_LSI_NOMINAL_HZ UINT32_C(32000)
 #define OAMR_LSI_MIN_HZ UINT32_C(29400)
 #define OAMR_LSI_MAX_HZ UINT32_C(33600)
-#define OAMR_IWDG_PRESCALER_DIV UINT32_C(32)
-#define OAMR_IWDG_RELOAD UINT32_C(499)
+#define OAMR_IWDG_TIMEOUT_MS UINT32_C(100)
+#define OAMR_IWDG_PRESCALER_DIV UINT32_C(8)
+#define OAMR_IWDG_RELOAD \
+    ((OAMR_IWDG_TIMEOUT_MS * OAMR_LSI_NOMINAL_HZ) / (OAMR_IWDG_PRESCALER_DIV * UINT32_C(1000)) - UINT32_C(1))
 #define OAMR_IWDG_TIMEOUT_NOMINAL_MS \
     ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_NOMINAL_HZ)
 /* Shortest timeout (fastest LSI) and longest (slowest LSI). */
@@ -137,12 +150,14 @@ _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1
     ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MAX_HZ)
 #define OAMR_IWDG_TIMEOUT_MAX_MS \
     ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MIN_HZ)
-/* Longest time the main loop may go between two refreshes in normal operation.
- * TODO(Evans): measure on the full image (IMU poll, CAN, micro-ROS reconnect). */
-#define OAMR_MAIN_LOOP_STALL_BUDGET_MS UINT32_C(100)
+/* Longest time one pass of the main loop may take in normal operation. Half
+ * the shortest timeout, rounded down to 5 ms. TODO(Evans): measure on the
+ * full image (IMU poll, CAN, micro-ROS reconnect). */
+#define OAMR_MAIN_LOOP_STALL_BUDGET_MS UINT32_C(45)
 
+_Static_assert(OAMR_IWDG_RELOAD == UINT32_C(399), "IWDG reload for 100 ms at prescaler 8");
 _Static_assert(OAMR_IWDG_RELOAD <= UINT32_C(4095), "IWDG reload is 12 bits");
-_Static_assert(OAMR_IWDG_TIMEOUT_NOMINAL_MS == UINT32_C(500), "IWDG nominal timeout is 500 ms");
+_Static_assert(OAMR_IWDG_TIMEOUT_NOMINAL_MS == OAMR_IWDG_TIMEOUT_MS, "IWDG nominal timeout is the requested one");
 _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BUDGET_MS,
                "the shortest IWDG timeout is at least twice the stall budget");
 

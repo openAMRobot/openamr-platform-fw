@@ -339,13 +339,13 @@ static void test_watchdog_matches_header_and_init(void)
         }
     }
     CHECK(found);
-    CHECK(OAMR_IWDG_PRESCALER_DIV == 32u);
-    CHECK(ioc_is("IWDG1.Prescaler", "IWDG_PRESCALER_32"));
+    CHECK(OAMR_IWDG_PRESCALER_DIV == 8u);
+    CHECK(ioc_is("IWDG1.Prescaler", "IWDG_PRESCALER_8"));
     CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RELOAD);
     /* The generated init code carries the same numbers. */
     CHECK(main_c_has("hiwdg1.Init.Reload = %lu;", OAMR_IWDG_RELOAD));
     CHECK(main_c_has("hiwdg1.Init.Window = %lu;", 4095ul));
-    CHECK(strstr(main_text, "hiwdg1.Init.Prescaler = IWDG_PRESCALER_32;") != NULL);
+    CHECK(strstr(main_text, "hiwdg1.Init.Prescaler = IWDG_PRESCALER_8;") != NULL);
     /* The watchdog is started in the generated init sequence and refreshed only from the loop. */
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
     CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);

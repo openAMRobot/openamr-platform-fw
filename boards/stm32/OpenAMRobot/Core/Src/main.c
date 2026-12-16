@@ -493,9 +493,9 @@ static void MX_IWDG1_Init(void)
 
   /* USER CODE END IWDG1_Init 1 */
   hiwdg1.Instance = IWDG1;
-  hiwdg1.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg1.Init.Prescaler = IWDG_PRESCALER_8;
   hiwdg1.Init.Window = 4095;
-  hiwdg1.Init.Reload = 499;
+  hiwdg1.Init.Reload = 399;
   if (HAL_IWDG_Init(&hiwdg1) != HAL_OK)
   {
     Error_Handler();
