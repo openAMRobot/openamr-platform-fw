@@ -2,6 +2,7 @@
 #include "board_loop.h"
 
 #include "board_clock.h"
+#include "board_debug.h"
 #include "board_io.h"
 #include "board_sense.h"
 #include "board_watchdog.h"
@@ -30,6 +31,7 @@ void board_loop_pass(void)
   bool clock_ok;
 
   oamr_loop_gate_begin(&gate);
+  board_debug_poll(); /* Debug build only: a forced stall happens before any check or refresh */
 
   status = board_clock_now_us(&now_us);
   clock_ok = (status == OAMR_TICK_OK) || (status == OAMR_TICK_STARTED);

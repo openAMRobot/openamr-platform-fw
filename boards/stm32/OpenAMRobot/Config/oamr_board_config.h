@@ -127,57 +127,123 @@ _Static_assert(OAMR_TIM13_PRESCALER <= UINT32_C(65535), "the TIM13 prescaler reg
 _Static_assert(OAMR_TIM13_TICK_HZ % UINT32_C(1000) == 0u, "TIM13 rate is a whole number of ticks per ms");
 _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1u, "TIM13 runs the full 16 bits");
 
-/* ---- Independent watchdog (IWDG1) ---------------------------------------- */
+/* ---- Independent watchdog (IWDG1): boot period and run period ------------- */
 
-/* The counter runs from the LSI: 32 kHz typical, 29.4 .. 33.6 kHz over
+/* The IWDG has two periods (RM0468 Rev 3, chapter 50):
+ *
+ *   BOOT  OAMR_IWDG_BOOT_TIMEOUT_MS, about 500 ms. Started right after HAL_Init()
+ *         and the boot safe output states, before SystemClock_Config, PWR, the
+ *         UARTs, ADC1 and the FDCANs. Nothing refreshes it during init, so a
+ *         hang anywhere in init resets the board within one boot period. The
+ *         outputs stay low through that reset (they reset to analog, with the
+ *         external pull-downs on CYCLE and MAKE).
+ *   RUN   OAMR_IWDG_RUN_TIMEOUT_MS, 100 ms (the same as the lift node). Switched
+ *         to just before the main loop starts, by rewriting PR and RLR with the
+ *         key sequence, waiting (bounded) for the update flags, and refreshing
+ *         once. After that only the main loop refreshes, as the last step of a
+ *         pass (oamr_loop_gate).
+ *
+ * The counter runs from the LSI: 32 kHz typical, 29.4 .. 33.6 kHz over
  * -40..125 C and 1.62..3.6 V (DS13313 Rev 5 Table 38, page 117; the start-up
  * time tsu(LSI) is 80 us typical, 130 us maximum).
  *
  *   timeout = prescaler * (reload + 1) / f_LSI
  *
- * The timeout is 100 ms, the same as the lift node. It is a named parameter
- * (OAMR_IWDG_TIMEOUT_MS); the prescaler and reload follow from it:
+ * One prescaler for both periods, /8 (IWDG_PR code 1, one count = 250 us):
+ *   boot  reload 1999: 2000 counts = 500 ms; 476.2 ms at 33.6 kHz, 544.2 at 29.4
+ *   run   reload  399:  400 counts = 100 ms;  95.2 ms at 33.6 kHz, 108.8 at 29.4
+ * /8 is the smallest prescaler whose 4096 counts reach 1 s (1.024 s), so either
+ * timeout can be lengthened later without a prescaler change.
+ * The .ioc can hold only one IWDG setting. It holds the RUN values (prescaler 8,
+ * reload 399), which are what the generated MX_IWDG1_Init() would produce; that
+ * function returns at once because the board code has already started the
+ * watchdog (USER CODE IWDG1_Init 0). Window mode is off (the reset value of
+ * IWDG_WINR is 0xFFF and the code never writes it).
  *
- *   prescaler 8  -> one count is 8 / 32 kHz = 250 us
- *   reload    399 -> 400 counts = 100 ms nominal
- *   fastest LSI (33.6 kHz): 3200 / 33.6 kHz = 95.2 ms  (the worst case: the
- *                           loop must refresh inside this)
- *   slowest LSI (29.4 kHz): 3200 / 29.4 kHz = 108.8 ms
+ * The watchdog is frozen while a debugger halts the core
+ * (DBGMCU_APB4FZ1.IWDG1, set before it starts). The option bytes must leave
+ * the IWDG in software mode (IWDG1_HW = 0, the factory default), so that it
+ * starts only where this code starts it; a bench item checks that.
  *
- * Prescaler 8 rather than 4 (reload 799 also gives 100 ms): both resolve
- * 100 ms to well under 1 %, but at prescaler 8 the 12-bit reload reaches
- * 4096 x 8 / 32 kHz = 1.024 s, so the timeout can be raised without changing
- * the prescaler. Window mode is off (window = 4095). The option byte IWDG1_HW
- * must be 0 (software mode) so the watchdog starts only in MX_IWDG1_Init().
+ * Boot period, how it is chosen. The owner's rule is 2 to 3 times the measured
+ * init time. Init has not been measured yet; the estimate below is from the
+ * code and DS13313:
+ *   - HAL_Init, MPU, flash latency: microseconds.
+ *   - HSE in bypass (the 8 MHz ST-LINK MCO): up to 1 ms to ready; the HAL gives
+ *     it 100 ms (HSE_STARTUP_TIMEOUT).
+ *   - PLL1 lock: 15 / 50 / 150 us min / typ / max (DS13313 Table 39); the HAL
+ *     allows 2 ms.
+ *   - PWR supply and voltage scaling (VOSRDY): tens of microseconds.
+ *   - 7 UART inits (UART4/5/7/8, USART2/3/6): each a few register writes and the
+ *     TEACK/REACK wait: tens of microseconds each, under 1 ms in total.
+ *   - 3 FDCAN inits: the init request and the message RAM clear: about 0.1 ms
+ *     each.
+ *   - ADC1 init and calibration: LDO start-up 10 us, calibration 16,510 ADC
+ *     cycles = 0.69 ms at 24 MHz (Table 80): about 1 ms in all.
+ *   - DMA1, TIM13, SPI4, GPIO and EXTI setup: tens of microseconds.
+ *   - Ethernet: skipped (OAMR_ETH_ENABLE = 0). With it, HAL_ETH_Init would add up
+ *     to 500 ms of waiting for the PHY clock.
+ * Total: about 5 ms, between 3 and 10 ms. By the 2 to 3 times rule that is 10 to
+ * 30 ms; 500 ms is kept as the boot period until the bench measures the real
+ * init time, because the HAL's own legitimate waits (HSE 100 ms, the ADC
+ * calibration loop) are far longer than the estimate. TODO(Evans): measure the
+ * init time on the bench (bench checklist), then set OAMR_IWDG_BOOT_TIMEOUT_MS to
+ * 2 to 3 times it and re-check the asserts below.
  *
- * TODO(Evans): raise OAMR_IWDG_TIMEOUT_MS only if the bench shows that the
- * micro-ROS agent link or a blocking serial transfer legitimately holds the
- * main loop longer than OAMR_MAIN_LOOP_STALL_BUDGET_MS; do not raise it to
- * make a stall disappear without finding the stall. */
+ * The switch from boot to run happens after init. Its register update takes up
+ * to five RC cycles (RM0468 Rev 3, IWDG_SR bits PVU, RVU, WVU: 5 cycles at
+ * 29.4 kHz is 0.17 ms). The wait is bounded by OAMR_IWDG_UPDATE_WAIT_MAX_MS; if
+ * it expires the code does not refresh, and the boot period runs out and resets
+ * the board. The bound is far below the boot period, so the wait itself can
+ * never be the thing that keeps a hung board alive. */
 #define OAMR_LSI_NOMINAL_HZ UINT32_C(32000)
 #define OAMR_LSI_MIN_HZ UINT32_C(29400)
 #define OAMR_LSI_MAX_HZ UINT32_C(33600)
-#define OAMR_IWDG_TIMEOUT_MS UINT32_C(100)
 #define OAMR_IWDG_PRESCALER_DIV UINT32_C(8)
-#define OAMR_IWDG_RELOAD \
-    ((OAMR_IWDG_TIMEOUT_MS * OAMR_LSI_NOMINAL_HZ) / (OAMR_IWDG_PRESCALER_DIV * UINT32_C(1000)) - UINT32_C(1))
-#define OAMR_IWDG_TIMEOUT_NOMINAL_MS \
-    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_NOMINAL_HZ)
+#define OAMR_IWDG_PR_CODE UINT32_C(1)
+#define OAMR_IWDG_RUN_TIMEOUT_MS UINT32_C(100)
+#define OAMR_IWDG_BOOT_TIMEOUT_MS UINT32_C(500)
+#define OAMR_IWDG_RUN_RELOAD \
+    ((OAMR_IWDG_RUN_TIMEOUT_MS * OAMR_LSI_NOMINAL_HZ) / (OAMR_IWDG_PRESCALER_DIV * UINT32_C(1000)) - UINT32_C(1))
+#define OAMR_IWDG_BOOT_RELOAD \
+    ((OAMR_IWDG_BOOT_TIMEOUT_MS * OAMR_LSI_NOMINAL_HZ) / (OAMR_IWDG_PRESCALER_DIV * UINT32_C(1000)) - UINT32_C(1))
+#define OAMR_IWDG_TIMEOUT_AT(reload, hz) \
+    ((OAMR_IWDG_PRESCALER_DIV * ((reload) + UINT32_C(1)) * UINT32_C(1000)) / (hz))
+#define OAMR_IWDG_RUN_TIMEOUT_NOMINAL_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_RUN_RELOAD, OAMR_LSI_NOMINAL_HZ)
 /* Shortest timeout (fastest LSI) and longest (slowest LSI). */
-#define OAMR_IWDG_TIMEOUT_MIN_MS \
-    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MAX_HZ)
-#define OAMR_IWDG_TIMEOUT_MAX_MS \
-    ((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + UINT32_C(1)) * UINT32_C(1000)) / OAMR_LSI_MIN_HZ)
+#define OAMR_IWDG_RUN_TIMEOUT_MIN_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_RUN_RELOAD, OAMR_LSI_MAX_HZ)
+#define OAMR_IWDG_RUN_TIMEOUT_MAX_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_RUN_RELOAD, OAMR_LSI_MIN_HZ)
+#define OAMR_IWDG_BOOT_TIMEOUT_NOMINAL_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_BOOT_RELOAD, OAMR_LSI_NOMINAL_HZ)
+#define OAMR_IWDG_BOOT_TIMEOUT_MIN_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_BOOT_RELOAD, OAMR_LSI_MAX_HZ)
+#define OAMR_IWDG_BOOT_TIMEOUT_MAX_MS OAMR_IWDG_TIMEOUT_AT(OAMR_IWDG_BOOT_RELOAD, OAMR_LSI_MIN_HZ)
+/* Longest wait for PVU, RVU and WVU to clear after a PR/RLR write. */
+#define OAMR_IWDG_UPDATE_WAIT_MAX_MS UINT32_C(2)
+/* The init time estimated from the code (see above). TODO(Evans): replace by the
+ * bench measurement. */
+#define OAMR_INIT_TIME_ESTIMATE_MS UINT32_C(5)
 /* Longest time one pass of the main loop may take in normal operation. Half
- * the shortest timeout, rounded down to 5 ms. TODO(Evans): measure on the
+ * the shortest run timeout, rounded down to 5 ms. TODO(Evans): measure on the
  * full image (IMU poll, CAN, micro-ROS reconnect). */
 #define OAMR_MAIN_LOOP_STALL_BUDGET_MS UINT32_C(45)
 
-_Static_assert(OAMR_IWDG_RELOAD == UINT32_C(399), "IWDG reload for 100 ms at prescaler 8");
-_Static_assert(OAMR_IWDG_RELOAD <= UINT32_C(4095), "IWDG reload is 12 bits");
-_Static_assert(OAMR_IWDG_TIMEOUT_NOMINAL_MS == OAMR_IWDG_TIMEOUT_MS, "IWDG nominal timeout is the requested one");
-_Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BUDGET_MS,
-               "the shortest IWDG timeout is at least twice the stall budget");
+_Static_assert(OAMR_IWDG_PRESCALER_DIV == UINT32_C(8) && OAMR_IWDG_PR_CODE == UINT32_C(1), "IWDG prescaler /8 is PR code 1");
+_Static_assert(OAMR_IWDG_RUN_RELOAD == UINT32_C(399), "IWDG run reload for 100 ms at prescaler 8");
+_Static_assert(OAMR_IWDG_BOOT_RELOAD == UINT32_C(1999), "IWDG boot reload for 500 ms at prescaler 8");
+_Static_assert(OAMR_IWDG_RUN_RELOAD <= UINT32_C(4095) && OAMR_IWDG_BOOT_RELOAD <= UINT32_C(4095), "IWDG reload is 12 bits");
+_Static_assert(OAMR_IWDG_RUN_TIMEOUT_NOMINAL_MS == OAMR_IWDG_RUN_TIMEOUT_MS, "IWDG nominal run timeout is the requested one");
+_Static_assert(OAMR_IWDG_BOOT_TIMEOUT_NOMINAL_MS == OAMR_IWDG_BOOT_TIMEOUT_MS, "IWDG nominal boot timeout is the requested one");
+_Static_assert(OAMR_IWDG_RUN_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BUDGET_MS,
+               "the shortest IWDG run timeout is at least twice the stall budget");
+_Static_assert(OAMR_IWDG_BOOT_TIMEOUT_MS > OAMR_IWDG_RUN_TIMEOUT_MS, "the boot period is longer than the run period");
+_Static_assert(OAMR_IWDG_BOOT_TIMEOUT_MIN_MS >= UINT32_C(3) * OAMR_INIT_TIME_ESTIMATE_MS,
+               "the shortest boot period is at least three times the estimated init time");
+_Static_assert(OAMR_IWDG_UPDATE_WAIT_MAX_MS >= UINT32_C(1), "the bounded wait is at least one HAL tick");
+_Static_assert(UINT32_C(5) * UINT32_C(1000000) / OAMR_LSI_MIN_HZ < OAMR_IWDG_UPDATE_WAIT_MAX_MS * UINT32_C(1000),
+               "five LSI cycles at the slowest LSI fit in the bounded wait");
+_Static_assert(OAMR_IWDG_UPDATE_WAIT_MAX_MS * UINT32_C(10) <= OAMR_IWDG_BOOT_TIMEOUT_MIN_MS,
+               "the bounded wait is at most a tenth of the shortest boot period");
+_Static_assert(OAMR_IWDG_BOOT_TIMEOUT_MIN_MS > OAMR_INIT_TIME_ESTIMATE_MS + OAMR_IWDG_UPDATE_WAIT_MAX_MS,
+               "init plus the bounded switch wait fits in the boot period");
 
 /* ---- Voltage sense: A (battery side of the GX) and M (between the GX and the AF26) ---- */
 
@@ -286,7 +352,7 @@ _Static_assert(OAMR_SENSE_WINDOW_US < OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(
                "one reading fits in the main-loop stall budget");
 _Static_assert(OAMR_SENSE_CONVERSION_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS,
                "one failed conversion cannot use up the stall budget");
-_Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS, "a stale reading is noticed before the watchdog period ends");
+_Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS, "a stale reading is noticed before the watchdog period ends");
 _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the open threshold is far below the pack range");
 _Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "A - M is a small fraction of the pack voltage");
 _Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV > 2u * (UINT32_C(43069) / UINT32_C(4096)),
@@ -351,7 +417,7 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_STOP_INPUT_STABLE_US, "gap is
 _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_RESET_INPUT_STABLE_US, "gap is longer than the stable time");
 _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(1000),
                "a pass within the stall budget never counts as a gap");
-_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_TIMEOUT_MIN_MS * UINT32_C(1000),
+_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UINT32_C(1000),
                "a gap is noticed before the watchdog trips");
 
 /* ---- Main loop ------------------------------------------------------------ */

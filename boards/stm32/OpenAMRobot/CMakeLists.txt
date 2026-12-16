@@ -54,6 +54,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/board_boot.c
     App/Src/board_clock.c
+    App/Src/board_debug.c
     App/Src/board_io.c
     App/Src/board_loop.c
     App/Src/board_sense.c
@@ -72,7 +73,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_io.c App/Src/board_loop.c
+    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_io.c App/Src/board_loop.c
     App/Src/board_sense.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 

@@ -18,6 +18,8 @@ _Static_assert(RCC_RSR_LPWRRSTF == OAMR_STM32H7_RSR_LPWRRSTF, "LPWRRSTF bit posi
 
 static oamr_reset_record_t reset_record;
 
+volatile board_reset_log_t board_reset_log;
+
 static uint32_t board_read_and_clear_rsr(void *ctx)
 {
   uint32_t flags = RCC->RSR;
@@ -32,6 +34,11 @@ void board_boot_capture_reset_cause(void)
   const oamr_reset_source_t source = {board_read_and_clear_rsr, oamr_stm32h7_decode_rsr, NULL};
 
   (void)oamr_reset_record_capture(&reset_record, &source);
+  board_reset_log.cause = (uint32_t)reset_record.cause;
+  board_reset_log.raw_flags = reset_record.raw_flags;
+  board_reset_log.unplanned = oamr_reset_cause_is_unplanned(reset_record.cause) ? 1U : 0U;
+  board_reset_log.name = oamr_reset_cause_name(reset_record.cause);
+  board_reset_log.magic = BOARD_RESET_LOG_MAGIC;
 }
 
 const oamr_reset_record_t *board_boot_reset_record(void)

@@ -144,15 +144,23 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
+  /* Start the watchdog now, with the boot period (about 500 ms): after HAL_Init()
+   * and the boot safe output states, before the clock tree, PWR, UART, ADC and
+   * FDCAN init. Nothing refreshes it during init, so a hang anywhere below
+   * resets the board; the outputs stay low through that reset. The switch to
+   * the 100 ms run period is just before the main loop. */
+  board_watchdog_freeze_in_debug();
+  if (!board_watchdog_start_boot())
+  {
+    Error_Handler();
+  }
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-  /* The IWDG stops counting while a debugger halts the core. */
-  board_watchdog_freeze_in_debug();
+
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -197,6 +205,13 @@ int main(void)
 
   board_clock_init();
   board_loop_init();
+  /* End of init: switch the watchdog from the boot period to the 100 ms run
+   * period and refresh once. If the update does not complete, nothing is
+   * refreshed and the boot period resets the board. */
+  if (!board_watchdog_switch_to_run())
+  {
+    Error_Handler();
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -572,7 +587,13 @@ static void MX_IWDG1_Init(void)
 {
 
   /* USER CODE BEGIN IWDG1_Init 0 */
-
+  /* The watchdog was started right after HAL_Init() with the boot period and is
+   * switched to the run period (the values below) before the main loop by
+   * board_watchdog.c; running the generated init here would only repeat that. */
+  if (board_watchdog_is_started())
+  {
+    return;
+  }
   /* USER CODE END IWDG1_Init 0 */
 
   /* USER CODE BEGIN IWDG1_Init 1 */

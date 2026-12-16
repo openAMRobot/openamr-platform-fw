@@ -352,25 +352,192 @@ static void test_watchdog_matches_header_and_init(void)
     CHECK(found);
     CHECK(OAMR_IWDG_PRESCALER_DIV == 8u);
     CHECK(ioc_is("IWDG1.Prescaler", "IWDG_PRESCALER_8"));
-    CHECK(OAMR_IWDG_TIMEOUT_MS == 100u);
-    CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RELOAD);
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_MS == 100u);
+    CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RUN_RELOAD);
     /* The generated init code carries the same numbers. */
-    CHECK(main_c_has("hiwdg1.Init.Reload = %lu;", OAMR_IWDG_RELOAD));
+    CHECK(main_c_has("hiwdg1.Init.Reload = %lu;", OAMR_IWDG_RUN_RELOAD));
     CHECK(main_c_has("hiwdg1.Init.Window = %lu;", 4095ul));
     CHECK(strstr(main_text, "hiwdg1.Init.Prescaler = IWDG_PRESCALER_8;") != NULL);
-    /* The watchdog is started in the generated init sequence and refreshed only from the loop. */
+    /* The generated call stays in the sequence (the .ioc holds the run values); it returns at once because the
+     * board code has already started the watchdog, see test_watchdog_starts_after_hal_init. */
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
     CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
-    /* The IWDG function is last in the sequence, after every peripheral it supervises, ADC1 included.
-     * Every blocking init call is therefore before the watchdog starts. */
+    /* The generated IWDG call stays last in the sequence, after ADC1. */
     CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
     {
         const char *after_iwdg = strstr(main_text, "MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */");
 
         CHECK(after_iwdg != NULL);
-        /* No further MX_ init call follows the watchdog start. */
+        /* No further MX_ init call follows it. */
         CHECK(after_iwdg == NULL || strstr(after_iwdg + 10, "MX_") == NULL || strstr(after_iwdg + 10, "MX_") > strstr(after_iwdg, "while (1)"));
     }
+}
+
+static char *read_board_file(const char *relative);
+static unsigned int count_substr(const char *text, const char *needle);
+
+static const char *find_after(const char *text, const char *needle, const char *from)
+{
+    const char *p;
+
+    if (text == NULL || from == NULL) {
+        return NULL;
+    }
+    p = strstr(from, needle);
+    return p;
+}
+
+static void test_watchdog_starts_after_hal_init_and_switches_before_the_loop(void)
+{
+    const char *safe = strstr(main_text, "board_boot_safe_outputs();");
+    const char *hal = strstr(main_text, "  HAL_Init();");
+    const char *freeze = strstr(main_text, "  board_watchdog_freeze_in_debug();");
+    const char *start = strstr(main_text, "board_watchdog_start_boot()");
+    const char *clock = strstr(main_text, "  SystemClock_Config();\n");
+    const char *gpio = strstr(main_text, "  MX_GPIO_Init();\n");
+    const char *uart3 = strstr(main_text, "  MX_USART3_UART_Init();\n");
+    const char *adc = strstr(main_text, "  MX_ADC1_Init();\n");
+    const char *can1 = strstr(main_text, "  MX_FDCAN1_Init();\n");
+    const char *loop_init = strstr(main_text, "  board_loop_init();");
+    const char *to_run = strstr(main_text, "board_watchdog_switch_to_run()");
+    const char *forever = strstr(main_text, "  /* Infinite loop */");
+    const char *fn = strstr(main_text, "static void MX_IWDG1_Init(void)\n{");
+
+    /* Started right after HAL_Init(), and after the boot safe output states, before every init that can hang. */
+    CHECK(safe != NULL && hal != NULL && freeze != NULL && start != NULL && clock != NULL);
+    CHECK(gpio != NULL && uart3 != NULL && adc != NULL && can1 != NULL);
+    if (safe && hal && freeze && start && clock && gpio && uart3 && adc && can1) {
+        CHECK(safe < hal);
+        CHECK(hal < freeze && freeze < start);
+        CHECK(start < clock);
+        CHECK(clock < gpio && start < uart3 && start < adc && start < can1);
+        /* It is started with the boot period and a failure to start is a reset, not a continue. */
+        CHECK(strstr(start, "Error_Handler();") != NULL && strstr(start, "Error_Handler();") < clock);
+    }
+    /* Nothing refreshes it between the start and the end of init (the only refresh is in board_loop.c). */
+    CHECK(count_substr(main_text, "board_watchdog_refresh(") == 0u);
+    /* Switched to the run period after init, just before the main loop, and a failure is a reset. */
+    CHECK(loop_init != NULL && to_run != NULL && forever != NULL);
+    if (loop_init && to_run && forever) {
+        CHECK(loop_init < to_run && to_run < forever);
+        CHECK(strstr(to_run, "Error_Handler();") != NULL && strstr(to_run, "Error_Handler();") < forever);
+    }
+    /* The generated function does nothing once the watchdog has been started; the guard is in USER CODE. */
+    CHECK(fn != NULL);
+    if (fn != NULL) {
+        const char *guard = find_after(main_text, "if (board_watchdog_is_started())", fn);
+        const char *end_uc = find_after(main_text, "/* USER CODE END IWDG1_Init 0 */", fn);
+        const char *hal_init = find_after(main_text, "HAL_IWDG_Init(&hiwdg1)", fn);
+
+        CHECK(guard != NULL && end_uc != NULL && hal_init != NULL);
+        if (guard && end_uc && hal_init) {
+            CHECK(strstr(fn, "/* USER CODE BEGIN IWDG1_Init 0 */") < guard);
+            CHECK(guard < end_uc && end_uc < hal_init);
+            CHECK(strstr(guard, "return;") != NULL && strstr(guard, "return;") < end_uc);
+        }
+    }
+    /* The .ioc holds the RUN values (the boot values are in the config header only). */
+    CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RUN_RELOAD);
+    CHECK(ioc_num("IWDG1.Reload") != OAMR_IWDG_BOOT_RELOAD);
+}
+
+static void test_watchdog_key_sequence_and_bounded_wait(void)
+{
+    char *wd = read_board_file("App/Src/board_watchdog.c");
+    const char *start;
+    const char *run;
+    const char *refresh;
+    const char *wp;
+
+    CHECK(wd != NULL);
+    if (wd == NULL) {
+        return;
+    }
+    /* The keys of RM0468 section 50.4.2. */
+    CHECK(strstr(wd, "BOARD_IWDG_KEY_START UINT32_C(0xCCCC)") != NULL);
+    CHECK(strstr(wd, "BOARD_IWDG_KEY_UNLOCK UINT32_C(0x5555)") != NULL);
+    CHECK(strstr(wd, "BOARD_IWDG_KEY_RELOAD UINT32_C(0xAAAA)") != NULL);
+    /* The update flags that are waited for are PVU, RVU and WVU, with a bounded wait. */
+    CHECK(strstr(wd, "BOARD_IWDG_SR_UPDATE_FLAGS (IWDG_SR_PVU | IWDG_SR_RVU | IWDG_SR_WVU)") != NULL);
+    wp = strstr(wd, "static bool board_watchdog_write_period(uint32_t reload)");
+    CHECK(wp != NULL);
+    if (wp != NULL) {
+        const char *unlock = strstr(wp, "IWDG1->KR = BOARD_IWDG_KEY_UNLOCK;");
+        const char *pr = strstr(wp, "IWDG1->PR = OAMR_IWDG_PR_CODE;");
+        const char *rlr = strstr(wp, "IWDG1->RLR = reload;");
+        const char *wait = strstr(wp, "while ((IWDG1->SR & BOARD_IWDG_SR_UPDATE_FLAGS) != 0U)");
+        const char *bound = strstr(wp, "> OAMR_IWDG_UPDATE_WAIT_MAX_MS");
+
+        CHECK(unlock && pr && rlr && wait && bound);
+        if (unlock && pr && rlr && wait && bound) {
+            CHECK(unlock < pr && pr < rlr && rlr < wait && wait < bound);
+        }
+    }
+    /* Start: the start key, then the boot period, then the reload; the boot reload is not used elsewhere. */
+    start = strstr(wd, "bool board_watchdog_start_boot(void)");
+    run = strstr(wd, "bool board_watchdog_switch_to_run(void)");
+    refresh = strstr(wd, "bool board_watchdog_refresh(void)");
+    CHECK(start && run && refresh && start < run && run < refresh);
+    if (start && run && refresh) {
+        const char *k = strstr(start, "IWDG1->KR = BOARD_IWDG_KEY_START;");
+        const char *w = strstr(start, "board_watchdog_write_period(OAMR_IWDG_BOOT_RELOAD)");
+        const char *r = strstr(start, "IWDG1->KR = BOARD_IWDG_KEY_RELOAD;");
+
+        CHECK(k && w && r && k < w && w < r && r < run);
+        /* Switch: the run period is written, a failure returns before the reload, and only then the state is RUN. */
+        w = strstr(run, "board_watchdog_write_period(OAMR_IWDG_RUN_RELOAD)");
+        r = strstr(run, "IWDG1->KR = BOARD_IWDG_KEY_RELOAD;");
+        CHECK(w && r && w < r && r < refresh);
+        if (w && r) {
+            const char *fail = strstr(w, "return false;");
+
+            CHECK(fail != NULL && fail < r);
+            CHECK(strstr(run, "state = WDG_RUN;") > r);
+        }
+        CHECK(strstr(run, "OAMR_IWDG_BOOT_RELOAD") == NULL);
+        /* Refresh works only in the RUN period and not from an interrupt. */
+        CHECK(strstr(refresh, "state != WDG_RUN") != NULL && strstr(refresh, "__get_IPSR() != 0U") != NULL);
+    }
+    free(wd);
+}
+
+static void test_reset_cause_log_and_debug_stall_hook(void)
+{
+    char *boot = read_board_file("App/Src/board_boot.c");
+    char *dbg = read_board_file("App/Src/board_debug.c");
+    char *dbgh = read_board_file("App/Inc/board_debug.h");
+    char *loop = read_board_file("App/Src/board_loop.c");
+
+    CHECK(boot != NULL && dbg != NULL && dbgh != NULL && loop != NULL);
+    if (boot && dbg && dbgh && loop) {
+        const char *cap = strstr(boot, "void board_boot_capture_reset_cause(void)");
+        const char *magic = strstr(boot, "board_reset_log.magic = BOARD_RESET_LOG_MAGIC;");
+        const char *begin = strstr(loop, "oamr_loop_gate_begin(&gate);");
+        const char *poll = strstr(loop, "board_debug_poll();");
+        const char *clk = strstr(loop, "board_clock_now_us(&now_us)");
+
+        /* The reset cause is logged at boot, through oamr_reset_record_capture, into a variable a debugger reads. */
+        CHECK(strstr(boot, "volatile board_reset_log_t board_reset_log;") != NULL);
+        CHECK(cap != NULL && magic != NULL && cap < magic);
+        CHECK(strstr(boot, "oamr_reset_record_capture(&reset_record, &source)") != NULL);
+        CHECK(strstr(boot, "board_reset_log.name = oamr_reset_cause_name(reset_record.cause);") != NULL);
+        /* The capture is the first thing in main(), before HAL_Init and so before the watchdog starts. */
+        CHECK(strstr(main_text, "board_boot_capture_reset_cause();") != NULL);
+        CHECK(strstr(main_text, "board_boot_capture_reset_cause();") < strstr(main_text, "  HAL_Init();"));
+        /* The stall hook exists only in the Debug build: the whole body is inside #ifdef DEBUG, and in
+         * Release the macro is nothing. */
+        CHECK(strstr(dbg, "#ifdef DEBUG") != NULL);
+        CHECK(strstr(dbg, "#ifdef DEBUG") < strstr(dbg, "board_debug_stall_request"));
+        CHECK(strstr(dbg, "#else") != NULL && strstr(dbg, "#else") > strstr(dbg, "board_debug_poll(void)"));
+        CHECK(strstr(dbgh, "#define board_debug_poll() ((void)0)") != NULL);
+        CHECK(strstr(dbgh, "#ifdef DEBUG") != NULL && strstr(dbgh, "#ifdef DEBUG") < strstr(dbgh, "#define board_debug_poll()"));
+        /* The hook runs at the start of a pass, before any check, so a stall also withholds the refresh. */
+        CHECK(begin != NULL && poll != NULL && clk != NULL && begin < poll && poll < clk);
+    }
+    free(boot);
+    free(dbg);
+    free(dbgh);
+    free(loop);
 }
 
 static char *read_board_file(const char *relative)
@@ -397,7 +564,8 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
 {
     static const char *const others[] = {
         "Core/Src/main.c", "Core/Src/stm32h7xx_it.c", "Core/Src/stm32h7xx_hal_msp.c", "App/Src/board_boot.c",
-        "App/Src/board_clock.c", "App/Src/board_io.c", "App/Src/board_sense.c", "App/Src/stm32h7_reset_flags.c",
+        "App/Src/board_clock.c", "App/Src/board_debug.c", "App/Src/board_io.c", "App/Src/board_sense.c",
+        "App/Src/stm32h7_reset_flags.c",
     };
     char *loop = read_board_file("App/Src/board_loop.c");
     size_t i;
@@ -676,6 +844,9 @@ int main(void)
     RUN(test_clock_tree_matches_header);
     RUN(test_can_matches_header);
     RUN(test_watchdog_matches_header_and_init);
+    RUN(test_watchdog_starts_after_hal_init_and_switches_before_the_loop);
+    RUN(test_watchdog_key_sequence_and_bounded_wait);
+    RUN(test_reset_cause_log_and_debug_stall_hook);
     RUN(test_watchdog_refresh_is_last_step_of_the_loop);
     RUN(test_inputs_match_ioc);
     RUN(test_adc_matches_ioc_and_init);

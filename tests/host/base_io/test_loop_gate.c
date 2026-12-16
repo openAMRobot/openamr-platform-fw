@@ -87,6 +87,27 @@ static void test_invalid_use_blocks(void)
     CHECK(true);
 }
 
+static void test_no_refresh_during_init(void)
+{
+    oamr_loop_gate_t g;
+
+    /* During init no pass has begun: a gate that was only initialised never permits a refresh,
+     * whatever it is required to check. */
+    oamr_loop_gate_init(&g, OAMR_LOOP_CHECK_CLOCK | OAMR_LOOP_CHECK_INPUTS | OAMR_LOOP_CHECK_SENSE);
+    CHECK(!oamr_loop_gate_may_refresh(&g));
+    /* Reports made before the first begin do not count towards a pass either once the pass has started. */
+    oamr_loop_gate_report(&g, OAMR_LOOP_CHECK_CLOCK, true);
+    oamr_loop_gate_begin(&g);
+    CHECK(!oamr_loop_gate_may_refresh(&g));
+    /* A stalled pass (a forced stall in the debug build, a hang) reports nothing and never refreshes. */
+    CHECK(!oamr_loop_gate_may_refresh(&g));
+    oamr_loop_gate_report(&g, OAMR_LOOP_CHECK_CLOCK, true);
+    oamr_loop_gate_report(&g, OAMR_LOOP_CHECK_INPUTS, true);
+    CHECK(!oamr_loop_gate_may_refresh(&g)); /* the sense check never reported */
+    oamr_loop_gate_report(&g, OAMR_LOOP_CHECK_SENSE, true);
+    CHECK(oamr_loop_gate_may_refresh(&g));
+}
+
 int main(void)
 {
     RUN(test_all_required_must_report_and_pass);
@@ -94,5 +115,6 @@ int main(void)
     RUN(test_unrequired_failure_still_blocks);
     RUN(test_previous_pass_does_not_carry_over);
     RUN(test_invalid_use_blocks);
+    RUN(test_no_refresh_during_init);
     return TEST_END();
 }

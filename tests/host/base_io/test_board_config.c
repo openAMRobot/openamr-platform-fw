@@ -4,6 +4,7 @@
 #include "oamr/adc_average.h"
 #include "oamr/adc_divider.h"
 #include "oamr/debounce.h"
+#include "oamr/iwdg_timing.h"
 #include "oamr/output_safe_state.h"
 #include "oamr/tick_clock.h"
 #include "oamr_board_config.h"
@@ -55,26 +56,68 @@ static void test_timebase_parameters(void)
 
 static void test_watchdog_timeout(void)
 {
-    /* timeout = prescaler * (reload + 1) / f_LSI with the LSI limits of DS13313 Table 38. */
-    CHECK(OAMR_IWDG_TIMEOUT_MS == 100u);
+    uint32_t reload = 0u;
+
+    /* timeout = prescaler * (reload + 1) / f_LSI with the LSI limits of DS13313 Table 38. One prescaler (/8,
+     * PR code 1) for both periods. */
     CHECK(OAMR_IWDG_PRESCALER_DIV == 8u);
-    CHECK(OAMR_IWDG_RELOAD == 399u);
-    CHECK(OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) == 3200u);
-    CHECK(OAMR_IWDG_TIMEOUT_NOMINAL_MS == 100u);
-    /* Worst case: fastest LSI 33.6 kHz gives 95.2 ms; slowest 29.4 kHz gives 108.8 ms. */
-    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS == 95u);
-    CHECK(OAMR_IWDG_TIMEOUT_MAX_MS == 108u);
-    CHECK((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) * 10000u) / OAMR_LSI_MAX_HZ == 952u);
-    CHECK((OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RELOAD + 1u) * 10000u) / OAMR_LSI_MIN_HZ == 1088u);
-    /* Even the shortest timeout leaves at least twice the allowed main-loop stall. */
+    CHECK(OAMR_IWDG_PR_CODE == 1u);
+    CHECK(oamr_iwdg_pr_code(OAMR_IWDG_PRESCALER_DIV) == OAMR_IWDG_PR_CODE);
+    /* /8 is the smallest prescaler whose 4096 counts reach 1 s: room to lengthen a timeout later. */
+    CHECK(oamr_iwdg_pick_div(1000u, OAMR_LSI_NOMINAL_HZ) == OAMR_IWDG_PRESCALER_DIV);
+
+    /* Run period: 100 ms. */
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_MS == 100u);
+    CHECK(OAMR_IWDG_RUN_RELOAD == 399u);
+    CHECK(OAMR_IWDG_PRESCALER_DIV * (OAMR_IWDG_RUN_RELOAD + 1u) == 3200u);
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_NOMINAL_MS == 100u);
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_MIN_MS == 95u);  /* fastest LSI: 95.2 ms, the worst case for the refresh */
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_MAX_MS == 108u); /* slowest LSI: 108.8 ms */
+    CHECK(oamr_iwdg_reload_for(OAMR_IWDG_RUN_TIMEOUT_MS, OAMR_IWDG_PRESCALER_DIV, OAMR_LSI_NOMINAL_HZ, &reload) == OAMR_STATUS_OK);
+    CHECK(reload == OAMR_IWDG_RUN_RELOAD);
+    CHECK(oamr_iwdg_timeout_us(OAMR_IWDG_PRESCALER_DIV, OAMR_IWDG_RUN_RELOAD, OAMR_LSI_MAX_HZ) == 95238u);
+    CHECK(oamr_iwdg_timeout_us(OAMR_IWDG_PRESCALER_DIV, OAMR_IWDG_RUN_RELOAD, OAMR_LSI_MIN_HZ) == 108843u);
+
+    /* Boot period: about 500 ms. */
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_MS == 500u);
+    CHECK(OAMR_IWDG_BOOT_RELOAD == 1999u);
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_NOMINAL_MS == 500u);
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_MIN_MS == 476u);
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_MAX_MS == 544u);
+    CHECK(oamr_iwdg_reload_for(OAMR_IWDG_BOOT_TIMEOUT_MS, OAMR_IWDG_PRESCALER_DIV, OAMR_LSI_NOMINAL_HZ, &reload) == OAMR_STATUS_OK);
+    CHECK(reload == OAMR_IWDG_BOOT_RELOAD);
+    CHECK(oamr_iwdg_timeout_us(OAMR_IWDG_PRESCALER_DIV, OAMR_IWDG_BOOT_RELOAD, OAMR_LSI_MAX_HZ) == 476190u);
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_MS > OAMR_IWDG_RUN_TIMEOUT_MS);
+
+    /* Even the shortest run timeout leaves at least twice the allowed main-loop stall. */
     CHECK(OAMR_MAIN_LOOP_STALL_BUDGET_MS == 45u);
-    CHECK(OAMR_IWDG_TIMEOUT_MIN_MS >= 2u * OAMR_MAIN_LOOP_STALL_BUDGET_MS);
+    CHECK(OAMR_IWDG_RUN_TIMEOUT_MIN_MS >= 2u * OAMR_MAIN_LOOP_STALL_BUDGET_MS);
     /* The LSI limits themselves must bracket the nominal value. */
     CHECK(OAMR_LSI_MIN_HZ < OAMR_LSI_NOMINAL_HZ && OAMR_LSI_NOMINAL_HZ < OAMR_LSI_MAX_HZ);
-    /* The 12-bit reload leaves room to lengthen the timeout to about 975 ms (fastest LSI) at this prescaler. */
+    /* The 12-bit reload leaves room to lengthen a timeout to about 975 ms (fastest LSI) at this prescaler. */
     CHECK((OAMR_IWDG_PRESCALER_DIV * 4096u * 1000u) / OAMR_LSI_MAX_HZ == 975u);
-    /* A prescaler 4 / reload 799 pair would also give 100 ms; it is not the chosen one. */
-    CHECK((4u * 800u * 1000u) / OAMR_LSI_NOMINAL_HZ == OAMR_IWDG_TIMEOUT_MS);
+    /* The reset value of the registers (/4, reload 4095) at the fastest LSI is 487.6 ms: the counter runs this
+     * long from the start key until the boot period is written. */
+    CHECK(oamr_iwdg_timeout_us(4u, 4095u, OAMR_LSI_MAX_HZ) == 487619u);
+}
+
+static void test_watchdog_boot_to_run_switch_is_bounded(void)
+{
+    /* Init time estimate (from the code) against the boot period: the 2 to 3 times rule holds for the estimate,
+     * and the boot period is kept at 500 ms until the bench measures init. */
+    CHECK(OAMR_INIT_TIME_ESTIMATE_MS == 5u);
+    CHECK(OAMR_IWDG_BOOT_TIMEOUT_MIN_MS >= 3u * OAMR_INIT_TIME_ESTIMATE_MS);
+    /* The update of PR/RLR takes up to five RC cycles: 5 / 29.4 kHz = 0.17 ms at the slowest LSI. */
+    CHECK((5u * 1000000u) / OAMR_LSI_MIN_HZ == 170u);
+    /* The bounded wait is at least one HAL tick, covers those five cycles and is far inside the boot period,
+     * so it can never exceed it: even a wait that runs the whole bound leaves the rest of the period. */
+    CHECK(OAMR_IWDG_UPDATE_WAIT_MAX_MS == 2u);
+    CHECK(OAMR_IWDG_UPDATE_WAIT_MAX_MS * 1000u > (5u * 1000000u) / OAMR_LSI_MIN_HZ);
+    CHECK(OAMR_IWDG_UPDATE_WAIT_MAX_MS < OAMR_IWDG_BOOT_TIMEOUT_MIN_MS);
+    CHECK(OAMR_IWDG_UPDATE_WAIT_MAX_MS * 10u <= OAMR_IWDG_BOOT_TIMEOUT_MIN_MS);
+    /* The estimated init plus two bounded waits (start and switch) plus the HAL tick granularity of one more
+     * millisecond each still fit in the shortest boot period with a wide margin. */
+    CHECK(OAMR_INIT_TIME_ESTIMATE_MS + 2u * (OAMR_IWDG_UPDATE_WAIT_MAX_MS + 1u) < OAMR_IWDG_BOOT_TIMEOUT_MIN_MS / 10u);
 }
 
 static void test_sense_divider(void)
@@ -138,7 +181,7 @@ static void test_sampling_scheme(void)
     CHECK(OAMR_SENSE_WINDOW_US * 1000u / (OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS) <= OAMR_ADC_CONVERSION_NS);
     CHECK(OAMR_SENSE_PERIOD_MS == 20u);
     CHECK(OAMR_SENSE_MAX_AGE_MS == 3u * OAMR_SENSE_PERIOD_MS);
-    CHECK(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS);
+    CHECK(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS);
     /* The 100 nF capacitor at each pin: source 3.6 kohm x 100 nF = 0.36 ms, and the 4 pF sample capacitor
      * (DS13313 Table 80) moves the pin by at most 2.4 V x 4e-5 = 0.1 mV, which is 0.12 of a 0.81 mV code. */
     CHECK(((uint32_t)OAMR_SENSE_R_TOP_OHM * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM) == 3601u);
@@ -288,6 +331,7 @@ int main(void)
     RUN(test_can_bit_timing);
     RUN(test_timebase_parameters);
     RUN(test_watchdog_timeout);
+    RUN(test_watchdog_boot_to_run_switch_is_bounded);
     RUN(test_sense_divider);
     RUN(test_sampling_scheme);
     RUN(test_input_and_loop_parameters);
