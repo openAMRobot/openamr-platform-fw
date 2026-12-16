@@ -190,15 +190,28 @@ _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BU
  * removed before an external reference is fed there (caution after Table 18).
  * TODO(Evans): measure VDDA/VREF+ on the robot; 3.3 V is the nominal value. */
 #define OAMR_ADC_VREF_MV UINT32_C(3300)
-#define OAMR_ADC_RESOLUTION_BITS UINT8_C(16)
+#define OAMR_ADC_RESOLUTION_BITS UINT8_C(12)
 
-/* Hardware, not firmware. TODO(Evans): each input has a small RC filter and a
- * clamp to 3.3 V on the board; the values and parts are not stated here and
- * none is assumed. The filter capacitor matters for accuracy: the divider
- * looks like 3.6 kohm to the converter, and DS13313 Rev 5 Table 80 gives a
- * maximum external input impedance of 170 ohm for 16-bit conversions (10 LSB
- * tolerance) with a 4 pF internal sample capacitor, so the capacitor has to
- * supply the sampling charge. */
+/* ADC front end, hardware (documented here, the values are the owner's
+ * decision):
+ *   - the dividers are 47 kohm / 3.9 kohm, 0.1 % 25 ppm resistors, so that A - M
+ *     is good to about +-0.1 V;
+ *   - 100 nF X7R from each ADC pin to ground, close to the pin;
+ *   - a low-leakage diode clamp pair (for example BAV199) from each pin to
+ *     3.3 V and to ground. Not Schottky diodes: their leakage when warm shifts
+ *     a reading by tenths of a volt through the divider.
+ *
+ * Why the 100 nF: the divider looks like 3.6 kohm to the converter, so the pin
+ * has a time constant of 3.6 kohm x 100 nF = 0.36 ms (about 440 Hz), and the
+ * capacitor, not the divider, supplies the sampling charge. The internal
+ * sample capacitor is 4 pF (DS13313 Rev 5 Table 80), a ratio of 4e-5, so one
+ * sample moves the pin by at most 2.4 V x 4e-5 = 0.1 mV, 0.12 LSB of a 12-bit
+ * code (0.8 mV at the pin). The long sampling time then only has to settle the
+ * converter's own input, not the 3.6 kohm source.
+ *
+ * 12 bits: one code is 3.3 V / 4096 = 0.81 mV at the pin and 10.5 mV at the
+ * input (43.07 V / 4096), well inside the +-0.1 V accuracy of A - M and the
+ * 1 V all-open threshold. Full-scale code 4095. */
 
 /* Reference values for the 8S LiFePO4 pack, used to check headroom; none is a
  * protection limit. TODO(Evans): confirm the pack figures. */
@@ -225,19 +238,19 @@ _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BU
  * ADC clock: the AHB clock divided by 4, 24 MHz (ADC_CLOCK_SYNC_PCLK_DIV4);
  * DS13313 Table 80 allows up to 25 MHz with BOOST = 10 and the HAL selects the
  * boost setting from the clock. Sampling time: the longest the converter
- * offers, 810.5 cycles (DS13313 Table 80, tS), because the source is 3.6 kohm
- * and the filter capacitor is not known yet. Conversion time at 16 bits is
- * tS + 0.5 + N/2 = 819 cycles (Table 80, tCONV) = 34.1 us. */
+ * offers, 810.5 cycles (DS13313 Table 80, tS), so the pin capacitor has ample
+ * time to refill the sample capacitor. Conversion time at 12 bits is
+ * tS + 0.5 + N/2 = 810.5 + 0.5 + 6 = 817 cycles (Table 80, tCONV) = 34.0 us. */
 #define OAMR_ADC_CLOCK_HZ (OAMR_HCLK_HZ / UINT32_C(4))
-#define OAMR_ADC_CONVERSION_CYCLES UINT32_C(819)
+#define OAMR_ADC_CONVERSION_CYCLES UINT32_C(817)
 #define OAMR_ADC_CONVERSION_NS \
     ((OAMR_ADC_CONVERSION_CYCLES * UINT32_C(1000000)) / (OAMR_ADC_CLOCK_HZ / UINT32_C(1000)))
 #define OAMR_SENSE_CHANNELS UINT32_C(2)
 /* N, the number of sequences averaged per reading. 16 is a power of two that
  * cuts uncorrelated converter noise by 4 (2 bits) and costs 32 conversions =
- * 1.09 ms. One code is 0.66 mV at the input (43.07 V / 65536), so averaging
- * matters at the 1 V and few-volt thresholds, not for the 20-29 V range.
- * TODO(Evans): tune on the bench with the real filter and wiring. */
+ * 1.09 ms. One 12-bit code is 10.5 mV at the input, so averaging matters at the
+ * 1 V and few-volt thresholds (it removes converter noise, not a systematic
+ * offset), not for the 20-29 V range. TODO(Evans): tune on the bench. */
 #define OAMR_SENSE_AVG_SAMPLES UINT32_C(16)
 #define OAMR_SENSE_WINDOW_US \
     ((OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS * OAMR_ADC_CONVERSION_NS) / UINT32_C(1000))
@@ -250,10 +263,12 @@ _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BU
 
 _Static_assert(OAMR_ADC_CLOCK_HZ == UINT32_C(24000000), "ADC clock is 24 MHz");
 _Static_assert(OAMR_ADC_CLOCK_HZ <= UINT32_C(25000000), "ADC clock within the BOOST = 10 limit of DS13313 Table 80");
-_Static_assert(OAMR_ADC_CONVERSION_NS == UINT32_C(34125), "conversion time is 34.1 us");
+_Static_assert(OAMR_ADC_RESOLUTION_BITS == UINT8_C(12), "the sense ADC runs at 12 bits");
+_Static_assert(OAMR_ADC_CONVERSION_CYCLES == UINT32_C(810) + UINT32_C(7), "tS + 0.5 + N/2 = 817 cycles at 12 bits");
+_Static_assert(OAMR_ADC_CONVERSION_NS == UINT32_C(34041), "conversion time is 34.0 us");
 _Static_assert(OAMR_SENSE_AVG_SAMPLES >= UINT32_C(1) && OAMR_SENSE_AVG_SAMPLES <= OAMR_ADC_AVERAGE_MAX_SAMPLES,
                "the sample count is within the averaging limit");
-_Static_assert(OAMR_SENSE_WINDOW_US == UINT32_C(1092), "one reading takes 1.09 ms");
+_Static_assert(OAMR_SENSE_WINDOW_US == UINT32_C(1089), "one reading takes 1.09 ms");
 _Static_assert(OAMR_SENSE_WINDOW_US < OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(1000),
                "one reading fits in the main-loop stall budget");
 _Static_assert(OAMR_SENSE_CONVERSION_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS,

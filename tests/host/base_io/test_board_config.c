@@ -97,9 +97,10 @@ static void test_sense_divider(void)
     CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_PACK_FULL_MV, &counts) == OAMR_STATUS_OK);
     CHECK(oamr_adc_counts_to_pin_mv(&d, counts, &pin) == OAMR_STATUS_OK);
     CHECK(pin < OAMR_ADC_VREF_MV);
-    /* 32 V at the input is 2.452 V at the pin (code 48692): the ratio is 3.9 / 50.9. */
+    /* 32 V at the input is 2.452 V at the pin (12-bit code 3043): the ratio is 3.9 / 50.9. */
     CHECK(oamr_adc_input_mv_to_counts(&d, 32000u, &counts) == OAMR_STATUS_OK);
-    CHECK(counts == 48692u);
+    CHECK(counts == 3043u);
+    CHECK(oamr_adc_divider_full_scale_counts(&d) == 4095u);
     CHECK(oamr_adc_counts_to_pin_mv(&d, counts, &pin) == OAMR_STATUS_OK);
     CHECK(pin == 2452u);
     CHECK(((32000u * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM)) == 2451u);
@@ -109,8 +110,8 @@ static void test_sense_divider(void)
 
         CHECK(OAMR_SENSE_M_ALL_OPEN_MAX_MV == 1000u);
         CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_M_ALL_OPEN_MAX_MV, &m_open) == OAMR_STATUS_OK);
-        CHECK(m_open == 1522u);
-        /* 1 V at the input is 77 mV at the pin: well above the converter's noise floor. */
+        CHECK(m_open == 95u); /* 12 bit: code 95 is 999 mV at the input */
+        /* 1 V at the input is 77 mV at the pin: 95 codes of 0.81 mV. */
         CHECK(oamr_adc_counts_to_pin_mv(&d, m_open, &pin) == OAMR_STATUS_OK);
         CHECK(pin == 77u);
     }
@@ -120,22 +121,27 @@ static void test_sense_divider(void)
 
 static void test_sampling_scheme(void)
 {
-    /* One ADC1 regular sequence of two channels, 24 MHz, 819 cycles per conversion. */
+    /* One ADC1 regular sequence of two channels, 24 MHz, 817 cycles per conversion at 12 bits. */
     CHECK(OAMR_SENSE_CHANNELS == 2u);
     CHECK(OAMR_ADC_CLOCK_HZ == 24000000u);
-    CHECK(OAMR_ADC_CONVERSION_CYCLES == 810u + 9u);
-    CHECK(OAMR_ADC_CONVERSION_NS == 34125u);
+    CHECK(OAMR_ADC_CONVERSION_CYCLES == 810u + 7u);
+    CHECK(OAMR_ADC_CONVERSION_NS == 34041u);
     /* A and M of one sequence are one conversion apart; all N sequences fit in 1.09 ms. */
     CHECK(OAMR_SENSE_AVG_SAMPLES == 16u);
     CHECK(OAMR_SENSE_AVG_SAMPLES <= OAMR_ADC_AVERAGE_MAX_SAMPLES);
-    CHECK(OAMR_SENSE_WINDOW_US == 1092u);
+    CHECK(OAMR_SENSE_WINDOW_US == 1089u);
     CHECK(OAMR_SENSE_WINDOW_US * 1000u / (OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS) <= OAMR_ADC_CONVERSION_NS);
     CHECK(OAMR_SENSE_PERIOD_MS == 20u);
     CHECK(OAMR_SENSE_MAX_AGE_MS == 3u * OAMR_SENSE_PERIOD_MS);
     CHECK(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS);
-    /* A 4 pF sample capacitor needs the filter capacitor to be much larger than 2^16 x 4 pF = 262 pF
-     * for 1 LSB of charge sharing; the divider alone gives 3.6 kohm, far above DS13313 Table 80's 170 ohm. */
+    /* The 100 nF capacitor at each pin: source 3.6 kohm x 100 nF = 0.36 ms, and the 4 pF sample capacitor
+     * (DS13313 Table 80) moves the pin by at most 2.4 V x 4e-5 = 0.1 mV, which is 0.12 of a 0.81 mV code. */
     CHECK(((uint32_t)OAMR_SENSE_R_TOP_OHM * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM) == 3601u);
+    CHECK((3601u * 100u) / 1000u == 360u); /* tau in microseconds: 3601 ohm x 100 nF = 360 us */
+    CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
+    /* One 12-bit code at the input is 43069 / 4096 = 10.5 mV, finer than the 0.1 V accuracy of A - M. */
+    CHECK(43069u / 4096u == 10u);
+    CHECK(43069u / 4096u < 100u);
 }
 
 static void test_input_and_loop_parameters(void)

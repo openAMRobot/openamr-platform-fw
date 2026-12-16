@@ -183,6 +183,89 @@ static void test_argument_checks(void)
     CHECK(oamr_adc_average_to_input_mv(&board, s, 4u, 1u, &mv, NULL) == OAMR_STATUS_INVALID);
 }
 
+/* The board's 12-bit setting: full-scale code 4095, one code 10.5 mV at the input. */
+static const oamr_adc_divider_t board12 = {47000u, 3900u, 3300u, 12u};
+
+static void test_12_bit_scaling_and_full_scale(void)
+{
+    uint16_t s[16];
+    uint32_t mv = 0u;
+    bool sat = true;
+    oamr_adc_average_t a;
+    unsigned int i;
+
+    CHECK(oamr_adc_divider_full_scale_counts(&board12) == 4095u);
+    /* 27.6 V (charger CV) is code 2624, 32 V is code 3043 (2.452 V at the pin). */
+    for (i = 0u; i < 16u; i++) {
+        s[i] = 2624u;
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv >= 27590u && mv <= 27610u && !sat);
+    for (i = 0u; i < 16u; i++) {
+        s[i] = 3043u;
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv >= 31995u && mv <= 32010u && !sat);
+    /* Full scale: 4095 is valid, flags saturation and reads 43.069 V; 4096 is not a 12-bit code. */
+    for (i = 0u; i < 16u; i++) {
+        s[i] = 4095u;
+    }
+    CHECK(oamr_adc_average(s, 16u, 1u, 4095u, &a) == OAMR_STATUS_OK && a.saturated && a.saturated_count == 16u);
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv == 43069u && sat);
+    s[5] = 4096u;
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_INVALID);
+    CHECK(mv == 0u && !sat);
+}
+
+static void test_12_bit_near_zero_and_one_volt(void)
+{
+    uint16_t s[16];
+    uint32_t mv = 99u;
+    bool sat = true;
+    unsigned int i;
+
+    for (i = 0u; i < 16u; i++) {
+        s[i] = 0u;
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv == 0u && !sat);
+    /* One or two codes of offset or noise is at most 21 mV at the input. */
+    for (i = 0u; i < 16u; i++) {
+        s[i] = (uint16_t)(i % 3u);
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv <= 11u);
+    /* The 1 V all-open threshold is code 95. */
+    for (i = 0u; i < 16u; i++) {
+        s[i] = 95u;
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, s, 16u, 1u, &mv, &sat) == OAMR_STATUS_OK);
+    CHECK(mv >= 995u && mv <= 1005u);
+}
+
+static void test_a_and_m_tied_together_read_alike(void)
+{
+    /* A and M wired to the same node: the interleaved buffer carries the same level plus a code or two
+     * of independent noise on each channel; the two averages differ by far less than 0.1 V. */
+    uint16_t buf[32];
+    uint32_t a_mv = 0u;
+    uint32_t m_mv = 0u;
+    bool sat = false;
+    unsigned int i;
+
+    for (i = 0u; i < 16u; i++) {
+        buf[2u * i] = (uint16_t)(2624u + (i % 3u) - 1u);       /* A: 2623 .. 2625 */
+        buf[2u * i + 1u] = (uint16_t)(2624u + ((i + 1u) % 3u) - 1u); /* M, another phase */
+    }
+    CHECK(oamr_adc_average_to_input_mv(&board12, &buf[0], 16u, 2u, &a_mv, &sat) == OAMR_STATUS_OK);
+    CHECK(oamr_adc_average_to_input_mv(&board12, &buf[1], 16u, 2u, &m_mv, &sat) == OAMR_STATUS_OK);
+    CHECK(a_mv > 27000u && m_mv > 27000u);
+    CHECK((a_mv > m_mv ? a_mv - m_mv : m_mv - a_mv) < 100u);
+    /* Even a worst case of 3 codes between the two averages is 32 mV, under 0.1 V. */
+    CHECK(3u * (43069u / 4096u + 1u) < 100u);
+}
+
 int main(void)
 {
     RUN(test_plain_average_and_rounding);
@@ -192,5 +275,8 @@ int main(void)
     RUN(test_reading_near_zero_volts);
     RUN(test_scaling_through_divider);
     RUN(test_argument_checks);
+    RUN(test_12_bit_scaling_and_full_scale);
+    RUN(test_12_bit_near_zero_and_one_volt);
+    RUN(test_a_and_m_tied_together_read_alike);
     return TEST_END();
 }

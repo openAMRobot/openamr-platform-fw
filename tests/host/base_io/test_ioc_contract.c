@@ -519,13 +519,14 @@ static void test_adc_matches_ioc_and_init(void)
     char want[128];
     char v[96];
 
-    CHECK(ioc_is("ADC1.Resolution", "ADC_RESOLUTION_16B"));
+    CHECK(ioc_is("ADC1.Resolution", "ADC_RESOLUTION_12B"));
+    CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
     CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_ENABLE"));
     CHECK(ioc_num("ADC1.NbrOfConversion") == OAMR_SENSE_CHANNELS);
     CHECK(ioc_is("ADC1.ClockPrescaler", "ADC_CLOCK_SYNC_PCLK_DIV4"));
     CHECK(OAMR_ADC_CLOCK_HZ == OAMR_HCLK_HZ / 4u);
     CHECK(strstr(main_text, "hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;") != NULL);
-    CHECK(strstr(main_text, "hadc1.Init.Resolution = ADC_RESOLUTION_16B;") != NULL);
+    CHECK(strstr(main_text, "hadc1.Init.Resolution = ADC_RESOLUTION_12B;") != NULL);
     CHECK(main_c_has("hadc1.Init.NbrOfConversion = %lu;", OAMR_SENSE_CHANNELS));
     CHECK(strstr(main_text, "hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;") != NULL);
     CHECK(strstr(main_text, "hadc1.Init.ContinuousConvMode = DISABLE;") != NULL);
