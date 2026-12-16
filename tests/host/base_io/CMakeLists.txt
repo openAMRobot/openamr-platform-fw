@@ -26,6 +26,7 @@ set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 add_library(oamr_base_io STATIC
     ${REPO_ROOT}/firmware/timebase/src/tick_clock.c
     ${REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
+    ${REPO_ROOT}/firmware/battery_monitor/src/adc_average.c
     ${REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${REPO_ROOT}/firmware/safety_io/src/loop_gate.c
@@ -58,6 +59,7 @@ endfunction()
 
 oamr_add_base_io_test(test_tick_clock)
 oamr_add_base_io_test(test_adc_divider)
+oamr_add_base_io_test(test_adc_average)
 oamr_add_base_io_test(test_output_safe_state)
 oamr_add_base_io_test(test_reset_cause)
 oamr_add_base_io_test(test_loop_gate)
