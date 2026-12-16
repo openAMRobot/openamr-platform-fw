@@ -1,0 +1,142 @@
+name: Firmware STM32H723 Renode boot tests
+
+# Builds the Release ELF of the STM32H723 base controller (both clock sources) with the Arm GNU Toolchain
+# 13.2.rel1 tarball, runs the Robot boot tests (tests/renode/robot) on that exact ELF in Renode 1.17.1 with
+# antmicro's renode-test-action, and uploads the Robot report and log, the ELF and its SHA-256. The firmware
+# has no Renode-specific code or flag: the ELF that Renode runs is the ELF that is flashed.
+# What the tests prove and what they do not: docs/guides/renode-h723.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "boards/stm32/**"
+      - "firmware/**"
+      - "tests/renode/**"
+      - "tools/renode/**"
+      - ".github/workflows/firmware-renode-h723.yml"
+  push:
+    branches: [main]
+    paths:
+      - "boards/stm32/**"
+      - "firmware/**"
+      - "tests/renode/**"
+      - "tools/renode/**"
+      - ".github/workflows/firmware-renode-h723.yml"
+
+permissions:
+  contents: read
+
+env:
+  # Arm GNU Toolchain 13.2.rel1, x86_64 Linux hosted, arm-none-eabi. The same tarball (same SHA-256) builds the
+  # images whose hashes are recorded in docs/bringup.
+  ARM_GCC_URL: https://developer.arm.com/-/media/Files/downloads/gnu/13.2.rel1/binrel/arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz
+  ARM_GCC_SHA256: 6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb
+  # Renode v1.17.1, commit e91f8232b77f0b73d8f0804da6d2b231be4af046 (the action builds it from source and caches it).
+  RENODE_REVISION: e91f8232b77f0b73d8f0804da6d2b231be4af046
+
+jobs:
+  renode-boot:
+    name: Renode boot tests (Release, both clock sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+          curl --fail --silent --show-error --location --retry 5 -o "${RUNNER_TEMP}/arm-gcc.tar.xz" "${ARM_GCC_URL}"
+          echo "${ARM_GCC_SHA256}  ${RUNNER_TEMP}/arm-gcc.tar.xz" | sha256sum --check
+          mkdir -p "${RUNNER_TEMP}/arm-gcc"
+          tar -xf "${RUNNER_TEMP}/arm-gcc.tar.xz" -C "${RUNNER_TEMP}/arm-gcc" --strip-components=1
+          echo "${RUNNER_TEMP}/arm-gcc/bin" >> "$GITHUB_PATH"
+
+      - name: Renode tools and platform checks (host)
+        run: |
+          arm-none-eabi-gcc --version | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -s tools/renode -p 'test_*.py'
+          python3 tools/renode/check_h723_map.py
+
+      - name: Build Release (default clock source, 8 MHz ST-LINK MCO)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release
+          cmake --build --preset Release
+          arm-none-eabi-size build/Release/OpenAMRobot.elf
+
+      - name: Build Release-X3 (25 MHz crystal)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-X3
+          cmake --build --preset Release-X3
+          arm-none-eabi-size build/Release-X3/OpenAMRobot.elf
+
+      - name: Hash the ELFs
+        run: |
+          mkdir -p renode-artifacts/default renode-artifacts/x3
+          cp boards/stm32/OpenAMRobot/build/Release/OpenAMRobot.elf renode-artifacts/default/
+          cp boards/stm32/OpenAMRobot/build/Release-X3/OpenAMRobot.elf renode-artifacts/x3/
+          (cd renode-artifacts/default && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/x3 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          {
+            echo "### ELF SHA-256 (the files Renode runs)"
+            echo '```'
+            echo "Release     $(cut -d' ' -f1 renode-artifacts/default/OpenAMRobot.elf.sha256)"
+            echo "Release-X3  $(cut -d' ' -f1 renode-artifacts/x3/OpenAMRobot.elf.sha256)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the default ELF
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/default/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/default/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, Release
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/default/robot
+
+      - name: The Robot output names the ELF that was built (Release)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/default/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/default/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the X3 ELF
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/x3/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE=X3_25MHZ"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/x3/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, Release-X3
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/x3/robot
+
+      - name: The Robot output names the ELF that was built (Release-X3)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/x3/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/x3/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-X3)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: renode-h723-boot
+          path: |
+            renode-artifacts/
+          if-no-files-found: error
