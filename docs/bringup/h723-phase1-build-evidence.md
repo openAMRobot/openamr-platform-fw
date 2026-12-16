@@ -2,7 +2,7 @@
 
 **Build and host-test evidence only. Nothing has been flashed or powered.** Host tests and
 compilation do not prove pin, timing, watchdog or reset behaviour on hardware. The bench steps are in
-[h723-phase1-bench-checklist](h723-phase1-bench-checklist.md).
+[h723-first-power-up-checklist](h723-first-power-up-checklist.md).
 
 This record covers the whole branch after the final Phase 1 round (watchdog boot and run periods,
 Ethernet not initialised, contact sense decided, 12-bit ADC, A - M and precharge parameters,
@@ -161,7 +161,7 @@ This is a host-test proof, not a cross-build of every commit.
   forced stall and the logged reset cause, TIM13 rate, FDCAN timing on a bus, the ST-LINK MCO
   accuracy (and whether the clock survives with the ST-LINK USB unplugged), ADC readings with the
   real front end, A - M with the inputs tied together, EXTI edges and contact-block bounce,
-  FDCAN_CCU_CCFG default. The steps are in the bench checklist.
+  FDCAN_CCU_CCFG default. The steps are in the first power-up checklist (formerly the Phase 1 bench checklist).
 - The workflow YAML was not run on GitHub; its command lines were run locally.
 - CubeMX was not run. The IWDG1 and ADC1 .ioc keys and the EXTI/GPIO entries are hand-written text
   (see the CubeMX checklist).

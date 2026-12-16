@@ -53,11 +53,13 @@ prints it at boot. SWO (PB3) is not configured yet.
 
 HSE is the 8 MHz MCO of the on-board ST-LINK in bypass mode (UM2407 section 7.5.1). PLL1:
 8 MHz / 2 x 96 = 384 MHz VCO; P = /2 gives SYSCLK 192 MHz; HCLK = SYSCLK / 2 = 96 MHz; PCLK1 =
-48 MHz; PLL1 Q = /8 = 48 MHz. **Bench item:** scope the 8 MHz on the robot's own power with the
-ST-LINK USB unplugged (with a 3V3-only supply the ST-LINK is unpowered and there is no MCO,
-UM2407 section 7.4). If it disappears, the board's own 8 MHz crystal is fitted instead, which
-needs an .ioc change from HSE bypass to crystal (see section 7). The clock is not changed in
-Phase 1.
+48 MHz; PLL1 Q = /8 = 48 MHz. The numbers are in `Config/oamr_clock_config.h`, which also holds the
+alternative source, the 25 MHz crystal X3 (build option `OAMR_HSE_SOURCE`, same SYSCLK, FDCAN and
+peripheral clocks; `docs/hardware/stm32h723/clock-source-x3.md`). **First power-up item:** scope the
+8 MHz on the robot's own power with the ST-LINK USB unplugged (with a 3V3-only supply the ST-LINK is
+unpowered and there is no MCO, UM2407 section 7.4). If it disappears, there is no other HSE source on
+the board as delivered (X3 is not provided, UM2407 section 7.5.1) and the 25 MHz option is the route; the
+.ioc then changes from HSE bypass to crystal (see section 7). The default clock is not changed.
 
 **FDCAN** kernel clock is PLL1 Q, 48 MHz (`HAL_FDCAN_MspInit` selects `RCC_FDCANCLKSOURCE_PLL`;
 `RCC.FDCANFreq_Value=48000000` in the .ioc). Bit rate = kernel / (prescaler x (1 + seg1 + seg2)):
@@ -242,7 +244,7 @@ carried code.
 CubeMX was not run: the .ioc was edited as text and the generated code kept consistent by hand. The
 full list of expected settings and of every hand edit, with file and USER CODE section, is in
 [h723-cubemx-checklist](../bringup/h723-cubemx-checklist.md). The bench steps are in
-[h723-phase1-bench-checklist](../bringup/h723-phase1-bench-checklist.md).
+[h723-first-power-up-checklist](../bringup/h723-first-power-up-checklist.md).
 
 ## 8. Findings in the carried material
 

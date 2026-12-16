@@ -119,7 +119,7 @@ that breaks. A sense value that is neither NC nor NO is rejected and fails to th
 - Software debounce (`oamr_debounce`): a level is accepted after it has been the same on every
   sample for the stable time: 10 ms for the stops, 30 ms for RESET (`OAMR_STOP_INPUT_STABLE_US`,
   `OAMR_RESET_INPUT_STABLE_US`). No datasheet value was used; the bench measures the contact bounce
-  (bench checklist). The state returns to UNKNOWN after a sampling gap longer than 50 ms.
+  (first power-up checklist). The state returns to UNKNOWN after a sampling gap longer than 50 ms.
 - EXTI on both edges only counts edges (diagnostics, and a way to see a pulse shorter than the
   loop period); the level that matters is the debounced one read in the main loop.
 

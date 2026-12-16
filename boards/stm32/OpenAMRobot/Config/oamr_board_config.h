@@ -180,7 +180,7 @@ _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1
  * 30 ms; 500 ms is kept as the boot period until the bench measures the real
  * init time, because the HAL's own legitimate waits (HSE 100 ms, the ADC
  * calibration loop) are far longer than the estimate. TODO(Evans): measure the
- * init time on the bench (bench checklist), then set OAMR_IWDG_BOOT_TIMEOUT_MS to
+ * init time on the robot (first power-up checklist), then set OAMR_IWDG_BOOT_TIMEOUT_MS to
  * 2 to 3 times it and re-check the asserts below.
  *
  * The switch from boot to run happens after init. Its register update takes up
