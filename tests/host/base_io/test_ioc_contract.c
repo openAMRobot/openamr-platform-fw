@@ -631,6 +631,38 @@ static void test_timer_and_uart_policy(void)
     CHECK(ioc_is("ETH.MediaInterface", "HAL_ETH_RMII_MODE"));
 }
 
+static void test_ethernet_is_kept_but_not_initialised(void)
+{
+    const char *fn = strstr(main_text, "static void MX_ETH_Init(void)\n{");
+    const char *guard;
+    const char *init;
+    const char *user_code_end;
+
+    /* The switch exists and is off. */
+    CHECK(OAMR_ETH_ENABLE == 0u);
+    /* ETH stays in the .ioc (the peripheral and its RMII pins) and the generated function stays in main.c. */
+    CHECK(ioc_is("ETH.MediaInterface", "HAL_ETH_RMII_MODE"));
+    CHECK(find_ioc_pin('A', 1u) != NULL && strcmp(find_ioc_pin('A', 1u)->signal, "ETH_REF_CLK") == 0);
+    CHECK(fn != NULL);
+    CHECK(strstr(main_text, "MX_ETH_Init();") != NULL);
+    if (fn == NULL) {
+        return;
+    }
+    /* The guard is in USER CODE ETH_Init 0, so a regeneration keeps it, and it comes before HAL_ETH_Init. */
+    user_code_end = strstr(fn, "/* USER CODE END ETH_Init 0 */");
+    guard = strstr(fn, "if (OAMR_ETH_ENABLE == 0U)");
+    init = strstr(fn, "HAL_ETH_Init(&heth)");
+    CHECK(user_code_end != NULL && guard != NULL && init != NULL);
+    if (user_code_end != NULL && guard != NULL && init != NULL) {
+        CHECK(strstr(fn, "/* USER CODE BEGIN ETH_Init 0 */") < guard);
+        CHECK(guard < user_code_end);
+        CHECK(user_code_end < init);
+        /* The guard returns. */
+        CHECK(strstr(guard, "return;") != NULL && strstr(guard, "return;") < user_code_end);
+    }
+    CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -650,6 +682,7 @@ int main(void)
     RUN(test_reserved_pins_stay_free);
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
+    RUN(test_ethernet_is_kept_but_not_initialised);
     free(ioc_text);
     free(main_text);
     return TEST_END();

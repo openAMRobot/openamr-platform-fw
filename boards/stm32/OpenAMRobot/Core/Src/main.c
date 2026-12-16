@@ -26,6 +26,7 @@
 #include "board_clock.h"
 #include "board_loop.h"
 #include "board_watchdog.h"
+#include "oamr_board_config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -355,7 +356,13 @@ static void MX_ETH_Init(void)
 {
 
   /* USER CODE BEGIN ETH_Init 0 */
-
+  /* Ethernet stays in the .ioc and in this generated function, but is not
+   * initialised while OAMR_ETH_ENABLE is 0: HAL_ETH_Init waits up to 500 ms for
+   * the PHY clock and Ethernet has a known hard fault. */
+  if (OAMR_ETH_ENABLE == 0U)
+  {
+    return;
+  }
   /* USER CODE END ETH_Init 0 */
 
    static uint8_t MACAddr[6];

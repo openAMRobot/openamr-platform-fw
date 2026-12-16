@@ -362,6 +362,15 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_TIMEOUT_MIN_MS * UINT32_
 #define OAMR_LOOP_REQUIRED_CHECKS \
     ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS | (uint32_t)OAMR_LOOP_CHECK_SENSE)
 
+/* ---- Ethernet -------------------------------------------------------------- */
+
+/* Ethernet stays configured in the .ioc and in the generated MX_ETH_Init(), but
+ * the function returns at once (USER CODE ETH_Init 0 in main.c) while this is
+ * 0. Nothing in Phase 1 uses Ethernet, HAL_ETH_Init waits up to 500 ms for the
+ * PHY clock (ETH_SWRESET_TIMEOUT), and Ethernet has a known hard fault. Set it
+ * to 1 only once that fault is fixed. HAL_ETH_Start is never called here. */
+#define OAMR_ETH_ENABLE UINT32_C(0)
+
 /* ---- micro-ROS transport: the single selection point ---------------------- */
 
 /* Phase 1 implements no transport. This is the one place that names which
