@@ -93,26 +93,33 @@ is named and no current is assumed.**
 ### 3.2 E-stop buttons and RESET
 
 The two E-stop buttons (`STOP_CH1_IN`, `STOP_CH2_IN`) and RESET (`RESET_DIAG_IN`) are read through
-spare dry contact blocks wired straight to GPIO with pull-ups to 3.3 V. There is no isolation.
-A closed contact pulls the pin low (**input low = contact closed**).
+spare contact blocks wired straight to GPIO. A closed contact pulls the pin low.
 
-- **Hardware, recorded (values TODO(Evans)):** external pull-ups of 4.7 to 10 kohm to 3.3 V
-  and a small RC on each input. The internal pull-up (DS13313 Table 51: RPU 30 to 50 kohm) is
-  enabled as well; it is optional and must not be the only pull-up.
-- **Contact sense (NO or NC) is a named parameter, TODO(Evans):** `OAMR_STOP_CH1_CONTACT_SENSE`,
-  `OAMR_STOP_CH2_CONTACT_SENSE`, `OAMR_RESET_CONTACT_SENSE`. It is `UNSET` until decided, and an
-  unset sense fails to the safe side: an E-stop reads as pressed and RESET as not pressed
-  (`oamr_estop_pressed`, `oamr_reset_pressed`). For the E-stops an NC block is the safe choice,
-  because a broken wire then reads as pressed.
-- **Open question:** whether the extra contact blocks fit on the buttons is still being
-  checked, which is why the sense is a parameter and not a constant.
+| Input | Block | Pin high | Pin low |
+|---|---|---|---|
+| `STOP_CH1_IN`, `STOP_CH2_IN` (E-stops) | NC (Schneider ZBE102) | pressed **or a broken wire** | released and wired |
+| `RESET_DIAG_IN` (RESET) | NO (ZBE101, "NO2") | released | pressed |
+
+An NC block on an E-stop means a cut wire reads exactly like a pressed button. The named
+parameters `OAMR_STOP_CH1_CONTACT_SENSE`, `OAMR_STOP_CH2_CONTACT_SENSE` (NC) and
+`OAMR_RESET_CONTACT_SENSE` (NO) are decided values; `oamr_estop_pressed_debounced` and
+`oamr_reset_pressed_debounced` turn a debounced level into "pressed" and are host-tested with a wire
+that breaks. A sense value that is neither NC nor NO is rejected and fails to the safe side.
+
+- **Hardware, recorded (the values are the owner's decision):** a 1 kohm pull-up to 3.3 V on each
+  input (about 3.3 mA through the contact, enough to keep silver contacts reliable), a 1 kohm series
+  resistor and 10 nF at each pin (time constant 10 us).
+- **Internal pull-up: kept enabled** in the .ioc (`GPIO_PULLUP`), in `MX_GPIO_Init` and in
+  `test_ioc_contract`. Next to a 1 kohm external pull-up the internal one (30 to 50 kohm, DS13313
+  Table 51, RPU) does nothing useful in normal operation. It is kept because it is a free backup: if
+  the external pull-up were ever lost, an open NC contact (a pressed E-stop) would still read high
+  instead of floating.
+- **Start-up:** the debouncer reports "unknown" until an input has been stable once. Until then an
+  E-stop reads as pressed and RESET as not pressed.
 - Software debounce (`oamr_debounce`): a level is accepted after it has been the same on every
   sample for the stable time: 10 ms for the stops, 30 ms for RESET (`OAMR_STOP_INPUT_STABLE_US`,
-  `OAMR_RESET_INPUT_STABLE_US`). No datasheet value was used. A pushbutton contact block settles in
-  a few milliseconds, and a longer time delays a stop indication; the default is a starting
-  point, TODO(Evans): check the bounce of the fitted blocks with a scope. The state is UNKNOWN
-  until the input has been stable once, and returns to UNKNOWN after a sampling gap longer
-  than 50 ms.
+  `OAMR_RESET_INPUT_STABLE_US`). No datasheet value was used; the bench measures the contact bounce
+  (bench checklist). The state returns to UNKNOWN after a sampling gap longer than 50 ms.
 - EXTI on both edges only counts edges (diagnostics, and a way to see a pulse shorter than the
   loop period); the level that matters is the debounced one read in the main loop.
 
@@ -127,37 +134,47 @@ line and with a push-pull line of either polarity. TODO(Evans): fix pull and edg
 | Quantity | Value |
 |---|---|
 | Ratio | 3.9 / 50.9 = 0.076621 |
-| **32 V at the input** | 32 x 3.9 / 50.9 = **2.452 V** at the ADC pin (code 48692 of 65535 at 16 bit), so 32 V gives 2.45 V |
-| Full-scale input at 3.3 V reference | 3.3 x 50.9 / 3.9 = 43.069 V |
-| At 27.6 V (charger CV) / 20.0 V / 29.2 V | 2.115 V / 1.532 V / 2.237 V |
-| 1 V (all-open threshold) | 77 mV at the pin, code 1522 |
+| **32 V at the input** | 32 x 3.9 / 50.9 = **2.452 V** at the ADC pin (12-bit code 3043 of 4095), so 32 V gives 2.45 V |
+| Full-scale input at 3.3 V reference | 3.3 x 50.9 / 3.9 = 43.069 V (code 4095) |
+| One 12-bit code | 0.81 mV at the pin, 10.5 mV at the input |
+| At 27.6 V (charger CV) / 20.0 V / 29.2 V | 2.115 V / 1.533 V / 2.237 V |
+| 1 V (all-open threshold) | 77 mV at the pin, code 95 |
 | Source resistance seen by the ADC | 47 k in parallel with 3.9 k = 3.60 kohm |
 
-- **Sampling scheme.** One ADC1 regular sequence converts A (rank 1, PA3, ADC1_INP15) and
-  then M (rank 2, PC0, ADC1_INP10), back to back, started by software, 16 bit, ADC clock
-  24 MHz (AHB clock / 4), sampling time 810.5 cycles (the longest, because the source is 3.6 kohm
-  and the filter capacitor is not known yet; DS13313 Table 80). One conversion is
-  810.5 + 0.5 + 8 = 819 cycles = 34.1 us, so A and M of one sequence are 34 us apart. The
-  sequence repeats N = 16 times, so one reading takes 32 conversions = 1.09 ms, and the two
-  averages come from the same window and not from two loop passes. One reading is taken every
-  20 ms.
-- **N (`OAMR_SENSE_AVG_SAMPLES`) = 16** is a power of two that cuts uncorrelated converter noise
-  by 4 (2 bits) and costs 1.09 ms of the 45 ms loop budget. One code is 0.66 mV at the input,
-  so averaging matters at the 1 V and few-volt thresholds, not in the 20 to 29 V range.
-  TODO(Evans): tune on the bench. `oamr_adc_average` is a portable pure function (average with
-  rounding, min, max, saturation count, scaling through the divider) with host tests for
-  averaging, scaling, saturation at full scale and a reading near 0 V.
-- **Contactor state is inferred in a later phase** from A and M alone (no feedback contact
-  exists): M close to A means the GX is closed; M below 1 V means everything is open. Named
-  parameters: `OAMR_SENSE_M_ALL_OPEN_MAX_MV` = 1000 and `OAMR_SENSE_M_CLOSE_TO_A_DIFF_MV` = 0,
-  **TODO(Evans): the allowed |A - M| is not decided; 0 means "not decided"**, and the later
-  phase must not report "closed" while it is 0.
-- **Hardware, recorded (values and parts TODO(Evans)):** each input has a small RC filter and a
-  clamp to 3.3 V. None is assumed here. Note for that design: DS13313 Table 80 gives a maximum
-  external input impedance of 170 ohm for 16-bit conversions (tolerance 10 LSB) and a 4 pF
-  internal sample capacitor, and the divider alone is 3.6 kohm, so the filter capacitor has to
-  supply the sampling charge. The charge-sharing bound 2^16 x 4 pF = 262 pF is only the
-  minimum for 1 LSB; this is arithmetic from the table values, not a design value.
+- **ADC front end, hardware (the values are the owner's decision):**
+  - 0.1 % 25 ppm resistors in the 47 k / 3.9 k dividers, so that A - M is good to about +-0.1 V;
+  - 100 nF X7R from each ADC pin to ground, close to the pin;
+  - a low-leakage diode clamp pair (for example BAV199) from each pin to 3.3 V and to ground.
+    Not Schottky diodes: a warm Schottky's leakage shifts a reading by tenths of a volt through the
+    divider.
+- **Why the 100 nF:** the divider looks like 3.6 kohm, so the pin has a time constant of
+  3.6 kohm x 100 nF = 0.36 ms (about 440 Hz), and the capacitor supplies the sampling charge. The
+  converter's 4 pF sample capacitor (DS13313 Table 80) is 4e-5 of the 100 nF, so one sample moves
+  the pin by at most 2.4 V x 4e-5 = 0.1 mV, 0.12 of a code. The long sampling time then only has to
+  settle the converter's own input. (A step on the node needs about 5 time constants, 2 ms, to
+  settle at the pin; the reading period is 20 ms.)
+- **12 bits.** ADC1 runs at 12-bit resolution with N = 16 averaging and the longest sampling time
+  (810.5 cycles). One code at the input is 10.5 mV, well inside the +-0.1 V of A - M and the 1 V
+  threshold; averaging removes converter noise, not a systematic offset.
+- **Sampling scheme.** One ADC1 regular sequence converts A (rank 1, PA3, ADC1_INP15) and then M
+  (rank 2, PC0, ADC1_INP10), back to back, started by software, ADC clock 24 MHz (AHB clock / 4).
+  One conversion is tS + 0.5 + N/2 = 810.5 + 0.5 + 6 = 817 cycles = 34.0 us (DS13313 Table 80), so A
+  and M of one sequence are 34 us apart. The sequence repeats N = 16 times, so one reading takes 32
+  conversions = 1.09 ms, and the two averages come from the same window and not from two loop
+  passes. One reading is taken every 20 ms. `oamr_adc_average` is a portable pure function (average
+  with rounding, min, max, saturation count, scaling through the divider) with host tests for
+  averaging, scaling, saturation at full scale (code 4095) and a reading near 0 V.
+- **N (`OAMR_SENSE_AVG_SAMPLES`) = 16** is a power of two that cuts uncorrelated converter noise by
+  4 (2 bits) and costs 1.09 ms of the 45 ms loop budget. TODO(Evans): tune on the bench.
+- **Contactor state is inferred in a later phase** from A and M alone (no feedback contact exists):
+  M close to A means the GX is closed; M below 1 V means everything is open. Named parameters:
+  `OAMR_SENSE_M_ALL_OPEN_MAX_MV` = 1000 and **`OAMR_SENSE_AM_CLOSE_MAX_MV` = 1000 (placeholder,
+  TODO(Evans))**. MAKE closes the GX only when |A - M| is at or below it. The final value comes
+  from the bench make-current test (peak GX current below 500 A with margin) and has to leave room
+  for the +-0.1 V accuracy. The precharge timeout `OAMR_MAKE_PRECHARGE_TIMEOUT_MS` (2000 ms,
+  placeholder, TODO(Evans)) and `OAMR_MAKE_PRECHARGE_AUTO_RETRY` (0, asserted) say that a timed-out
+  precharge latches a fault and is **not retried automatically**. The CYCLE/MAKE logic itself is
+  Phase 3; only the values exist now.
 - On this package the pins UM2407 calls A2 (PC3) and A4 (PC2) are the analog-only pins
   PC3_C and PC2_C (DS13313 Table 7, LQFP144 pins 29 and 28), so they are not used. A0 (PA3)
   and A1 (PC0) have no solder bridge. PA3 is the system bootloader's USART2_RX pin ("(boot)"):
@@ -179,15 +196,7 @@ USB. What it does:
   (DS13313 Table 8); the board has no ULPI PHY and uses the full-speed port, so that does not
   conflict.
 
-## 5. TZBOT charger fault input
-
-Not in the pin table. The name `CHARGER_FAULT_IN` stays a documented TBD with no GPIO
-reserved. Finding: the 7.17-K design (Evans, 16 Dec) does not fit the wireless charging set,
-its receiver or the start and fault lines to the STM32; charging is through a wired inlet and
-an off-board charger. The input belongs to the charging path and would only return with a
-wireless receiver. **Recommendation: remove.** TODO(Evans): confirm.
-
-## 6. Rejected candidates
+## 5. Rejected candidates
 
 | Pin | Reason |
 |---|---|
@@ -204,15 +213,11 @@ wireless receiver. **Recommendation: remove.** TODO(Evans): confirm.
 | PC8-PC11 | SDMMC nets on CN8; usable, left as spares |
 | PB1 | spare analog input, not configured |
 
-## 7. Open items for the owner
+## 6. Open items for the owner
 
-1. TODO(Evans) hardware values: external pull-down on CYCLE and MAKE; pull-ups (4.7 to 10 kohm)
-   and RC on the three contact inputs; RC filter and 3.3 V clamp on A and M.
+1. TODO(Evans) hardware values: the external pull-down on CYCLE and MAKE.
 2. TODO(Evans): the DIN-rail module for CYCLE/MAKE (input current, drive requirement).
-3. TODO(Evans): contact sense (NO/NC) of the two stop blocks and the RESET block; whether the
-   spare blocks fit the buttons at all.
-4. TODO(Evans): the allowed |A - M| for "M close to A".
-5. TODO(Evans): the ADC filter capacitor, once chosen, against DS13313 Table 80 (sampling time
-   and N).
-6. TODO(Evans): bounce time of the fitted contact blocks (debounce times).
-7. TZBOT: confirm the removal (section 5).
+3. TODO(Evans): `OAMR_SENSE_AM_CLOSE_MAX_MV` and `OAMR_MAKE_PRECHARGE_TIMEOUT_MS`, from the bench
+   make-current test and the precharge time (both are placeholders).
+4. TODO(Evans): bounce time of the fitted contact blocks (debounce times).
+5. TODO(Evans): N for the A/M averaging, and the IMU INT1 pull and edge in Phase 2.
