@@ -223,10 +223,23 @@ _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BU
  * feedback contact. M below this value means every contactor is open (Evans,
  * 16 Dec). */
 #define OAMR_SENSE_M_ALL_OPEN_MAX_MV UINT32_C(1000)
-/* M close to A means the GX is closed. TODO(Evans): the allowed difference
- * |A - M| is not decided. 0 means "not decided": the later phase must refuse
- * to report "closed" while it is 0. */
-#define OAMR_SENSE_M_CLOSE_TO_A_DIFF_MV UINT32_C(0)
+/* M close to A. MAKE (Phase 3) may close the GX only when |A - M| is at or below
+ * this value, and the same value says "the GX is closed" when M is within it of
+ * A. The difference sets the peak current when the GX closes, which has to stay
+ * below 500 A with margin.
+ * TODO(Evans): 1000 mV is a PLACEHOLDER, not a decision. The final value comes
+ * from the bench make-current test (peak GX current below 500 A with margin).
+ * With the 0.1 % dividers A - M is good to about +-0.1 V, so the value has to
+ * leave room for that. */
+#define OAMR_SENSE_AM_CLOSE_MAX_MV UINT32_C(1000)
+
+/* Precharge: how long MAKE waits for |A - M| to fall to OAMR_SENSE_AM_CLOSE_MAX_MV
+ * after the precharge path is energised before it gives up.
+ * TODO(Evans): 2000 ms is a PLACEHOLDER; set it from the precharge time on the
+ * bench. When the timeout expires MAKE goes off, a fault is latched, and there
+ * is NO automatic retry: a new attempt needs a new operator command. */
+#define OAMR_MAKE_PRECHARGE_TIMEOUT_MS UINT32_C(2000)
+#define OAMR_MAKE_PRECHARGE_AUTO_RETRY UINT32_C(0)
 
 /* How A and M are sampled. One ADC1 regular sequence converts A (rank 1,
  * ADC1_INP15 on PA3) and then M (rank 2, ADC1_INP10 on PC0) back to back, one
@@ -275,6 +288,11 @@ _Static_assert(OAMR_SENSE_CONVERSION_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS
                "one failed conversion cannot use up the stall budget");
 _Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS, "a stale reading is noticed before the watchdog period ends");
 _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the open threshold is far below the pack range");
+_Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "A - M is a small fraction of the pack voltage");
+_Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV > 2u * (UINT32_C(43069) / UINT32_C(4096)),
+               "the allowed A - M is larger than two codes of the converter");
+_Static_assert(OAMR_MAKE_PRECHARGE_AUTO_RETRY == UINT32_C(0), "a failed precharge is never retried automatically");
+_Static_assert(OAMR_MAKE_PRECHARGE_TIMEOUT_MS > UINT32_C(0), "the precharge timeout is not zero");
 
 /* ---- CYCLE and MAKE outputs ---------------------------------------------- */
 

@@ -115,8 +115,13 @@ static void test_sense_divider(void)
         CHECK(oamr_adc_counts_to_pin_mv(&d, m_open, &pin) == OAMR_STATUS_OK);
         CHECK(pin == 77u);
     }
-    /* "M close to A" is not decided: the named parameter exists and means "unset" at 0. */
-    CHECK(OAMR_SENSE_M_CLOSE_TO_A_DIFF_MV == 0u);
+    /* A - M for MAKE: one value, a 1000 mV placeholder until the bench make-current test. */
+    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV == 1000u);
+    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV > OAMR_SENSE_M_ALL_OPEN_MAX_MV - 1u); /* the same size class as the 1 V threshold */
+    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV > 100u); /* more than the +-0.1 V accuracy of the dividers */
+    /* Precharge: a placeholder timeout and no automatic retry. */
+    CHECK(OAMR_MAKE_PRECHARGE_TIMEOUT_MS == 2000u);
+    CHECK(OAMR_MAKE_PRECHARGE_AUTO_RETRY == 0u);
 }
 
 static void test_sampling_scheme(void)
