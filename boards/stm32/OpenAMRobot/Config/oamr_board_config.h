@@ -276,20 +276,31 @@ _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the ope
 /* ---- E-stop buttons and RESET: dry contacts straight to GPIO ------------- */
 
 /* The two E-stop buttons (STOP_CH1_IN, STOP_CH2_IN) and RESET (RESET_DIAG_IN)
- * are read through spare dry contact blocks wired straight to GPIO with
- * pull-ups to 3.3 V. A closed contact pulls the pin low. Hardware: external
- * pull-ups of 4.7 to 10 kohm to 3.3 V plus a small RC on each input (values
- * TODO(Evans)); the internal pull-up (30-50 kohm, RPU) is enabled in addition
- * and is not the only pull-up.
+ * are read through spare contact blocks wired straight to GPIO. A closed
+ * contact pulls the pin low.
  *
- * TODO(Evans): the contact sense (NO or NC) of each block. It is not known
- * whether the spare blocks fit the buttons at all. UNSET fails to the safe
- * side: an E-stop reads as pressed and RESET as not pressed (dry_contact.h).
- * For the E-stops an NC block is the safe choice (a broken wire reads as
- * pressed). */
-#define OAMR_STOP_CH1_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
-#define OAMR_STOP_CH2_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
-#define OAMR_RESET_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
+ *   E-stops: NC blocks (Schneider ZBE102). Input low = released and wired;
+ *            input high = pressed OR a broken wire. A cut wire reads as a
+ *            pressed E-stop.
+ *   RESET:   NO block (ZBE101, "NO2"). Input low = pressed.
+ *
+ * Hardware (documented, the values are the owner's decision): a 1 kohm pull-up
+ * to 3.3 V on each input (about 3.3 mA through the contact, enough to keep
+ * silver contacts reliable), a 1 kohm series resistor and a 10 nF capacitor at
+ * each pin.
+ *
+ * The internal pull-up (30-50 kohm, DS13313 Table 51, RPU) stays enabled in the
+ * .ioc and in main.c. Next to a 1 kohm external pull-up it does nothing useful
+ * in normal operation, but it is a backup that costs nothing: if the external
+ * pull-up were lost, an open NC contact (pressed) would still read high, so the
+ * E-stop keeps reading "pressed" instead of floating. The .ioc, main.c and
+ * test_ioc_contract all say PULLUP.
+ *
+ * Until an input has been stable once (the debouncer starts "unknown") an
+ * E-stop reads as pressed and RESET as not pressed. */
+#define OAMR_STOP_CH1_CONTACT_SENSE OAMR_CONTACT_SENSE_NC
+#define OAMR_STOP_CH2_CONTACT_SENSE OAMR_CONTACT_SENSE_NC
+#define OAMR_RESET_CONTACT_SENSE OAMR_CONTACT_SENSE_NO
 
 /* Debounce: a level is accepted after it has been the same on every sample for
  * this long. 10 ms for the stops (a pushbutton contact block settles in a few

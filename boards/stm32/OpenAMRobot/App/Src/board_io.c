@@ -24,7 +24,7 @@ static const oamr_contact_sense_t contact_sense[BOARD_INPUT_COUNT] = {
     OAMR_STOP_CH1_CONTACT_SENSE,
     OAMR_STOP_CH2_CONTACT_SENSE,
     OAMR_RESET_CONTACT_SENSE,
-    OAMR_CONTACT_SENSE_UNSET,
+    OAMR_CONTACT_SENSE_NO, /* IMU INT1 is not a contact; the entry is never used */
 };
 
 static const uint32_t stable_us[BOARD_INPUT_COUNT] = {
@@ -96,24 +96,12 @@ oamr_debounce_state_t board_io_level_state(board_input_id_t input)
 
 bool board_io_estop_pressed(board_input_id_t stop)
 {
-  const oamr_debounce_state_t state = board_io_level_state(stop);
-
-  if (state == OAMR_DEBOUNCE_UNKNOWN)
-  {
-    return true;
-  }
-  return oamr_estop_pressed(state == OAMR_DEBOUNCE_HIGH, contact_sense[stop]);
+  return oamr_estop_pressed_debounced(board_io_level_state(stop), contact_sense[stop]);
 }
 
 bool board_io_reset_pressed(void)
 {
-  const oamr_debounce_state_t state = board_io_level_state(BOARD_INPUT_RESET);
-
-  if (state == OAMR_DEBOUNCE_UNKNOWN)
-  {
-    return false;
-  }
-  return oamr_reset_pressed(state == OAMR_DEBOUNCE_HIGH, contact_sense[BOARD_INPUT_RESET]);
+  return oamr_reset_pressed_debounced(board_io_level_state(BOARD_INPUT_RESET), contact_sense[BOARD_INPUT_RESET]);
 }
 
 bool board_io_imu_int1_level(void)
