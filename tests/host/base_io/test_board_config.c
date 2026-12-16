@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "test_harness.h"
 
+#include "oamr/adc_average.h"
 #include "oamr/adc_divider.h"
+#include "oamr/debounce.h"
 #include "oamr/output_safe_state.h"
 #include "oamr/tick_clock.h"
 #include "oamr_board_config.h"
@@ -9,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static void test_can_bit_timing(void)
@@ -94,21 +97,77 @@ static void test_sense_divider(void)
     CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_PACK_FULL_MV, &counts) == OAMR_STATUS_OK);
     CHECK(oamr_adc_counts_to_pin_mv(&d, counts, &pin) == OAMR_STATUS_OK);
     CHECK(pin < OAMR_ADC_VREF_MV);
-    /* The start and discharged thresholds convert to distinct, ordered codes. */
+    /* 32 V at the input is 2.452 V at the pin (code 48692): the ratio is 3.9 / 50.9. */
+    CHECK(oamr_adc_input_mv_to_counts(&d, 32000u, &counts) == OAMR_STATUS_OK);
+    CHECK(counts == 48692u);
+    CHECK(oamr_adc_counts_to_pin_mv(&d, counts, &pin) == OAMR_STATUS_OK);
+    CHECK(pin == 2452u);
+    CHECK(((32000u * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM)) == 2451u);
+    /* The all-open threshold (M below 1 V) converts to a small, distinct code. */
     {
-        uint32_t a_min = 0u;
-        uint32_t m_max = 0u;
+        uint32_t m_open = 0u;
 
-        CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_A_START_MIN_MV, &a_min) == OAMR_STATUS_OK);
-        CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_M_DISCHARGED_MAX_MV, &m_max) == OAMR_STATUS_OK);
-        CHECK(a_min == 34997u);
-        CHECK(m_max == 1522u);
-        CHECK(m_max < a_min);
+        CHECK(OAMR_SENSE_M_ALL_OPEN_MAX_MV == 1000u);
+        CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_M_ALL_OPEN_MAX_MV, &m_open) == OAMR_STATUS_OK);
+        CHECK(m_open == 1522u);
+        /* 1 V at the input is 77 mV at the pin: well above the converter's noise floor. */
+        CHECK(oamr_adc_counts_to_pin_mv(&d, m_open, &pin) == OAMR_STATUS_OK);
+        CHECK(pin == 77u);
     }
+    /* "M close to A" is not decided: the named parameter exists and means "unset" at 0. */
+    CHECK(OAMR_SENSE_M_CLOSE_TO_A_DIFF_MV == 0u);
+}
+
+static void test_sampling_scheme(void)
+{
+    /* One ADC1 regular sequence of two channels, 24 MHz, 819 cycles per conversion. */
+    CHECK(OAMR_SENSE_CHANNELS == 2u);
+    CHECK(OAMR_ADC_CLOCK_HZ == 24000000u);
+    CHECK(OAMR_ADC_CONVERSION_CYCLES == 810u + 9u);
+    CHECK(OAMR_ADC_CONVERSION_NS == 34125u);
+    /* A and M of one sequence are one conversion apart; all N sequences fit in 1.09 ms. */
+    CHECK(OAMR_SENSE_AVG_SAMPLES == 16u);
+    CHECK(OAMR_SENSE_AVG_SAMPLES <= OAMR_ADC_AVERAGE_MAX_SAMPLES);
+    CHECK(OAMR_SENSE_WINDOW_US == 1092u);
+    CHECK(OAMR_SENSE_WINDOW_US * 1000u / (OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS) <= OAMR_ADC_CONVERSION_NS);
+    CHECK(OAMR_SENSE_PERIOD_MS == 20u);
+    CHECK(OAMR_SENSE_MAX_AGE_MS == 3u * OAMR_SENSE_PERIOD_MS);
+    CHECK(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS);
+    /* A 4 pF sample capacitor needs the filter capacitor to be much larger than 2^16 x 4 pF = 262 pF
+     * for 1 LSB of charge sharing; the divider alone gives 3.6 kohm, far above DS13313 Table 80's 170 ohm. */
+    CHECK(((uint32_t)OAMR_SENSE_R_TOP_OHM * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM) == 3601u);
+}
+
+static void test_input_and_loop_parameters(void)
+{
+    oamr_debounce_t d;
+
+    /* Contact sense is a named parameter nobody has decided yet: UNSET, which fails safe. */
+    CHECK(OAMR_STOP_CH1_CONTACT_SENSE == OAMR_CONTACT_SENSE_UNSET);
+    CHECK(OAMR_STOP_CH2_CONTACT_SENSE == OAMR_CONTACT_SENSE_UNSET);
+    CHECK(OAMR_RESET_CONTACT_SENSE == OAMR_CONTACT_SENSE_UNSET);
+    CHECK(OAMR_STOP_INPUT_STABLE_US == 10000u);
+    CHECK(OAMR_RESET_INPUT_STABLE_US == 30000u);
+    CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US == 50000u);
+    CHECK(oamr_debounce_init(&d, OAMR_STOP_INPUT_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
+    CHECK(oamr_debounce_init(&d, OAMR_RESET_INPUT_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
+    /* A pass of the longest allowed length does not count as a sampling gap. */
+    CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * 1000u);
+    CHECK(OAMR_CYCLE_MAKE_ACTIVE_LEVEL == 1u);
+    CHECK(OAMR_LOOP_REQUIRED_CHECKS ==
+          ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS | (uint32_t)OAMR_LOOP_CHECK_SENSE));
+}
+
+static void test_transport_selection(void)
+{
+    /* One selection point; bench default is USART3 through the ST-LINK VCP. */
+    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
+    CHECK(OAMR_TRANSPORT_USART3_VCP != OAMR_TRANSPORT_USB_CDC);
+    CHECK(OAMR_TRANSPORT_USB_CDC != OAMR_TRANSPORT_ETHERNET);
 }
 
 static const oamr_output_desc_t boot_outputs[] = {
-#define OAMR_X_OUT(name, port, pin, level, sig) {name, port, pin, level},
+#define OAMR_X_OUT(name, port, pin, level, pull, sig) {name, port, pin, level, pull},
     OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)
 #undef OAMR_X_OUT
 };
@@ -118,7 +177,7 @@ static void test_boot_output_table(void)
     size_t i;
     size_t n = sizeof(boot_outputs) / sizeof(boot_outputs[0]);
 
-    CHECK(n == 6u);
+    CHECK(n == 8u);
     CHECK(oamr_outputs_validate(boot_outputs, n) == OAMR_STATUS_OK);
     for (i = 0u; i < n; i++) {
         if (strncmp(boot_outputs[i].name, "MB7060_TRIG_", 12u) == 0) {
@@ -132,7 +191,85 @@ static void test_boot_output_table(void)
         if (strcmp(boot_outputs[i].name, "LD2_DEBUG_LED") == 0) {
             CHECK(boot_outputs[i].inactive_level == 0u);
         }
+        if (strcmp(boot_outputs[i].name, "CYCLE_OUT") == 0 || strcmp(boot_outputs[i].name, "MAKE_OUT") == 0) {
+            /* Active high, so inactive is low, with the internal pull-down on. */
+            CHECK(boot_outputs[i].inactive_level == 0u);
+            CHECK(boot_outputs[i].inactive_level == 1u - OAMR_CYCLE_MAKE_ACTIVE_LEVEL);
+            CHECK(boot_outputs[i].pull_down == 1u);
+            CHECK(boot_outputs[i].port == 'G');
+            CHECK(boot_outputs[i].pin <= 1u);
+        } else {
+            CHECK(boot_outputs[i].pull_down == 0u);
+        }
     }
+    /* CYCLE is PG0 and MAKE is PG1. */
+    CHECK(strcmp(boot_outputs[6].name, "CYCLE_OUT") == 0 && boot_outputs[6].pin == 0u);
+    CHECK(strcmp(boot_outputs[7].name, "MAKE_OUT") == 0 && boot_outputs[7].pin == 1u);
+}
+
+typedef struct {
+    const char *name;
+    char port;
+    unsigned int pin;
+    unsigned int pull;
+    unsigned int exti;
+    const char *signal;
+} input_row_t;
+
+static const input_row_t input_rows[] = {
+#define OAMR_X_IN(name, port, pin, pull, exti, sig) {name, port, pin, pull, exti, sig},
+    OAMR_BOARD_INPUT_TABLE(OAMR_X_IN)
+#undef OAMR_X_IN
+};
+
+static void test_input_table(void)
+{
+    size_t i;
+    size_t j;
+    size_t n = sizeof(input_rows) / sizeof(input_rows[0]);
+    char expect[24];
+
+    CHECK(n == 4u);
+    CHECK(strcmp(input_rows[0].name, "STOP_CH1_IN") == 0 && input_rows[0].port == 'D' && input_rows[0].pin == 14u);
+    CHECK(strcmp(input_rows[1].name, "STOP_CH2_IN") == 0 && input_rows[1].port == 'D' && input_rows[1].pin == 15u);
+    CHECK(strcmp(input_rows[2].name, "RESET_DIAG_IN") == 0 && input_rows[2].port == 'F' && input_rows[2].pin == 3u);
+    CHECK(strcmp(input_rows[3].name, "IMU_INT1_IN") == 0 && input_rows[3].port == 'G' && input_rows[3].pin == 12u);
+    for (i = 0u; i < n; i++) {
+        /* Internal pull-up and both edges; the EXTI signal name carries the line number. */
+        CHECK(input_rows[i].pull == OAMR_PIN_PULL_UP);
+        CHECK(input_rows[i].exti == OAMR_EXTI_RISING_FALLING);
+        (void)snprintf(expect, sizeof(expect), "GPXTI%u", input_rows[i].pin);
+        CHECK(strcmp(input_rows[i].signal, expect) == 0);
+        /* One EXTI line per pin number: no two inputs share a line. */
+        for (j = 0u; j < i; j++) {
+            CHECK(input_rows[i].pin != input_rows[j].pin);
+        }
+    }
+}
+
+typedef struct {
+    const char *name;
+    char port;
+    unsigned int pin;
+    unsigned int rank;
+    unsigned int channel;
+    const char *signal;
+} adc_row_t;
+
+static const adc_row_t adc_rows[] = {
+#define OAMR_X_ADC(name, port, pin, rank, ch, sig) {name, port, pin, rank, ch, sig},
+    OAMR_BOARD_ADC_TABLE(OAMR_X_ADC)
+#undef OAMR_X_ADC
+};
+
+static void test_adc_table(void)
+{
+    CHECK(sizeof(adc_rows) / sizeof(adc_rows[0]) == OAMR_SENSE_CHANNELS);
+    /* A is rank 1 on PA3 = INP15 and M is rank 2 on PC0 = INP10: one regular sequence, A then M. */
+    CHECK(strcmp(adc_rows[0].name, "SENSE_A") == 0 && adc_rows[0].port == 'A' && adc_rows[0].pin == 3u);
+    CHECK(adc_rows[0].rank == 1u && adc_rows[0].channel == 15u);
+    CHECK(strcmp(adc_rows[1].name, "SENSE_M") == 0 && adc_rows[1].port == 'C' && adc_rows[1].pin == 0u);
+    CHECK(adc_rows[1].rank == 2u && adc_rows[1].channel == 10u);
 }
 
 int main(void)
@@ -141,6 +278,11 @@ int main(void)
     RUN(test_timebase_parameters);
     RUN(test_watchdog_timeout);
     RUN(test_sense_divider);
+    RUN(test_sampling_scheme);
+    RUN(test_input_and_loop_parameters);
+    RUN(test_transport_selection);
     RUN(test_boot_output_table);
+    RUN(test_input_table);
+    RUN(test_adc_table);
     return TEST_END();
 }

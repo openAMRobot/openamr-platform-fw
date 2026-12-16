@@ -54,18 +54,26 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/board_boot.c
     App/Src/board_clock.c
+    App/Src/board_io.c
+    App/Src/board_loop.c
+    App/Src/board_sense.c
     App/Src/board_watchdog.c
     App/Src/stm32h7_reset_flags.c
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_average.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/dry_contact.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
 )
 
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_watchdog.c
-    App/Src/stm32h7_reset_flags.c
+    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_io.c App/Src/board_loop.c
+    App/Src/board_sense.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 # Add include paths
@@ -75,6 +83,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     Config
     ${OAMR_REPO_ROOT}/firmware/common/include
     ${OAMR_REPO_ROOT}/firmware/timebase/include
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
     ${OAMR_REPO_ROOT}/firmware/safety_io/include
 )
 

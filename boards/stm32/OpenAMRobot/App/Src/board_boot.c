@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_boot.h"
 
+#include "board_gpio.h"
 #include "main.h"
 #include "oamr/output_safe_state.h"
 #include "oamr_board_pins.h"
@@ -38,22 +39,6 @@ const oamr_reset_record_t *board_boot_reset_record(void)
   return &reset_record;
 }
 
-static GPIO_TypeDef *board_port(char port)
-{
-  switch (port)
-  {
-    case 'A': return GPIOA;
-    case 'B': return GPIOB;
-    case 'C': return GPIOC;
-    case 'D': return GPIOD;
-    case 'E': return GPIOE;
-    case 'F': return GPIOF;
-    case 'G': return GPIOG;
-    case 'H': return GPIOH;
-    default: return NULL;
-  }
-}
-
 static uint32_t board_port_clock_bit(char port)
 {
   return UINT32_C(1) << (uint32_t)(port - 'A');
@@ -61,7 +46,7 @@ static uint32_t board_port_clock_bit(char port)
 
 static void board_gpio_write(void *ctx, const oamr_output_desc_t *output, uint8_t level)
 {
-  GPIO_TypeDef *gpio = board_port(output->port);
+  GPIO_TypeDef *gpio = board_gpio_port(output->port);
 
   (void)ctx;
   if (gpio == NULL)
@@ -76,7 +61,7 @@ static void board_gpio_write(void *ctx, const oamr_output_desc_t *output, uint8_
 static void board_gpio_enable(void *ctx, const oamr_output_desc_t *output)
 {
   GPIO_InitTypeDef init = {0};
-  GPIO_TypeDef *gpio = board_port(output->port);
+  GPIO_TypeDef *gpio = board_gpio_port(output->port);
 
   (void)ctx;
   if (gpio == NULL)
@@ -85,7 +70,29 @@ static void board_gpio_enable(void *ctx, const oamr_output_desc_t *output)
   }
   init.Pin = (uint32_t)(UINT32_C(1) << output->pin);
   init.Mode = GPIO_MODE_OUTPUT_PP;
-  init.Pull = GPIO_NOPULL;
+  init.Pull = output->pull_down != 0U ? GPIO_PULLDOWN : GPIO_NOPULL;
+  init.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(gpio, &init);
+}
+
+/* First step for an output with an internal pull-down: the pin becomes an
+ * input with the pull-down on, so it reads low instead of floating until the
+ * driver is enabled. */
+static void board_gpio_prepare_input(void *ctx, const oamr_output_desc_t *output)
+{
+  GPIO_InitTypeDef init = {0};
+  GPIO_TypeDef *gpio = board_gpio_port(output->port);
+
+  (void)ctx;
+  if (gpio == NULL)
+  {
+    return;
+  }
+  SET_BIT(RCC->AHB4ENR, board_port_clock_bit(output->port));
+  (void)READ_BIT(RCC->AHB4ENR, board_port_clock_bit(output->port));
+  init.Pin = (uint32_t)(UINT32_C(1) << output->pin);
+  init.Mode = GPIO_MODE_INPUT;
+  init.Pull = GPIO_PULLDOWN;
   init.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(gpio, &init);
 }
@@ -93,11 +100,11 @@ static void board_gpio_enable(void *ctx, const oamr_output_desc_t *output)
 void board_boot_safe_outputs(void)
 {
   static const oamr_output_desc_t outputs[] = {
-#define OAMR_X_OUT(name, port, pin, level, sig) {name, port, pin, level},
+#define OAMR_X_OUT(name, port, pin, level, pull, sig) {name, port, pin, level, pull},
     OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)
 #undef OAMR_X_OUT
   };
-  const oamr_output_port_t port = {board_gpio_write, board_gpio_enable, NULL};
+  const oamr_output_port_t port = {board_gpio_write, board_gpio_enable, NULL, board_gpio_prepare_input};
 
   if (oamr_outputs_apply_inactive(outputs, sizeof(outputs) / sizeof(outputs[0]), &port) != OAMR_STATUS_OK)
   {

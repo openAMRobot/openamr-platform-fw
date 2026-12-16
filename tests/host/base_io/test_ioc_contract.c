@@ -21,6 +21,9 @@
 #ifndef OAMR_MAIN_C_PATH
 #error "OAMR_MAIN_C_PATH must name the generated main.c"
 #endif
+#ifndef OAMR_BOARD_DIR
+#error "OAMR_BOARD_DIR must name boards/stm32/OpenAMRobot with a trailing slash"
+#endif
 
 typedef struct {
     char port;
@@ -244,9 +247,10 @@ static void test_outputs_match_ioc_and_boot_level(void)
         char port;
         unsigned int pin;
         unsigned int inactive;
+        unsigned int pull_down;
         const char *signal;
     };
-#define OAMR_X_OUT(name, port, pin, level, sig) {name, port, pin, level, sig},
+#define OAMR_X_OUT(name, port, pin, level, pull, sig) {name, port, pin, level, pull, sig},
     static const struct out outs[] = {OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)};
 #undef OAMR_X_OUT
     size_t i;
@@ -262,6 +266,13 @@ static void test_outputs_match_ioc_and_boot_level(void)
         }
         CHECK(strcmp(p->signal, outs[i].signal) == 0);
         if (strcmp(outs[i].signal, "GPIO_Output") == 0) {
+            /* The internal pull-down in the .ioc matches the table: on for CYCLE and MAKE, never otherwise. */
+            (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", outs[i].port, outs[i].pin);
+            if (outs[i].pull_down == 1u) {
+                CHECK(ioc_get(key, state, sizeof(state)) && strcmp(state, "GPIO_PULLDOWN") == 0);
+            } else {
+                CHECK(!ioc_get(key, state, sizeof(state)) || strcmp(state, "GPIO_PULLDOWN") != 0);
+            }
             (void)snprintf(key, sizeof(key), "P%c%u.PinState", outs[i].port, outs[i].pin);
             if (outs[i].inactive == 1u) {
                 /* An output that rests high must be generated high. */
@@ -341,6 +352,7 @@ static void test_watchdog_matches_header_and_init(void)
     CHECK(found);
     CHECK(OAMR_IWDG_PRESCALER_DIV == 8u);
     CHECK(ioc_is("IWDG1.Prescaler", "IWDG_PRESCALER_8"));
+    CHECK(OAMR_IWDG_TIMEOUT_MS == 100u);
     CHECK(ioc_num("IWDG1.Reload") == OAMR_IWDG_RELOAD);
     /* The generated init code carries the same numbers. */
     CHECK(main_c_has("hiwdg1.Init.Reload = %lu;", OAMR_IWDG_RELOAD));
@@ -349,9 +361,230 @@ static void test_watchdog_matches_header_and_init(void)
     /* The watchdog is started in the generated init sequence and refreshed only from the loop. */
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
     CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
-    CHECK(strstr(main_text, "board_watchdog_refresh();") != NULL);
-    /* The IWDG function is last in the sequence, after the peripherals it supervises. */
-    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_IWDG1_Init();") != NULL);
+    /* The IWDG function is last in the sequence, after every peripheral it supervises, ADC1 included.
+     * Every blocking init call is therefore before the watchdog starts. */
+    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
+    {
+        const char *after_iwdg = strstr(main_text, "MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */");
+
+        CHECK(after_iwdg != NULL);
+        /* No further MX_ init call follows the watchdog start. */
+        CHECK(after_iwdg == NULL || strstr(after_iwdg + 10, "MX_") == NULL || strstr(after_iwdg + 10, "MX_") > strstr(after_iwdg, "while (1)"));
+    }
+}
+
+static char *read_board_file(const char *relative)
+{
+    char path[512];
+
+    (void)snprintf(path, sizeof(path), "%s%s", OAMR_BOARD_DIR, relative);
+    return read_file(path);
+}
+
+static unsigned int count_substr(const char *text, const char *needle)
+{
+    unsigned int n = 0u;
+    const char *p = text;
+
+    while (text != NULL && (p = strstr(p, needle)) != NULL) {
+        n++;
+        p += strlen(needle);
+    }
+    return n;
+}
+
+static void test_watchdog_refresh_is_last_step_of_the_loop(void)
+{
+    static const char *const others[] = {
+        "Core/Src/main.c", "Core/Src/stm32h7xx_it.c", "Core/Src/stm32h7xx_hal_msp.c", "App/Src/board_boot.c",
+        "App/Src/board_clock.c", "App/Src/board_io.c", "App/Src/board_sense.c", "App/Src/stm32h7_reset_flags.c",
+    };
+    char *loop = read_board_file("App/Src/board_loop.c");
+    size_t i;
+
+    CHECK(loop != NULL);
+    if (loop == NULL) {
+        return;
+    }
+    /* The refresh is called from exactly one place in the program and nowhere else but the wrapper. */
+    CHECK(count_substr(loop, "board_watchdog_refresh(") == 1u);
+    for (i = 0u; i < sizeof(others) / sizeof(others[0]); i++) {
+        char *text = read_board_file(others[i]);
+
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(count_substr(text, "board_watchdog_refresh(") == 0u);
+            free(text);
+        }
+    }
+    {
+        const char *refresh = strstr(loop, "board_watchdog_refresh(");
+        const char *gate = strstr(loop, "oamr_loop_gate_may_refresh(");
+        const char *clock = strstr(loop, "board_clock_now_us(");
+        const char *poll = strstr(loop, "board_io_poll(");
+        const char *sense = strstr(loop, "board_sense_sample(");
+        const char *fresh = strstr(loop, "board_sense_fresh(");
+        const char *report_sense = strstr(loop, "OAMR_LOOP_CHECK_SENSE, sense_ok");
+
+        CHECK(refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+              report_sense != NULL);
+        if (refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+            report_sense != NULL) {
+            /* Every check of the pass, and its report, comes before the gate, and the refresh is behind the gate. */
+            CHECK(clock < poll && poll < sense && sense < fresh && fresh < report_sense);
+            CHECK(report_sense < gate && gate < refresh);
+        }
+        /* After the refresh nothing else happens in the pass: only the closing braces remain. */
+        if (refresh != NULL) {
+            const char *rest = strchr(refresh, ';');
+
+            CHECK(rest != NULL);
+            if (rest != NULL) {
+                rest++;
+                while (*rest == ' ' || *rest == '\n' || *rest == '}') {
+                    rest++;
+                }
+                CHECK(*rest == '\0');
+            }
+        }
+    }
+    /* main.c runs one pass per loop iteration and does nothing else in the loop. */
+    CHECK(strstr(main_text, "    board_loop_pass();\n  }\n  /* USER CODE END 3 */") != NULL);
+    free(loop);
+}
+
+static void test_inputs_match_ioc(void)
+{
+    struct in {
+        const char *name;
+        char port;
+        unsigned int pin;
+        unsigned int pull;
+        unsigned int exti;
+        const char *signal;
+    };
+#define OAMR_X_IN(name, port, pin, pull, exti, sig) {name, port, pin, pull, exti, sig},
+    static const struct in ins[] = {OAMR_BOARD_INPUT_TABLE(OAMR_X_IN)};
+#undef OAMR_X_IN
+    size_t i;
+
+    for (i = 0u; i < sizeof(ins) / sizeof(ins[0]); i++) {
+        const ioc_pin_t *p = find_ioc_pin(ins[i].port, ins[i].pin);
+        char key[48];
+        char v[64];
+
+        CHECK(p != NULL);
+        if (p == NULL) {
+            continue;
+        }
+        CHECK(strcmp(p->signal, ins[i].signal) == 0);
+        (void)snprintf(key, sizeof(key), "P%c%u.GPIO_Label", ins[i].port, ins[i].pin);
+        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, ins[i].name) == 0);
+        (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", ins[i].port, ins[i].pin);
+        CHECK(ins[i].pull == OAMR_PIN_PULL_UP);
+        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_PULLUP") == 0);
+        (void)snprintf(key, sizeof(key), "P%c%u.GPIO_ModeDefaultEXTI", ins[i].port, ins[i].pin);
+        CHECK(ins[i].exti == OAMR_EXTI_RISING_FALLING);
+        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_MODE_IT_RISING_FALLING") == 0);
+        /* The generated GPIO init has the same pull and mode for the pin's label. */
+        (void)snprintf(key, sizeof(key), "%s_Pin", ins[i].name);
+        CHECK(strstr(main_text, key) != NULL);
+    }
+    CHECK(strstr(main_text, "GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
+    /* The EXTI interrupts are enabled in the .ioc and in MX_GPIO_Init(): lines 3 and 10-15. */
+    CHECK(ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
+    CHECK(ioc_get("NVIC.EXTI15_10_IRQn", (char[64]){0}, 64u));
+    CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI3_IRQn);") != NULL);
+    CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);") != NULL);
+    /* The pull-down pins of CYCLE and MAKE in the generated init. */
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = CYCLE_OUT_Pin|MAKE_OUT_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
+    CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, CYCLE_OUT_Pin|MAKE_OUT_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);
+}
+
+static void test_adc_matches_ioc_and_init(void)
+{
+    struct ad {
+        const char *name;
+        char port;
+        unsigned int pin;
+        unsigned int rank;
+        unsigned int channel;
+        const char *signal;
+    };
+#define OAMR_X_ADC(name, port, pin, rank, ch, sig) {name, port, pin, rank, ch, sig},
+    static const struct ad adcs[] = {OAMR_BOARD_ADC_TABLE(OAMR_X_ADC)};
+#undef OAMR_X_ADC
+    size_t i;
+    char key[96];
+    char want[128];
+    char v[96];
+
+    CHECK(ioc_is("ADC1.Resolution", "ADC_RESOLUTION_16B"));
+    CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_ENABLE"));
+    CHECK(ioc_num("ADC1.NbrOfConversion") == OAMR_SENSE_CHANNELS);
+    CHECK(ioc_is("ADC1.ClockPrescaler", "ADC_CLOCK_SYNC_PCLK_DIV4"));
+    CHECK(OAMR_ADC_CLOCK_HZ == OAMR_HCLK_HZ / 4u);
+    CHECK(strstr(main_text, "hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;") != NULL);
+    CHECK(strstr(main_text, "hadc1.Init.Resolution = ADC_RESOLUTION_16B;") != NULL);
+    CHECK(main_c_has("hadc1.Init.NbrOfConversion = %lu;", OAMR_SENSE_CHANNELS));
+    CHECK(strstr(main_text, "hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;") != NULL);
+    CHECK(strstr(main_text, "hadc1.Init.ContinuousConvMode = DISABLE;") != NULL);
+    for (i = 0u; i < sizeof(adcs) / sizeof(adcs[0]); i++) {
+        const ioc_pin_t *p = find_ioc_pin(adcs[i].port, adcs[i].pin);
+
+        CHECK(p != NULL && strcmp(p->signal, adcs[i].signal) == 0);
+        (void)snprintf(key, sizeof(key), "ADC1.Rank-%u\\#ChannelRegularConversion", (unsigned int)i);
+        (void)snprintf(want, sizeof(want), "%u", adcs[i].rank);
+        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, want) == 0);
+        (void)snprintf(key, sizeof(key), "ADC1.Channel-%u\\#ChannelRegularConversion", (unsigned int)i);
+        (void)snprintf(want, sizeof(want), "ADC_CHANNEL_%u", adcs[i].channel);
+        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, want) == 0);
+        /* The generated init configures the same channel at the same rank. */
+        (void)snprintf(want, sizeof(want), "sConfig.Channel = ADC_CHANNEL_%u;\n  sConfig.Rank = ADC_REGULAR_RANK_%u;", adcs[i].channel,
+                       adcs[i].rank);
+        CHECK(strstr(main_text, want) != NULL);
+        (void)snprintf(key, sizeof(key), "ADC1.SamplingTime-%u\\#ChannelRegularConversion", (unsigned int)i);
+        CHECK(ioc_is(key, "ADC_SAMPLETIME_810CYCLES_5"));
+    }
+    CHECK(strstr(main_text, "sConfig.SamplingTime = ADC_SAMPLETIME_810CYCLES_5;") != NULL);
+    /* The ADC is initialised and calibrated before the watchdog starts. */
+    CHECK(strstr(main_text, "HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET_LINEARITY, ADC_SINGLE_ENDED)") != NULL);
+    /* PB1 (A3) is a documented spare: not configured. */
+    CHECK(find_ioc_pin('B', 1u) == NULL);
+}
+
+static void test_reserved_pins_stay_free(void)
+{
+    struct rp {
+        char port;
+        unsigned int pin;
+        const char *why;
+    };
+#define OAMR_X_RES(port, pin, why) {port, pin, why},
+    static const struct rp res[] = {OAMR_BOARD_RESERVED_PIN_TABLE(OAMR_X_RES)};
+#undef OAMR_X_RES
+    size_t i;
+    unsigned int usb = 0u;
+
+    for (i = 0u; i < sizeof(res) / sizeof(res[0]); i++) {
+        const ioc_pin_t *p = find_ioc_pin(res[i].port, res[i].pin);
+
+        if (strncmp(res[i].why, "USB_", 4u) == 0) {
+            usb++;
+            /* No pin of the USB OTG port is used for anything. */
+            CHECK(p == NULL);
+        } else if (p != NULL) {
+            /* SWD/JTAG pins may only carry the debug function itself. */
+            CHECK(strncmp(p->signal, "DEBUG_", 6u) == 0);
+        }
+    }
+    CHECK(usb == 6u);
+    /* And no peripheral of the USB OTG kind is enabled yet: the port is for a later phase. */
+    CHECK(strstr(ioc_text, "USB_OTG") == NULL);
+    /* The transport behind the one selection point is USART3 on PD8/PD9 for the bench. */
+    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
+    CHECK(strcmp(find_ioc_pin('D', 8u)->signal, "USART3_TX") == 0);
+    CHECK(strcmp(find_ioc_pin('D', 9u)->signal, "USART3_RX") == 0);
 }
 
 static void test_main_c_matches_header(void)
@@ -410,6 +643,10 @@ int main(void)
     RUN(test_clock_tree_matches_header);
     RUN(test_can_matches_header);
     RUN(test_watchdog_matches_header_and_init);
+    RUN(test_watchdog_refresh_is_last_step_of_the_loop);
+    RUN(test_inputs_match_ioc);
+    RUN(test_adc_matches_ioc_and_init);
+    RUN(test_reserved_pins_stay_free);
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
     free(ioc_text);

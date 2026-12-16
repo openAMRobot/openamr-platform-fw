@@ -4,7 +4,8 @@
 
 /*
  * Board numbers for the NUCLEO-H723ZG base controller: clock tree, timebase,
- * CAN bit timing and the A/M voltage-sense divider. Plain C, no HAL include,
+ * CAN bit timing, watchdog, the A/M voltage sense, the CYCLE/MAKE outputs, the
+ * stop and RESET inputs and the transport selection. Plain C, no HAL include,
  * so host tests and the .ioc contract test can read it. A change of board or
  * of one device changes this file (and boards/stm32/OpenAMRobot only), never
  * a file under firmware/.
@@ -12,6 +13,10 @@
  * Every value marked TODO(Evans) is a parameter that still needs an owner
  * decision or a measurement; the value given is the default the tests use.
  */
+
+#include "oamr/adc_average.h"
+#include "oamr/dry_contact.h"
+#include "oamr/loop_gate.h"
 
 #include <stdint.h>
 
@@ -21,7 +26,12 @@
  * section 7.5.1, SB45 on, SB44/SB46/SB3/SB4 off). UM2407 gives no accuracy for
  * that clock and the ST-LINK has to be powered (not the 3V3-only supply, UM2407
  * section 7.4). TODO(Evans): measure the MCO frequency error against the CAN
- * oscillator tolerance before relying on 500/250 kbit/s on a robot. */
+ * oscillator tolerance before relying on 500/250 kbit/s on a robot.
+ *
+ * Bench item (clock not changed in Phase 1): scope the 8 MHz on the robot's
+ * own power with the ST-LINK USB unplugged. If it disappears, the board's own
+ * 8 MHz crystal is fitted instead, and that needs an .ioc change from HSE
+ * bypass to crystal (CubeMX/hardware TODO(Evans), docs/hardware/stm32h723). */
 #define OAMR_HSE_HZ UINT32_C(8000000)
 #define OAMR_PLL1_DIVM UINT32_C(2)
 #define OAMR_PLL1_DIVN UINT32_C(96)
@@ -67,7 +77,7 @@ _Static_assert(OAMR_PCLK1_HZ == UINT32_C(48000000), "PCLK1 is 48 MHz");
 #define OAMR_FDCAN2_PRESCALER UINT32_C(12)
 #define OAMR_FDCAN2_SEG1 UINT32_C(13)
 #define OAMR_FDCAN2_SEG2 UINT32_C(2)
-/* FDCAN3: CTL-017 lift node, 500 kbit/s, same timing as FDCAN1. */
+/* FDCAN3: lift node, 500 kbit/s, same timing as FDCAN1. */
 #define OAMR_FDCAN3_BITRATE_BPS UINT32_C(500000)
 #define OAMR_FDCAN3_PRESCALER UINT32_C(6)
 #define OAMR_FDCAN3_SEG1 UINT32_C(13)
@@ -169,9 +179,11 @@ _Static_assert(OAMR_IWDG_TIMEOUT_NOMINAL_MS == OAMR_IWDG_TIMEOUT_MS, "IWDG nomin
 _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BUDGET_MS,
                "the shortest IWDG timeout is at least twice the stall budget");
 
-/* ---- Voltage sense: A (always-on bus) and M (soft-start node) ------------ */
+/* ---- Voltage sense: A (battery side of the GX) and M (between the GX and the AF26) ---- */
 
-/* Each input is a 47 kohm / 3.9 kohm divider: ratio 3.9 / 50.9 = 0.07662. */
+/* Each input is a 47 kohm / 3.9 kohm divider: ratio 3.9 / 50.9 = 0.076621. At
+ * 32 V the ADC pin sees 32 x 3.9 / 50.9 = 2.452 V (code 48692 of 65535); the
+ * converter full scale of 3.3 V is 43.07 V at the input. */
 #define OAMR_SENSE_R_TOP_OHM UINT32_C(47000)
 #define OAMR_SENSE_R_BOTTOM_OHM UINT32_C(3900)
 /* VREF+ is the VDDA/VREFP net (UM2407 Rev 6 Table 18, CN7 pin 6); R37 must be
@@ -180,15 +192,148 @@ _Static_assert(OAMR_IWDG_TIMEOUT_MIN_MS >= UINT32_C(2) * OAMR_MAIN_LOOP_STALL_BU
 #define OAMR_ADC_VREF_MV UINT32_C(3300)
 #define OAMR_ADC_RESOLUTION_BITS UINT8_C(16)
 
-/* Reference values for the 8S LiFePO4 pack, used as named parameters and to
- * check headroom; none is a protection limit. */
+/* Hardware, not firmware. TODO(Evans): each input has a small RC filter and a
+ * clamp to 3.3 V on the board; the values and parts are not stated here and
+ * none is assumed. The filter capacitor matters for accuracy: the divider
+ * looks like 3.6 kohm to the converter, and DS13313 Rev 5 Table 80 gives a
+ * maximum external input impedance of 170 ohm for 16-bit conversions (10 LSB
+ * tolerance) with a 4 pF internal sample capacitor, so the capacitor has to
+ * supply the sampling charge. */
+
+/* Reference values for the 8S LiFePO4 pack, used to check headroom; none is a
+ * protection limit. TODO(Evans): confirm the pack figures. */
 #define OAMR_SENSE_PACK_EMPTY_MV UINT32_C(20000)
 #define OAMR_SENSE_CHARGER_CV_MV UINT32_C(27600)
 #define OAMR_SENSE_PACK_FULL_MV UINT32_C(29200)
-/* Start-sequence thresholds. TODO(Evans): they come from the Stage 1 rev C
- * rule (A at least 23 V before RESET, M and B below 1 V at rest) and have not
- * been re-confirmed for the current stop design. */
-#define OAMR_SENSE_A_START_MIN_MV UINT32_C(23000)
-#define OAMR_SENSE_M_DISCHARGED_MAX_MV UINT32_C(1000)
+
+/* Contactor state is inferred in a later phase from A and M only: there is no
+ * feedback contact. M below this value means every contactor is open (Evans,
+ * 16 Dec). */
+#define OAMR_SENSE_M_ALL_OPEN_MAX_MV UINT32_C(1000)
+/* M close to A means the GX is closed. TODO(Evans): the allowed difference
+ * |A - M| is not decided. 0 means "not decided": the later phase must refuse
+ * to report "closed" while it is 0. */
+#define OAMR_SENSE_M_CLOSE_TO_A_DIFF_MV UINT32_C(0)
+
+/* How A and M are sampled. One ADC1 regular sequence converts A (rank 1,
+ * ADC1_INP15 on PA3) and then M (rank 2, ADC1_INP10 on PC0) back to back, one
+ * conversion apart, started by software; the sequence is repeated
+ * OAMR_SENSE_AVG_SAMPLES times and each channel is averaged
+ * (oamr_adc_average). The two values of one reading therefore come from the
+ * same short window, not from two different loop passes.
+ *
+ * ADC clock: the AHB clock divided by 4, 24 MHz (ADC_CLOCK_SYNC_PCLK_DIV4);
+ * DS13313 Table 80 allows up to 25 MHz with BOOST = 10 and the HAL selects the
+ * boost setting from the clock. Sampling time: the longest the converter
+ * offers, 810.5 cycles (DS13313 Table 80, tS), because the source is 3.6 kohm
+ * and the filter capacitor is not known yet. Conversion time at 16 bits is
+ * tS + 0.5 + N/2 = 819 cycles (Table 80, tCONV) = 34.1 us. */
+#define OAMR_ADC_CLOCK_HZ (OAMR_HCLK_HZ / UINT32_C(4))
+#define OAMR_ADC_CONVERSION_CYCLES UINT32_C(819)
+#define OAMR_ADC_CONVERSION_NS \
+    ((OAMR_ADC_CONVERSION_CYCLES * UINT32_C(1000000)) / (OAMR_ADC_CLOCK_HZ / UINT32_C(1000)))
+#define OAMR_SENSE_CHANNELS UINT32_C(2)
+/* N, the number of sequences averaged per reading. 16 is a power of two that
+ * cuts uncorrelated converter noise by 4 (2 bits) and costs 32 conversions =
+ * 1.09 ms. One code is 0.66 mV at the input (43.07 V / 65536), so averaging
+ * matters at the 1 V and few-volt thresholds, not for the 20-29 V range.
+ * TODO(Evans): tune on the bench with the real filter and wiring. */
+#define OAMR_SENSE_AVG_SAMPLES UINT32_C(16)
+#define OAMR_SENSE_WINDOW_US \
+    ((OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS * OAMR_ADC_CONVERSION_NS) / UINT32_C(1000))
+/* One reading every 20 ms (the 50 Hz loop of the drive), and a reading older
+ * than three periods counts as not fresh. */
+#define OAMR_SENSE_PERIOD_MS UINT32_C(20)
+#define OAMR_SENSE_MAX_AGE_MS UINT32_C(60)
+/* Longest wait for one conversion; a sequence that exceeds it is abandoned. */
+#define OAMR_SENSE_CONVERSION_TIMEOUT_MS UINT32_C(2)
+
+_Static_assert(OAMR_ADC_CLOCK_HZ == UINT32_C(24000000), "ADC clock is 24 MHz");
+_Static_assert(OAMR_ADC_CLOCK_HZ <= UINT32_C(25000000), "ADC clock within the BOOST = 10 limit of DS13313 Table 80");
+_Static_assert(OAMR_ADC_CONVERSION_NS == UINT32_C(34125), "conversion time is 34.1 us");
+_Static_assert(OAMR_SENSE_AVG_SAMPLES >= UINT32_C(1) && OAMR_SENSE_AVG_SAMPLES <= OAMR_ADC_AVERAGE_MAX_SAMPLES,
+               "the sample count is within the averaging limit");
+_Static_assert(OAMR_SENSE_WINDOW_US == UINT32_C(1092), "one reading takes 1.09 ms");
+_Static_assert(OAMR_SENSE_WINDOW_US < OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(1000),
+               "one reading fits in the main-loop stall budget");
+_Static_assert(OAMR_SENSE_CONVERSION_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS,
+               "one failed conversion cannot use up the stall budget");
+_Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_TIMEOUT_MIN_MS, "a stale reading is noticed before the watchdog period ends");
+_Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the open threshold is far below the pack range");
+
+/* ---- CYCLE and MAKE outputs ---------------------------------------------- */
+
+/* Plain push-pull GPIO outputs, active high, low at reset and at every
+ * watchdog trip (oamr_board_pins.h, OAMR_BOARD_OUTPUT_TABLE). They drive a
+ * DIN-rail module with a 3.3 V logic input.
+ * TODO(Evans): the module, its input current and the drive requirement are not
+ * chosen; no part is named and no current is assumed.
+ * Hardware: an external pull-down is fitted on each output (value
+ * TODO(Evans)); the internal pull-down (30-50 kohm, DS13313 Table 51, RPD) is
+ * enabled in addition while the pin is an input. */
+#define OAMR_CYCLE_MAKE_ACTIVE_LEVEL UINT32_C(1)
+
+/* ---- E-stop buttons and RESET: dry contacts, no isolation ---------------- */
+
+/* The two E-stop buttons (STOP_CH1_IN, STOP_CH2_IN) and RESET (RESET_DIAG_IN)
+ * are read through spare dry contact blocks wired straight to GPIO with
+ * pull-ups to 3.3 V. A closed contact pulls the pin low. Hardware: external
+ * pull-ups of 4.7 to 10 kohm to 3.3 V plus a small RC on each input (values
+ * TODO(Evans)); the internal pull-up (30-50 kohm, RPU) is enabled in addition
+ * and is not the only pull-up.
+ *
+ * TODO(Evans): the contact sense (NO or NC) of each block. It is not known
+ * whether the spare blocks fit the buttons at all. UNSET fails to the safe
+ * side: an E-stop reads as pressed and RESET as not pressed (dry_contact.h).
+ * For the E-stops an NC block is the safe choice (a broken wire reads as
+ * pressed). */
+#define OAMR_STOP_CH1_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
+#define OAMR_STOP_CH2_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
+#define OAMR_RESET_CONTACT_SENSE OAMR_CONTACT_SENSE_UNSET
+
+/* Debounce: a level is accepted after it has been the same on every sample for
+ * this long. 10 ms for the stops (a pushbutton contact block settles in a few
+ * milliseconds; a longer time delays a stop indication) and 30 ms for RESET
+ * (nothing is lost by waiting). No datasheet value is used: TODO(Evans) check
+ * the bounce of the fitted blocks with a scope. A pass that finds the
+ * previous sample older than OAMR_INPUT_MAX_SAMPLE_GAP_US throws the state
+ * back to unknown; the gap is above the stall budget so a normal pass never
+ * does that. */
+#define OAMR_STOP_INPUT_STABLE_US UINT32_C(10000)
+#define OAMR_RESET_INPUT_STABLE_US UINT32_C(30000)
+#define OAMR_INPUT_MAX_SAMPLE_GAP_US UINT32_C(50000)
+
+_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_STOP_INPUT_STABLE_US, "gap is longer than the stable time");
+_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_RESET_INPUT_STABLE_US, "gap is longer than the stable time");
+_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(1000),
+               "a pass within the stall budget never counts as a gap");
+_Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_TIMEOUT_MIN_MS * UINT32_C(1000),
+               "a gap is noticed before the watchdog trips");
+
+/* ---- Main loop ------------------------------------------------------------ */
+
+/* The watchdog is refreshed at the end of a pass only if every check in this
+ * set ran and passed in that pass (oamr_loop_gate). The communication check is
+ * added when the serial and CAN service exists. */
+#define OAMR_LOOP_REQUIRED_CHECKS \
+    ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS | (uint32_t)OAMR_LOOP_CHECK_SENSE)
+
+/* ---- micro-ROS transport: the single selection point ---------------------- */
+
+/* Phase 1 implements no transport. This is the one place that names which
+ * transport micro-ROS will use; the transport sits behind one adapter, so
+ * switching it touches this value and that adapter, never the core.
+ *   USART3_VCP  bench: USART3 (PD8/PD9) through the ST-LINK virtual COM port
+ *   USB_CDC     robot: the H723's own USB OTG port, CDC class (pins PA11/PA12
+ *               and the other USB pins are reserved and free)
+ *   ETHERNET    only once its hard fault is fixed
+ * The ST-LINK USB is bench-only. */
+#define OAMR_TRANSPORT_USART3_VCP 1
+#define OAMR_TRANSPORT_USB_CDC 2
+#define OAMR_TRANSPORT_ETHERNET 3
+#define OAMR_MICROROS_TRANSPORT OAMR_TRANSPORT_USART3_VCP
+
+_Static_assert(OAMR_MICROROS_TRANSPORT >= OAMR_TRANSPORT_USART3_VCP && OAMR_MICROROS_TRANSPORT <= OAMR_TRANSPORT_ETHERNET,
+               "the transport selection names a known transport");
 
 #endif /* OAMR_BOARD_CONFIG_H */
