@@ -24,6 +24,7 @@
 /* USER CODE BEGIN Includes */
 #include "board_boot.h"
 #include "board_clock.h"
+#include "board_debug.h"
 #include "board_loop.h"
 #include "board_watchdog.h"
 #include "oamr_board_config.h"
@@ -154,6 +155,7 @@ int main(void)
   {
     Error_Handler();
   }
+  board_debug_mark_init_start(); /* Debug build only */
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -208,6 +210,7 @@ int main(void)
   /* End of init: switch the watchdog from the boot period to the 100 ms run
    * period and refresh once. If the update does not complete, nothing is
    * refreshed and the boot period resets the board. */
+  board_debug_mark_init_end(); /* Debug build only */
   if (!board_watchdog_switch_to_run())
   {
     Error_Handler();

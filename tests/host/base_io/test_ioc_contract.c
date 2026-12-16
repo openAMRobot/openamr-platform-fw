@@ -422,6 +422,17 @@ static void test_watchdog_starts_after_hal_init_and_switches_before_the_loop(voi
         CHECK(loop_init < to_run && to_run < forever);
         CHECK(strstr(to_run, "Error_Handler();") != NULL && strstr(to_run, "Error_Handler();") < forever);
     }
+    /* The Debug build records the init time between the start and the switch (no-ops in Release). */
+    {
+        const char *m_start = strstr(main_text, "board_debug_mark_init_start();");
+        const char *m_end = strstr(main_text, "board_debug_mark_init_end();");
+
+        CHECK(m_start != NULL && m_end != NULL && start != NULL && to_run != NULL);
+        if (m_start && m_end && start && to_run) {
+            CHECK(start < m_start && m_start < clock);
+            CHECK(loop_init < m_end && m_end < to_run);
+        }
+    }
     /* The generated function does nothing once the watchdog has been started; the guard is in USER CODE. */
     CHECK(fn != NULL);
     if (fn != NULL) {
@@ -530,6 +541,9 @@ static void test_reset_cause_log_and_debug_stall_hook(void)
         CHECK(strstr(dbg, "#ifdef DEBUG") < strstr(dbg, "board_debug_stall_request"));
         CHECK(strstr(dbg, "#else") != NULL && strstr(dbg, "#else") > strstr(dbg, "board_debug_poll(void)"));
         CHECK(strstr(dbgh, "#define board_debug_poll() ((void)0)") != NULL);
+        CHECK(strstr(dbgh, "#define board_debug_mark_init_start() ((void)0)") != NULL);
+        CHECK(strstr(dbgh, "#define board_debug_mark_init_end() ((void)0)") != NULL);
+        CHECK(strstr(dbg, "board_debug_init_time_ms") != NULL && strstr(dbg, "board_debug_init_time_ms") > strstr(dbg, "#ifdef DEBUG"));
         CHECK(strstr(dbgh, "#ifdef DEBUG") != NULL && strstr(dbgh, "#ifdef DEBUG") < strstr(dbgh, "#define board_debug_poll()"));
         /* The hook runs at the start of a pass, before any check, so a stall also withholds the refresh. */
         CHECK(begin != NULL && poll != NULL && clk != NULL && begin < poll && poll < clk);
