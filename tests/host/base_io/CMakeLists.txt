@@ -69,6 +69,18 @@ oamr_add_base_io_test(test_dry_contact)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
 oamr_add_base_io_test(test_board_config)
+oamr_add_base_io_test(test_clock_config)
+# The same file again for the 25 MHz source: the header's static asserts and the
+# selected-source checks then run for it too.
+add_executable(test_clock_config_x3 test_clock_config.c)
+target_include_directories(test_clock_config_x3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_clock_config_x3 PRIVATE oamr_base_io m)
+target_compile_definitions(test_clock_config_x3 PRIVATE OAMR_HSE_SOURCE=OAMR_HSE_SOURCE_X3_25MHZ)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_clock_config_x3 PRIVATE -Wall -Wextra -Werror -Wconversion -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_clock_config_x3 COMMAND test_clock_config_x3)
 oamr_add_base_io_test(test_ioc_contract)
 target_compile_definitions(test_ioc_contract PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"

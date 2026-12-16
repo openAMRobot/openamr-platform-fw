@@ -22,30 +22,23 @@
 
 /* ---- Clock tree: OpenAMRobot.ioc RCC.* and SystemClock_Config() ---------- */
 
-/* HSE is the 8 MHz MCO of the on-board ST-LINK in bypass mode (UM2407 Rev 6
- * section 7.5.1, SB45 on, SB44/SB46/SB3/SB4 off). UM2407 gives no accuracy for
+/* The clock source (HSE), PLL1 dividers and the derived SYSCLK, HCLK and PCLK1
+ * are in oamr_clock_config.h, with the choice between the 8 MHz ST-LINK MCO
+ * (default) and the 25 MHz crystal X3 (OAMR_HSE_SOURCE). Everything below that
+ * depends on a clock reads the derived values from there.
+ *
+ * Default source, UM2407 Rev 6 section 7.5.1: the 8 MHz MCO of the ST-LINK in
+ * bypass mode (SB45 on, SB44/SB46/SB3/SB4 off). UM2407 gives no accuracy for
  * that clock and the ST-LINK has to be powered (not the 3V3-only supply, UM2407
  * section 7.4). TODO(Evans): measure the MCO frequency error against the CAN
  * oscillator tolerance before relying on 500/250 kbit/s on a robot.
  *
- * Bench item (clock not changed in Phase 1): scope the 8 MHz on the robot's
- * own power with the ST-LINK USB unplugged. If it disappears, the board's own
- * 8 MHz crystal is fitted instead, and that needs an .ioc change from HSE
- * bypass to crystal (CubeMX/hardware TODO(Evans), docs/hardware/stm32h723). */
-#define OAMR_HSE_HZ UINT32_C(8000000)
-#define OAMR_PLL1_DIVM UINT32_C(2)
-#define OAMR_PLL1_DIVN UINT32_C(96)
-#define OAMR_PLL1_DIVP UINT32_C(2)
-#define OAMR_PLL1_DIVQ UINT32_C(8)
-#define OAMR_PLL1_VCO_HZ ((OAMR_HSE_HZ / OAMR_PLL1_DIVM) * OAMR_PLL1_DIVN)
-#define OAMR_SYSCLK_HZ (OAMR_PLL1_VCO_HZ / OAMR_PLL1_DIVP)
-#define OAMR_HCLK_HZ (OAMR_SYSCLK_HZ / UINT32_C(2))  /* HPRE /2 */
-#define OAMR_PCLK1_HZ (OAMR_HCLK_HZ / UINT32_C(2))   /* D2PPRE1 /2 */
-
-_Static_assert(OAMR_PLL1_VCO_HZ == UINT32_C(384000000), "PLL1 VCO is 384 MHz");
-_Static_assert(OAMR_SYSCLK_HZ == UINT32_C(192000000), "SYSCLK is 192 MHz");
-_Static_assert(OAMR_HCLK_HZ == UINT32_C(96000000), "HCLK is 96 MHz");
-_Static_assert(OAMR_PCLK1_HZ == UINT32_C(48000000), "PCLK1 is 48 MHz");
+ * First power-up item: scope the 8 MHz on the robot's own power with the
+ * ST-LINK USB unplugged. If it disappears, HSE has no source on the board as
+ * delivered (the crystal X3 is not provided, UM2407 section 7.5.1) and the
+ * 25 MHz option X3 is the way to a robot that runs without the ST-LINK
+ * (hardware TODO(Evans), docs/hardware/stm32h723/clock-source-x3.md). */
+#include "oamr_clock_config.h"
 
 /* ---- FDCAN bit timing --------------------------------------------------- */
 

@@ -23,6 +23,13 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "Release-X3",
+            "inherits": "Release",
+            "cacheVariables": {
+                "OAMR_HSE_SOURCE": "X3_25MHZ"
+            }
         }
     ],
     "buildPresets": [
@@ -33,6 +40,10 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Release-X3",
+            "configurePreset": "Release-X3"
         }
     ]
 }

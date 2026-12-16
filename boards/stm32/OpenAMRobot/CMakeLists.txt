@@ -31,6 +31,20 @@ message("Build type: " ${CMAKE_BUILD_TYPE})
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
+# Clock source of the board: empty keeps the default of Config/oamr_clock_config.h
+# (the 8 MHz ST-LINK MCO). X3_25MHZ builds for the 25 MHz crystal X3 (hardware
+# change, docs/hardware/stm32h723/clock-source-x3.md). Applies to the HAL too,
+# which reads HSE_VALUE from the same header, so it is set before any target.
+set(OAMR_HSE_SOURCE "" CACHE STRING "HSE source: empty (default, STLINK_MCO_8MHZ) or X3_25MHZ")
+set_property(CACHE OAMR_HSE_SOURCE PROPERTY STRINGS "" STLINK_MCO_8MHZ X3_25MHZ)
+if(OAMR_HSE_SOURCE)
+    if(NOT OAMR_HSE_SOURCE MATCHES "^(STLINK_MCO_8MHZ|X3_25MHZ)$")
+        message(FATAL_ERROR "OAMR_HSE_SOURCE must be empty, STLINK_MCO_8MHZ or X3_25MHZ, not '${OAMR_HSE_SOURCE}'")
+    endif()
+    add_compile_definitions(OAMR_HSE_SOURCE=OAMR_HSE_SOURCE_${OAMR_HSE_SOURCE})
+    message(STATUS "HSE source: ${OAMR_HSE_SOURCE}")
+endif()
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 

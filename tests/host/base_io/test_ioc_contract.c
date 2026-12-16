@@ -25,6 +25,11 @@
 #error "OAMR_BOARD_DIR must name boards/stm32/OpenAMRobot with a trailing slash"
 #endif
 
+/* The .ioc holds the default clock source only (the 25 MHz option is a CubeMX item). */
+#if OAMR_HSE_SOURCE != OAMR_HSE_SOURCE_STLINK_MCO_8MHZ
+#error "test_ioc_contract compares the .ioc with the default clock source; build it without OAMR_HSE_SOURCE"
+#endif
+
 typedef struct {
     char port;
     unsigned int pin;
@@ -292,6 +297,14 @@ static void test_clock_tree_matches_header(void)
     CHECK(ioc_num("RCC.DIVM1") == OAMR_PLL1_DIVM);
     CHECK(ioc_num("RCC.DIVN1") == OAMR_PLL1_DIVN);
     CHECK(ioc_num("RCC.DIVQ1") == OAMR_PLL1_DIVQ);
+    CHECK(ioc_num("RCC.PLLFRACN") == OAMR_PLL1_FRACN);
+    CHECK(ioc_num("RCC.VCOInput1Freq_Value") == OAMR_PLL1_VCI_HZ);
+    CHECK(ioc_num("RCC.VCO1OutputFreq_Value") == OAMR_PLL1_VCO_HZ);
+    CHECK(ioc_num("RCC.DIVP1Freq_Value") == OAMR_SYSCLK_HZ);
+    /* Source of the HSE: bypass (an external clock) for the default option, which is the 8 MHz ST-LINK MCO. */
+    CHECK(OAMR_HSE_BYPASS == 1u);
+    CHECK(ioc_is("PH0-OSC_IN.Mode", "HSE-External-Clock-Source"));
+    CHECK(ioc_is("PH0-OSC_IN.Signal", "RCC_OSC_IN"));
     CHECK(ioc_is("RCC.SYSCLKSource", "RCC_SYSCLKSOURCE_PLLCLK"));
     CHECK(ioc_num("RCC.SYSCLKFreq_VALUE") == OAMR_SYSCLK_HZ);
     CHECK(ioc_is("RCC.HPRE", "RCC_HCLK_DIV2"));
@@ -778,10 +791,19 @@ static void test_main_c_matches_header(void)
     CHECK(main_c_has("hfdcan3.Init.NominalPrescaler = %lu;", OAMR_FDCAN3_PRESCALER));
     CHECK(main_c_has("hfdcan1.Init.NominalTimeSeg1 = %lu;", OAMR_FDCAN1_SEG1));
     CHECK(main_c_has("hfdcan2.Init.NominalTimeSeg2 = %lu;", OAMR_FDCAN2_SEG2));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLM = %lu;", OAMR_PLL1_DIVM));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLN = %lu;", OAMR_PLL1_DIVN));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLQ = %lu;", OAMR_PLL1_DIVQ));
-    CHECK(strstr(main_text, "RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;") != NULL);
+    /* SystemClock_Config() takes every clock number from oamr_clock_config.h (the HSE source is a build option),
+     * so the values are checked against the .ioc through the header (test_clock_tree_matches_header), and here
+     * that main.c really uses the header's names. */
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLM = OAMR_PLL1_DIVM;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLN = OAMR_PLL1_DIVN;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLP = OAMR_PLL1_DIVP;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLQ = OAMR_PLL1_DIVQ;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLR = OAMR_PLL1_DIVR;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLFRACN = OAMR_PLL1_FRACN;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLRGE = OAMR_HAL_PLL1_VCI_RANGE;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.HSEState = OAMR_HAL_HSE_STATE;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;") != NULL);
+    CHECK(strstr(main_text, "#include \"board_clock_hal.h\"") != NULL);
     /* No part of the application glue of later phases is linked into this image. */
     CHECK(strstr(main_text, "HAL_FDCAN_Start") == NULL);
     CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);

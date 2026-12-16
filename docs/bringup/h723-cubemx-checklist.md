@@ -76,7 +76,7 @@ PD10, PG7 (USB), PA13, PA14, PA15, PB3, PB4 (debug).
 | Item | Expected |
 |---|---|
 | TIM13 | prescaler **95**, period 65535: 96 MHz / 96 = 1 MHz, wrap 65.536 ms. The only timer (no encoder timers) |
-| PLL1, buses | HSE 8 MHz bypass, PLL1 M2 N96 P2 Q8, SYSCLK 192 MHz, HCLK 96 MHz, PCLK1 48 MHz, FDCAN kernel clock PLL1 Q 48 MHz |
+| PLL1, buses (the .ioc holds the **default** clock source) | HSE 8 MHz bypass (the ST-LINK MCO), PLL1 M2 N96 P2 Q8 R2, SYSCLK 192 MHz, HCLK 96 MHz, PCLK1 48 MHz, FDCAN kernel clock PLL1 Q 48 MHz. The 25 MHz crystal is a build option, see "HSE source" below |
 | FDCAN | FDCAN1 prescaler 6, FDCAN2 prescaler 12, FDCAN3 prescaler 6, seg1 13, seg2 2 |
 
 ### Debug trace: SWO on PB3 (to enable)
@@ -91,12 +91,40 @@ ETH stays in the .ioc (RMII mode and its pins). `MX_ETH_Init` stays in the gener
 generated function, and returns at once while `OAMR_ETH_ENABLE` is 0 (USER CODE ETH_Init 0). Nothing
 starts the MAC.
 
-### HSE (only if the bench says so)
+### HSE source: the 25 MHz crystal X3 is a build option
 
-The clock is the 8 MHz MCO of the ST-LINK (HSE bypass). If the bench shows it disappears without the
-ST-LINK, the board's own 8 MHz crystal is fitted: HSE becomes "Crystal/Ceramic Resonator" (PH0 and
-PH1), `RCC_HSE_BYPASS` becomes `RCC_HSE_ON` in `SystemClock_Config`, and the solder bridges change per
-UM2407 section 7.5.1. Do not change it before the bench.
+The .ioc holds the default source: the 8 MHz MCO of the ST-LINK (PH0 as "External clock source",
+`RCC.HSE_VALUE=8000000`, PLL1 M2 N96 P2 Q8). The 25 MHz option is selected at build time
+(`OAMR_HSE_SOURCE`, preset `Release-X3`) and needs **no** .ioc change to build. Its numbers, the hardware
+change (SB3 and SB4 on, C69 and C70 5.6 pF, SB45 off) and the PLL arithmetic are in
+`docs/hardware/stm32h723/clock-source-x3.md`.
+
+CubeMX **regenerates** `SystemClock_Config()` from the .ioc and `stm32h7xx_hal_conf.h` from its template, which
+puts the literal default values back. After every regeneration:
+
+1. In `SystemClock_Config()` the eight clock lines must read (names from `oamr_clock_config.h` and
+   `board_clock_hal.h`): `HSEState = OAMR_HAL_HSE_STATE`, `PLLM = OAMR_PLL1_DIVM`, `PLLN = OAMR_PLL1_DIVN`,
+   `PLLP = OAMR_PLL1_DIVP`, `PLLQ = OAMR_PLL1_DIVQ`, `PLLR = OAMR_PLL1_DIVR`, `PLLRGE = OAMR_HAL_PLL1_VCI_RANGE`,
+   `PLLFRACN = OAMR_PLL1_FRACN`. CubeMX writes `RCC_HSE_BYPASS`, `2`, `96`, `2`, `8`, `2`,
+   `RCC_PLL1VCIRANGE_2`, `0` there. `test_ioc_contract` fails if main.c does not use the macro names.
+2. `main.c` keeps `#include "board_clock_hal.h"` in USER CODE Includes.
+3. `stm32h7xx_hal_conf.h`: the `HSE_VALUE` block must again take its value from `oamr_clock_config.h`
+   (`#include "../../Config/oamr_clock_config.h"` and `#define HSE_VALUE (OAMR_HSE_HZ)`). If CubeMX puts
+   `8000000UL` back, the default build is unaffected (same value) but the `Release-X3` build stops at a
+   `_Static_assert` in `board_clock_hal.h`.
+
+**To switch to the 25 MHz crystal X3 in the .ioc** (when the owner decides to make it the default, or only to
+see the numbers in CubeMX): in RCC set HSE to "Crystal/Ceramic Resonator" (PH0 and PH1 become RCC_OSC_IN and
+RCC_OSC_OUT), set the HSE input frequency to 25 MHz (`RCC.HSE_VALUE=25000000`), then in the Clock
+Configuration tab PLL1: source HSE, DIVM1 25, DIVN1 384, DIVP1 2, DIVQ1 8, DIVR1 2, input range 1 to 2 MHz
+(PLL1RGE 00), VCO wide range. Check that SYSCLK is 192 MHz and the FDCAN clock 48 MHz. CubeMX may warn
+about the 1 MHz PLL input: DS13313 Rev 5 Table 39 gives 2 MHz as the minimum PLL input clock (RM0468 allows
+1 MHz; the detail and the fractional alternative are in `clock-source-x3.md`). The exact string that CubeMX
+writes for the crystal mode of PH0 was not seen here and is not guessed. Then make X3 the default in
+`oamr_clock_config.h` (`OAMR_HSE_SOURCE`) and update the expectations in `test_ioc_contract` (it reads the
+default source: HSE bypass, DIVM1, DIVN1, VCO, PH0 mode) in the same commit. The ST-LINK MCO option then
+needs SB45 on and X3 off again (UM2407 section 7.5.1). Do not change the .ioc before the owner has
+decided (platform-fw issue #67).
 
 ## 2. Hand edits to compare after a regeneration
 
@@ -107,7 +135,7 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 
 | Section | Content |
 |---|---|
-| Includes | `board_boot.h`, `board_clock.h`, `board_debug.h`, `board_loop.h`, `board_watchdog.h`, `oamr_board_config.h` |
+| Includes | `board_boot.h`, `board_clock.h`, `board_clock_hal.h`, `board_debug.h`, `board_loop.h`, `board_watchdog.h`, `oamr_board_config.h` |
 | 1 (start of `main`) | `board_boot_capture_reset_cause()`, `board_boot_safe_outputs()` |
 | Init (after `HAL_Init`) | `board_watchdog_freeze_in_debug()`, `board_watchdog_start_boot()` (else `Error_Handler`), `board_debug_mark_init_start()` |
 | 2 | the pin-map exceptions (`HAL_GPIO_DeInit` of PA0, PC12, PF7, PE1, and PE1 as output), `board_clock_init()`, `board_loop_init()`, `board_debug_mark_init_end()`, `board_watchdog_switch_to_run()` (else `Error_Handler`) |
@@ -124,6 +152,7 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 | call order | `MX_UART5_Init`, `MX_ADC1_Init`, `MX_IWDG1_Init` |
 | `MX_GPIO_Init` | the pull-down on PG0/PG1, `GPIO_MODE_IT_RISING_FALLING` with pull-up on PD14, PD15, PF3, PG12, the output-level write for PG0/PG1, and the two `HAL_NVIC_EnableIRQ` for EXTI3 and EXTI15_10 |
 | `MX_IWDG1_Init` | prescaler 8, reload 399, window 4095 (the run values) |
+| `SystemClock_Config` | the eight clock lines use the `OAMR_*` macro names (section 1, "HSE source"); everything else is CubeMX's: LDO supply, voltage scale 2, `RCC_PLLSOURCE_HSE`, `RCC_PLL1VCOWIDE`, HPRE /2, APB /2, `FLASH_LATENCY_1` |
 
 ### Carried from fw6 in the generated style, without USER CODE markers
 
@@ -139,11 +168,11 @@ started at 1 MHz; the DMA1 stream 0 and 1 interrupts; USART3 115200 8N1 on PD8/P
 | Core/Src/stm32h7xx_hal_msp.c | `HAL_ADC_MspInit` and `HAL_ADC_MspDeInit` (ADC12 clock, PA3 and PC0 analog) | before the ETH MSP |
 | Core/Inc/main.h | the `*_Pin`, `*_GPIO_Port`, `*_EXTI_IRQn` defines for the new pins, `extern ADC_HandleTypeDef hadc1` | Private defines, and USER CODE EFP |
 | Core/Inc/stm32h7xx_it.h | prototypes for the two EXTI handlers | |
-| Core/Inc/stm32h7xx_hal_conf.h | `HAL_ADC_MODULE_ENABLED` and `HAL_IWDG_MODULE_ENABLED` | module list |
+| Core/Inc/stm32h7xx_hal_conf.h | `HAL_ADC_MODULE_ENABLED` and `HAL_IWDG_MODULE_ENABLED`; the `HSE_VALUE` block that includes `oamr_clock_config.h` | module list; oscillator values |
 | cmake/stm32cubemx/CMakeLists.txt | `stm32h7xx_hal_adc.c`, `stm32h7xx_hal_adc_ex.c`, `stm32h7xx_hal_iwdg.c` | driver source list |
 | Drivers/STM32H7xx_HAL_Driver | the ADC, ADC-ex, LL-ADC and IWDG driver files, from tag v1.11.6 | blob ids are in the commit messages |
 | OpenAMRobot.ioc | hand-written: `IWDG1.*`, `ADC1.*` (including the `\#` escaped keys), the pin entries for PG0, PG1, PD14, PD15, PF3, PG12, PA3, PC0, the two NVIC lines, `Mcu.IP22`, `Mcu.Pin45..52`, `Mcu.IPNb`, `Mcu.PinsNb`, `TIM13.Prescaler`, the function order | compare after CubeMX saves the file |
-| CMakeLists.txt (board) | the board port sources and include paths (`App/Src/*.c`, the portable modules, `Config`) | not touched by CubeMX |
+| CMakeLists.txt, CMakePresets.json (board) | the board port sources and include paths (`App/Src/*.c`, the portable modules, `Config`); the `OAMR_HSE_SOURCE` cache variable and the `Release-X3` preset | not touched by CubeMX |
 
 The board code under `App/` and the config headers under `Config/` are not generated and are not
 touched by CubeMX.

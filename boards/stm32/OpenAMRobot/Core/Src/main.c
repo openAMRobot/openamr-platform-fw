@@ -24,6 +24,7 @@
 /* USER CODE BEGIN Includes */
 #include "board_boot.h"
 #include "board_clock.h"
+#include "board_clock_hal.h"
 #include "board_debug.h"
 #include "board_loop.h"
 #include "board_watchdog.h"
@@ -254,17 +255,17 @@ void SystemClock_Config(void)
   * in the RCC_OscInitTypeDef structure.
   */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-  RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;
+  RCC_OscInitStruct.HSEState = OAMR_HAL_HSE_STATE;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 2;
-  RCC_OscInitStruct.PLL.PLLN = 96;
-  RCC_OscInitStruct.PLL.PLLP = 2;
-  RCC_OscInitStruct.PLL.PLLQ = 8;
-  RCC_OscInitStruct.PLL.PLLR = 2;
-  RCC_OscInitStruct.PLL.PLLRGE = RCC_PLL1VCIRANGE_2;
+  RCC_OscInitStruct.PLL.PLLM = OAMR_PLL1_DIVM;
+  RCC_OscInitStruct.PLL.PLLN = OAMR_PLL1_DIVN;
+  RCC_OscInitStruct.PLL.PLLP = OAMR_PLL1_DIVP;
+  RCC_OscInitStruct.PLL.PLLQ = OAMR_PLL1_DIVQ;
+  RCC_OscInitStruct.PLL.PLLR = OAMR_PLL1_DIVR;
+  RCC_OscInitStruct.PLL.PLLRGE = OAMR_HAL_PLL1_VCI_RANGE;
   RCC_OscInitStruct.PLL.PLLVCOSEL = RCC_PLL1VCOWIDE;
-  RCC_OscInitStruct.PLL.PLLFRACN = 0;
+  RCC_OscInitStruct.PLL.PLLFRACN = OAMR_PLL1_FRACN;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
