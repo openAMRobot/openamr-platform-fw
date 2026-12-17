@@ -53,7 +53,7 @@ def build_and_run_dump(repo, hse_source="", cc=None):
 
 
 def parse_dump(text):
-    board = {"outputs": [], "inputs": []}
+    board = {"outputs": [], "inputs": [], "adc": []}
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -65,6 +65,11 @@ def parse_dump(text):
         elif key == "input":
             name, port, pin, pull, exti = value.split(",")
             board["inputs"].append({"name": name, "port": port, "pin": int(pin), "pull": int(pull), "exti": int(exti)})
+        elif key == "adc":
+            name, port, pin, rank, channel = value.split(",")
+            board["adc"].append({"name": name, "port": port, "pin": int(pin), "rank": int(rank), "channel": int(channel)})
+        elif key == "sense":
+            board["sense"] = dict(zip(("r_top", "r_bottom", "vref_mv", "bits"), (int(v) for v in value.split(","))))
         elif key == "pll1":
             board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
         elif key in ("hse_source",):

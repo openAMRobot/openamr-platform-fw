@@ -62,6 +62,7 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The debounced Y32 input and its test come when the pin is approved |
 | USART3 Bytes Reach The Receive Ring Buffer | 100 bytes of a test pattern are written into USART3 with the model's own input (`sysbus.usart3 WriteChar`, queued by the model and delivered at the baud rate the firmware set); through the ELF symbols `uart_rx` and `rx_storage`: head 100, tail 0, received 100, overflow 0, no overrun, framing, noise or parity count, and the 100 bytes in the ring are the bytes sent, in order. The firmware has no hook for it |
 | A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes | 1500 bytes into the 1024-byte ring that nothing reads: 1024 kept (the first 1024 sent, unchanged), overflow 476, no UART error |
+| A Battery Voltage Set On The Model ADC Is Read Back Within One Code | Renode 1.17.1 has a real ADC model for the H7 (`STM32H7_ADC`, `adc1` at 0x40022000, one RESD voltage source per channel, value = round(mV / Vref x (2^bits - 1)) at the resolution the firmware programs): **no custom model was needed**. The test sets the model's channel 15 (PA3, A) to what the 47 k / 3.9 k divider gives for 20, 24, 29, 29.2 and 0 V at the battery input (`sysbus.adc1 SetVoltage <microvolts at the pin> 15`), waits some 20 ms reading periods and reads the firmware's averaged `board_sense_t.a_mv` (the `latest` symbol): within one 12-bit code at the input (10.5 mV; the observed errors are 6, 10, 3, 3 and 0 mV), not saturated, no conversion failure, and the reading time advances. It checks the scaling and the averaging path, not the converter (the model has no noise) |
 
 Negative controls (run locally; each is an image built from the same tree with one change, run through the same
 suite): the 25 MHz image on the 8 MHz platform fails the clock and watchdog-rate tests; an image that sets PG0
@@ -81,7 +82,7 @@ one frame fails the silence test.
 | FDCAN: no bit timing, no acknowledgement, no arbitration, no clock calibration unit (a tagged CCFG only), no error counters | a frame is accepted when it is written; bit rate, wiring and bus-off are first power-up items | MCAN model on the shared message RAM, as upstream; the silence test counts frames |
 | GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; an external pull-down on PG0 and PG1 is not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
 | EXTI event mask registers (EMR) not implemented | warnings in the log | none needed |
-| ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A reads 0 unless a voltage is set; no analog behaviour | ADC against a meter is a first power-up item |
+| ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A reads 0 unless a voltage is set; no noise, no settling, no sampling-time effect, no clamp | the test sets A explicitly; ADC against a meter is a first power-up item |
 | Option bytes (IWDG1_HW, TCM_AXI_SHARED, boot address) not modelled; the flash controller has the H743 register set; no flash timing or ECC | | the platform is the **factory-default** device (64 KB ITCM, 320 KB AXI; boot at 0x08000000, VTOR via `InitVectorTableOffset`); the first power-up checklist reads the option bytes |
 | DBGMCU is plain memory | the debugger freeze of the watchdog has no effect | first power-up step 7 |
 | Unmodelled but present on the chip: GPIOJ and K, TIM23 and TIM24, UART9, USART10, OCTOSPI, Ethernet MAC, USB, LTDC, SDMMC, HSEM, system memory | accesses are logged | none; the image does not touch them (Ethernet init is off: `OAMR_ETH_ENABLE` is 0) |
@@ -101,6 +102,8 @@ peer must decide again.
   configured period when the loop stops.
 - Nothing is sent on the CAN buses at boot, by a monitor that is shown to see frames.
 - The EXTI line of the IMU INT1 input reaches the CPU and its edges are counted.
+- A voltage set on the model's ADC channel of A is read back by the firmware, scaled through the divider and averaged, within
+  one 12-bit code.
 - Bytes written into USART3 arrive in the receive ring buffer through the RXNE interrupt, in order; a burst larger than the
   ring is counted as an overflow and never overwrites unread bytes. (The model does not produce framing, noise or parity
   errors, and an overrun only if the interrupt is too slow; the error handling is host-tested, `test_uart_rx`.)

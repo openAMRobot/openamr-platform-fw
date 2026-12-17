@@ -32,6 +32,12 @@ int main(void)
     (void)printf("lsi_nominal_hz=%lu\n", (unsigned long)OAMR_LSI_NOMINAL_HZ);
     (void)printf("stall_budget_ms=%lu\n", (unsigned long)OAMR_MAIN_LOOP_STALL_BUDGET_MS);
     (void)printf("transport_rx_ring_bytes=%lu\n", (unsigned long)OAMR_TRANSPORT_RX_RING_BYTES);
+    (void)printf("sense=%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_SENSE_R_TOP_OHM, (unsigned long)OAMR_SENSE_R_BOTTOM_OHM,
+                 (unsigned long)OAMR_ADC_VREF_MV, (unsigned long)OAMR_ADC_RESOLUTION_BITS);
+#define OAMR_X_ADC(name, port, pin, rank, ch, sig) \
+    (void)printf("adc=%s,%c,%u,%u,%u\n", name, port, (unsigned)(pin), (unsigned)(rank), (unsigned)(ch));
+    OAMR_BOARD_ADC_TABLE(OAMR_X_ADC)
+#undef OAMR_X_ADC
 #define OAMR_X_OUT(name, port, pin, inactive, pull_down, sig) \
     (void)printf("output=%s,%c,%u,%u,%u\n", name, port, (unsigned)(pin), (unsigned)(inactive), (unsigned)(pull_down));
     OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)

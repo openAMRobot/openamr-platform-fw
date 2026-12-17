@@ -19,7 +19,8 @@ The Renode boot tests (`tests/renode/robot/oamr_boot.robot`) run the Release ELF
 loop is reached with SYSCLK 192 MHz and a 1 ms HAL tick; the reserved outputs PG0 and PG1 never go high from the first
 instruction, also not through a watchdog reset, and every other output ends at its inactive level; IWDG1 holds the
 configured 100 ms setting and resets the machine about 100 ms after the last refresh; no frame is sent on any FDCAN
-bus at boot; EXTI edges of the IMU INT1 line are counted. A model does not see wiring, real clocks, supply behaviour or
+bus at boot; EXTI edges of the IMU INT1 line are counted; bytes written into USART3 reach the receive ring buffer; a voltage set on the model ADC
+channel of A (20, 24, 29 V) is read back within one 12-bit code. A model does not see wiring, real clocks, supply behaviour or
 analog values, so none of the steps below is skipped because of it. Where a step repeats something Renode did, the
 step says what the hardware adds.
 

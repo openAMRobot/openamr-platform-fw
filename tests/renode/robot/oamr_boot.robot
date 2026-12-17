@@ -43,6 +43,10 @@ ${SENSE_STRUCT_SIZE}    32
 ${SENSE_TIME_AT}        8
 ${SENSE_A_MV_AT}        16
 ${SENSE_FAILURES_AT}    24
+# The reading of A is compared with the voltage set on the model within ADC_TOLERANCE_CODES 12-bit codes at the input
+# (the quantisation of the converter plus the rounding of the integer divider arithmetic); one code at the input is
+# (R_top + R_bottom) / R_bottom x Vref / (2^12 - 1).
+${ADC_TOLERANCE_CODES}  1
 # oamr_uart_rx_t (firmware/transport/include/oamr/uart_rx.h) as board_transport.c holds it in uart_rx: the ring (storage
 # pointer 0, mask 4, head 8, tail 12, overflow 16), then received 20, overrun 24, framing 28, noise 32, parity 36; 40 bytes.
 # The ring storage is the symbol rx_storage. The firmware has no Renode hook: the test reads these through the ELF.
@@ -166,6 +170,26 @@ Feed USART3
     ${lines}=    Evaluate    chr(10).join('sysbus.usart3 WriteChar %d' % ((i * 7 + 3) & 255) for i in range(${count})) + chr(10)
     Create File    ${OUT}/feed_usart3.resc    ${lines}
     Execute Script    ${OUT}/feed_usart3.resc
+
+Sense Field
+    [Arguments]    ${offset}
+    ${base}=    Symbol Address    latest
+    ${value}=    Read Word    ${{ ${base} + ${offset} }}
+    RETURN    ${value}
+
+Set Battery Voltage
+    [Documentation]    Sets the voltage at the battery input (millivolts) through the divider onto the model ADC channel
+    ...    of A (STM32H7_ADC, RESD voltage source of the channel, microvolts at the pin).
+    [Arguments]    ${input_mv}
+    ${sense}=    Set Variable    ${BOARD['sense']}
+    ${pin_uv}=    Evaluate    round(${input_mv} * 1000 * ${sense['r_bottom']} / (${sense['r_top']} + ${sense['r_bottom']}))
+    Execute Command    sysbus.adc1 SetVoltage ${pin_uv} ${BOARD['adc'][0]['channel']}
+    RETURN    ${pin_uv}
+
+ADC Code Size At The Input Mv
+    ${sense}=    Set Variable    ${BOARD['sense']}
+    ${mv}=    Evaluate    (${sense['r_top']} + ${sense['r_bottom']}) / ${sense['r_bottom']} * ${sense['vref_mv']} / (2 ** ${sense['bits']} - 1)
+    RETURN    ${mv}
 
 Board Input
     [Arguments]    ${name}
@@ -370,6 +394,34 @@ A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes
     ${got}=    Rx Ring Content    ${BOARD['transport_rx_ring_bytes']}
     ${want}=    Test Pattern    ${BOARD['transport_rx_ring_bytes']}
     Should Be Equal    ${got}    ${want}    a byte in the full ring was overwritten
+
+A Battery Voltage Set On The Model ADC Is Read Back Within One Code
+    [Documentation]    The test sets the voltage of the model's ADC1 channel of A (PA3, channel 15) to what the divider
+    ...    would give for 20, 24, 29 and 29.2 V at the battery input and for 0 V, and after a few reading periods
+    ...    (20 ms each) reads the averaged value of the firmware (`board_sense_t.a_mv` of the symbol `latest`): within
+    ...    ADC_TOLERANCE_CODES 12-bit codes of the set voltage, not saturated, and the reading time advances (the loop
+    ...    keeps converting). The firmware starts one conversion at a time, polls it, and averages 16 of them; the
+    ...    model has no noise, so this checks the scaling and the averaging path, not the converter.
+    Run To Main Loop
+    ${code_mv}=    ADC Code Size At The Input Mv
+    ${tolerance}=    Evaluate    ${ADC_TOLERANCE_CODES} * ${code_mv}
+    Log    one code at the input is ${code_mv} mV, tolerance ${tolerance} mV
+    FOR    ${input_mv}    IN    20000    24000    29000    29200    0
+        ${before}=    Last Sample Microseconds
+        ${pin_uv}=    Set Battery Voltage    ${input_mv}
+        Run For    0.1
+        ${after}=    Last Sample Microseconds
+        ${valid}=    Sense Field    0
+        ${reading}=    Sense Field    ${SENSE_A_MV_AT}
+        ${saturated}=    Sense Field    20
+        ${failures}=    Sense Field    ${SENSE_FAILURES_AT}
+        Log To Console    set ${input_mv} mV (${pin_uv} uV at the pin): read ${reading} mV
+        Should Be True    ${after} > ${before}    the loop did not take a new reading
+        Should Be Equal As Integers    ${{ ${valid} & 255 }}    1
+        Should Be Equal As Integers    ${{ ${saturated} & 255 }}    0    a reading in range is not saturated
+        Should Be Equal As Integers    ${failures}    0    a conversion failed
+        Should Be True    abs(${reading} - ${input_mv}) <= ${tolerance}    set ${input_mv} mV, read ${reading} mV
+    END
 
 PLL1 Fractional Divider Is Programmed In The RM0468 Order
     [Documentation]    RM0468 section 8.5.5, PLL initialization phase: FRACN is written, PLL1FRACEN is set (the 0 to 1
