@@ -46,13 +46,6 @@ board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, 
                                                   uint8_t node);
 
 /*
- * The one frame that stores the drive's settings (2010h:0, expedited download, 2 bytes), for the commissioning entry point only
- * (board_drive_commissioning_store). The frame guard above refuses it on every other path. The value is the drive's own store
- * command: TODO(Evans), not in any document of this repository. false for a null frame.
- */
-bool board_drive_store_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t value);
-
-/*
  * The named fault of the drive path now (BOARD_DRIVE_FAULT_NONE when there is none), from the backend and the board's own
  * counters: a configuration step that failed (by its reason), bus-off, a frame the guard refused, a full read-back cycle in
  * which an object was aborted (the abort code is in the pin report) or not answered, a drive that restarted after it had been

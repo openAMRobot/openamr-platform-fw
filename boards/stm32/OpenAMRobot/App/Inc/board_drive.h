@@ -2,7 +2,6 @@
 #ifndef BOARD_DRIVE_H
 #define BOARD_DRIVE_H
 
-#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -93,17 +92,6 @@ typedef struct {
 _Static_assert(sizeof(board_drive_record_t) == 128U, "the Renode tests read board_drive_record by offset");
 
 extern board_drive_record_t board_drive_record;
-
-/*
- * COMMISSIONING ONLY. Writes the drive's store object 2010h (its non-volatile memory) with the given value, once, when the drive is
- * configured, has no fault and is disabled. Nothing in the firmware calls this function: no boot path, no recovery path, no host
- * command (tests/host/base_io/test_image_rules.c fails if any source other than its own definition names it). It exists so that
- * storing the drive's settings is a separate act on explicit request, never a side effect; the first call belongs to a
- * commissioning build or a debugger session, after the owner has ruled what the drive's store command is (TODO(Evans)) and which
- * objects it keeps. The answer of the drive is not awaited. Returns false when it did not send.
- */
-bool board_drive_commissioning_store(uint16_t value);
-extern uint32_t board_drive_stores_2010h; /* how many times it sent: 0 in every image that is flashed */
 
 /* After the clock and FDCAN1 init; starts the bus and the configuration. */
 void board_drive_init(void);

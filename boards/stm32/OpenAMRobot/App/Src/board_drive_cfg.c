@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_drive_cfg.h"
 
-#include "oamr/co_sdo_download.h"
 #include "oamr_drive_config.h"
 
 #include <stddef.h>
@@ -124,11 +123,6 @@ board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, 
     }
   }
   return BOARD_DRIVE_FRAME_BLOCKED;
-}
-
-bool board_drive_store_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t value)
-{
-  return oamr_co_sdo_encode_download_expedited(node, 0x2010u, 0x00u, (uint32_t)value, 2u, frame);
 }
 
 board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, bool configured_once, bool bus_off,

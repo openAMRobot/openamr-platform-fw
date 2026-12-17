@@ -1,7 +1,7 @@
 # ZLAC8015D drive path on CAN1 (Phase 2, step 2.2 part A)
 
 Status: **part A of step 2.2 only: the drive is configured and read back, and stays disabled.** No controlword, no velocity
-target, no enable and no store (2010h) exists in the firmware at this step. Part B (the enable rules, the watchdogs, the speed and
+target, no enable and no store (2010h) exists in the firmware at any step. Part B (the enable rules, the watchdogs, the speed and
 deceleration limits, odometry, the Y32 stop within 50 ms) is not started. Everything in this document was run only in Renode
 against a model of the drive ([the model](../../guides/renode-h723.md#the-zlac8015d-model)), never on a drive.
 
@@ -120,20 +120,12 @@ pre-operational for node 1 and SDO requests to node 1 (uploads of any object; do
 value). Refused and counted: 2010h (the drive's store), 6040h (the controlword), 60FFh, RPDOs, SYNC, any other NMT command,
 extended and longer frames.
 
-## 7. The store object 2010h: design for the owner to confirm
+## 7. The store object 2010h: no firmware path
 
-- No boot, recovery or host-command path writes 2010h. Verified: the guard refuses it; the Renode model counts its writes (0 in
-  every boot test); the record counts attempts (`tx_store_2010h`, 0).
-- The store is a separate commissioning act, on explicit request only. The interface exists as `board_drive_commissioning_store(value)`
-  (`App/Src/board_drive.c`): it sends one write of 2010h:0 when the drive is configured, has no fault and is disabled, and counts it
-  (`board_drive_stores_2010h`). **Nothing calls it**: `tests/host/base_io/test_image_rules.c` fails if any image source other than
-  its declaration and definition names it, so the linker leaves it out of every flashed image (the Robot test checks that neither
-  symbol is in the ELF). A commissioning build or a debugger call is the only way to use it.
-- The value to write is the drive's own store command and is not in any document of this repository (the fw6 emulator treats 1 as
-  "save", CiA 301 uses the signature "save"): TODO(Evans). Which objects the drive keeps is also open. The drive's answer is not
-  awaited.
-- Alternative the owner may prefer: remove the function altogether and store by a bench tool. The cost of keeping it is one
-  function that is never linked.
+There is no firmware path to the drive's non-volatile memory. The guard refuses 2010h; no image source names the object except that
+refusal (a host test, `tests/host/base_io/test_image_rules.c`, scans the sources); the Renode model counts every write it receives to 2010h
+(0 in every boot test) and the record counts the guard's refusals (`tx_store_2010h`, 0). A one-time save of the settings is a written
+procedure for a person with a bench CAN tool: [zlac-manual-commissioning-store](../../bringup/zlac-manual-commissioning-store.md).
 
 ## 8. Open points that stay as named parameters
 

@@ -538,19 +538,6 @@ static void test_the_frame_guard(void) {
 #undef CLS
 }
 
-static void test_the_store_frame_is_the_one_the_guard_refuses(void) {
-  oamr_co_frame_t f;
-
-  reset();
-  CHECK(board_drive_store_frame(&f, NODE, 0x1234u));
-  CHECK(f.id == 0x600u + NODE && f.dlc == 8u && (f.data[0] & 0xE3u) == 0x23u);
-  CHECK(f.data[1] == 0x10u && f.data[2] == 0x20u && f.data[3] == 0x00u); /* 2010h:0 */
-  CHECK(f.data[4] == 0x34u && f.data[5] == 0x12u);
-  /* The guard refuses it on the boot path, whatever the entry list says. */
-  CHECK(board_drive_frame_class(&f, board_drive_extra_pins(&(uint8_t){0}), 11u, NODE) == BOARD_DRIVE_FRAME_BLOCKED_STORE_2010H);
-  CHECK(!board_drive_store_frame(NULL, NODE, 1u));
-}
-
 static void test_the_parameters_are_the_named_ones(void) {
   uint8_t ne = 0;
   const oamr_zlac_pin_t *x = board_drive_extra_pins(&ne);
@@ -591,7 +578,6 @@ int main(void) {
   RUN(test_a_slow_heartbeat_before_the_configuration_is_not_a_lost_drive);
   RUN(test_a_restart_of_the_drive_after_the_configuration_is_a_named_fault);
   RUN(test_the_frame_guard);
-  RUN(test_the_store_frame_is_the_one_the_guard_refuses);
   RUN(test_the_parameters_are_the_named_ones);
   return TEST_END();
 }

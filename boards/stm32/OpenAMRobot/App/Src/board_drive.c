@@ -10,7 +10,6 @@
 #include <string.h>
 
 board_drive_record_t board_drive_record;
-uint32_t board_drive_stores_2010h;
 
 static oamr_zlac_backend_t zlac;
 static bool started;
@@ -82,22 +81,6 @@ void board_drive_init(void)
   {
     started = true;
   }
-}
-
-bool board_drive_commissioning_store(uint16_t value)
-{
-  oamr_co_frame_t frame;
-
-  if (!started || board_drive_record.state != (uint32_t)BOARD_DRIVE_STATE_CONFIGURED_DISABLED || board_drive_record.fault != 0U)
-  {
-    return false;
-  }
-  if (!board_drive_store_frame(&frame, OAMR_ZLAC_NODE_ID, value) || !board_can1_send(NULL, &frame))
-  {
-    return false;
-  }
-  board_drive_stores_2010h++;
-  return true;
 }
 
 static void update_record(uint64_t now_us)

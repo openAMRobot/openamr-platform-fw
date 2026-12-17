@@ -61,7 +61,7 @@ Measured in those runs: the boot of a factory model writes exactly 21 objects (t
 | Control | Result |
 |---|---|
 | the 921600 image with 200 ms and 300/295 tested against the default expectations (no `OAMR_ZLAC_*` variables given to the test) | "The Drive Boot Record Holds The Settings In Use" fails: `comm_loss_ms: 200 != 250`, so a CMake setting that does not match fails the test |
-| a Release image that calls `board_drive_commissioning_store(1)` once when configured | "A Normal Boot Never Writes 2010h" fails (`1 != 0`: the model counted the write); the sequence test fails too (the drive's answer to the store disturbs the read-back); in the normal image neither the function nor its counter is in the ELF |
+| a Release image that calls `board_drive_commissioning_store(1)` once when configured (this function was removed after part A: there is no firmware path to 2010h) | "A Normal Boot Never Writes 2010h" fails (`1 != 0`: the model counted the write); the sequence test fails too (the drive's answer to the store disturbs the read-back); in the normal image neither the function nor its counter is in the ELF |
 | an out-of-range `OAMR_ZLAC_COMM_LOSS_MS` (199, 400), `OAMR_ZLAC_REGEN_3_DV` / `_4_DV` (100, 999, `28v`) | CMake refuses them; with the CMake check bypassed (the macro given directly to the compiler) `oamr_drive_config.h` stops with `#error` |
 | host tests of the board list: a wrong read-only object, a read abort, a write abort, a write not kept, a silent drive, a lost heartbeat at three periods, a drive restart, a slow heartbeat before the configuration | each names the expected fault (`test_board_drive_cfg`) |
 

@@ -711,10 +711,6 @@ A Normal Boot Never Writes 2010h
     Should Not Contain    ${log}    W2010
     Should Not Contain    ${log}    W6040
     Drive Record Should Be    tx_store_2010h    0
-    # The commissioning entry point that stores (board_drive_commissioning_store) is not called by anything: the linker left it, and its
-    # counter, out of the image altogether.
-    Should Not Contain    ${BOARD['symbols']}    board_drive_commissioning_store
-    Should Not Contain    ${BOARD['symbols']}    board_drive_stores_2010h
 
 Wrong Value Of A Read-Back Object Keeps The Drive Disabled
     [Documentation]    The drive holds a value that is not the expected one in an object the board only reads back (never writes): the boot stops
