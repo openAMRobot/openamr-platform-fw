@@ -5,7 +5,7 @@
 Compiles tools/renode/oamr_board_dump.c with the host C compiler against boards/stm32/OpenAMRobot/Config
 (the headers the firmware is built from), runs it, and writes into --out:
 
-  board.json            the numbers (clock source, PLL, watchdog, debounce times, outputs, inputs)
+  board.json            the numbers (clock source, PLL, watchdog, outputs, inputs)
   oamr_h723_board.repl  the platform for this build: tests/renode/platforms/stm32h723.repl plus the HSE
                         frequency of the clock source and a pin monitor wired to every discrete output of
                         the board table
@@ -67,8 +67,6 @@ def parse_dump(text):
             board["inputs"].append({"name": name, "port": port, "pin": int(pin), "pull": int(pull), "exti": int(exti)})
         elif key == "pll1":
             board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
-        elif key == "contact_sense":
-            board[key] = dict(item.split(":") for item in value.split(","))
         elif key in ("hse_source",):
             board[key] = value
         else:
@@ -138,7 +136,7 @@ def main(argv=None):
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
-                            for name, found in symbols.items() if name in ("debouncer", "board_loop_pass", "board_reset_log",
+                            for name, found in symbols.items() if name in ("latest", "board_loop_pass", "board_reset_log",
                                                                            "uwTick", "SystemCoreClock")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:

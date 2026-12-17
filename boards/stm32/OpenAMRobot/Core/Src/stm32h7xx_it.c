@@ -363,29 +363,13 @@ void FDCAN3_IT0_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles EXTI line3 interrupt (RESET_DIAG_IN, PF3).
-  */
-void EXTI3_IRQHandler(void)
-{
-  /* USER CODE BEGIN EXTI3_IRQn 0 */
-
-  /* USER CODE END EXTI3_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(RESET_DIAG_IN_Pin);
-  /* USER CODE BEGIN EXTI3_IRQn 1 */
-
-  /* USER CODE END EXTI3_IRQn 1 */
-}
-
-/**
-  * @brief This function handles EXTI lines 15 to 10 interrupts (PD14, PD15, PG12).
+  * @brief This function handles EXTI lines 15 to 10 interrupts (PG12, IMU INT1).
   */
 void EXTI15_10_IRQHandler(void)
 {
   /* USER CODE BEGIN EXTI15_10_IRQn 0 */
 
   /* USER CODE END EXTI15_10_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(STOP_CH1_IN_Pin);
-  HAL_GPIO_EXTI_IRQHandler(STOP_CH2_IN_Pin);
   HAL_GPIO_EXTI_IRQHandler(IMU_INT1_IN_Pin);
   /* USER CODE BEGIN EXTI15_10_IRQn 1 */
 

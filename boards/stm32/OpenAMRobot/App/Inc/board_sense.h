@@ -10,26 +10,22 @@ extern "C" {
 #endif
 
 /*
- * The A and M voltage sense (ADC1, 16 bit). One reading is OAMR_SENSE_AVG_SAMPLES
- * repeats of one regular sequence, A (rank 1) then M (rank 2), started by
- * software; each channel is averaged (oamr_adc_average) and scaled through the
- * 47 kohm / 3.9 kohm divider. A and M of one reading come from the same window
- * of about 1.1 ms, one conversion (34 us) apart within each sequence.
+ * The A voltage sense: the battery voltage on PA3 (ADC1_INP15), for diagnostics and as a backup for FW-6
+ * (Architecture E, 7.17-K; not a safety input). One reading is OAMR_SENSE_AVG_SAMPLES software-started
+ * single conversions of one channel, 12 bit, polled for the end of each conversion (no DMA, no continuous mode,
+ * no interrupt), averaged in firmware (oamr_adc_average) and scaled through the 47 kohm / 3.9 kohm divider.
  *
- * board_sense_sample() waits for each conversion at most
- * OAMR_SENSE_CONVERSION_TIMEOUT_MS and gives up at the first failure, so it
- * can never take more than the sequence time plus one timeout. A failed call
- * leaves the previous reading in place (its time is not refreshed, so it goes
- * stale) and counts a failure.
+ * board_sense_sample() waits for each conversion at most OAMR_SENSE_CONVERSION_TIMEOUT_MS and gives up at the
+ * first failure, so it can never take more than the conversion time of the whole reading plus one timeout. A
+ * failed call leaves the previous reading in place (its time is not refreshed, so it goes stale) and counts a
+ * failure.
  */
 typedef struct
 {
   bool valid;             /* a reading has been taken since boot */
   uint64_t time_us;       /* boot-relative time of the end of the last good reading */
   uint32_t a_mv;          /* input voltage at A, millivolts */
-  uint32_t m_mv;          /* input voltage at M, millivolts */
   bool a_saturated;       /* a sample was at converter full scale: the value is a lower bound */
-  bool m_saturated;
   uint32_t failures;      /* failed readings since boot */
 } board_sense_t;
 

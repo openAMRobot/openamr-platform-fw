@@ -30,13 +30,7 @@ int main(void)
     (void)printf("iwdg_run_timeout_ms=%lu\n", (unsigned long)OAMR_IWDG_RUN_TIMEOUT_MS);
     (void)printf("iwdg_boot_timeout_ms=%lu\n", (unsigned long)OAMR_IWDG_BOOT_TIMEOUT_MS);
     (void)printf("lsi_nominal_hz=%lu\n", (unsigned long)OAMR_LSI_NOMINAL_HZ);
-    (void)printf("stop_stable_us=%lu\n", (unsigned long)OAMR_STOP_INPUT_STABLE_US);
-    (void)printf("reset_stable_us=%lu\n", (unsigned long)OAMR_RESET_INPUT_STABLE_US);
     (void)printf("stall_budget_ms=%lu\n", (unsigned long)OAMR_MAIN_LOOP_STALL_BUDGET_MS);
-    (void)printf("contact_sense=stop1:%s,stop2:%s,reset:%s\n",
-                 OAMR_STOP_CH1_CONTACT_SENSE == OAMR_CONTACT_SENSE_NC ? "NC" : "NO",
-                 OAMR_STOP_CH2_CONTACT_SENSE == OAMR_CONTACT_SENSE_NC ? "NC" : "NO",
-                 OAMR_RESET_CONTACT_SENSE == OAMR_CONTACT_SENSE_NC ? "NC" : "NO");
 #define OAMR_X_OUT(name, port, pin, inactive, pull_down, sig) \
     (void)printf("output=%s,%c,%u,%u,%u\n", name, port, (unsigned)(pin), (unsigned)(inactive), (unsigned)(pull_down));
     OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)

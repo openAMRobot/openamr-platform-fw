@@ -30,7 +30,6 @@ add_library(oamr_base_io STATIC
     ${REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${REPO_ROOT}/firmware/safety_io/src/loop_gate.c
-    ${REPO_ROOT}/firmware/safety_io/src/dry_contact.c
     ${REPO_ROOT}/firmware/safety_io/src/debounce.c
     ${REPO_ROOT}/firmware/safety_io/src/iwdg_timing.c
     ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/stm32h7_reset_flags.c
@@ -65,7 +64,6 @@ oamr_add_base_io_test(test_adc_average)
 oamr_add_base_io_test(test_output_safe_state)
 oamr_add_base_io_test(test_reset_cause)
 oamr_add_base_io_test(test_loop_gate)
-oamr_add_base_io_test(test_dry_contact)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
 oamr_add_base_io_test(test_board_config)

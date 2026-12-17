@@ -2,17 +2,17 @@
 
 Branch `feat/h723-base-port`, based on the draft PR #95 head `64b5848`. This phase gives the
 NUCLEO-H723ZG a board port that starts safely, reports why it started, keeps a wrap-safe
-64-bit clock, reads the stop and RESET inputs, samples the A and M voltages and supervises its
+64-bit clock, samples the A battery voltage and supervises its
 own boot and main loop with a watchdog (500 ms boot period, 100 ms run period). It does not start CAN, any UART or the drive and does not initialise Ethernet,
 and it implements neither micro-ROS nor USB. The approved pins are in
-[phase1-pins](../hardware/stm32h723/phase1-pins.md).
+[phase2-pins](../hardware/stm32h723/phase2-pins.md).
 
 ## 1. Layers (I8 rule)
 
 | Layer | Where | Rule |
 |---|---|---|
 | Core | `firmware/drive_core`, `firmware/common`, `firmware/drive` (the one core of PR #95) | **Not changed by this branch.** Portable C11, no HAL, no tick, no stack. |
-| Portable base I/O modules | `firmware/timebase` (`tick_clock`), `firmware/safety_io` (`output_safe_state`, `reset_cause`, `debounce`, `dry_contact`, `loop_gate`, `iwdg_timing`), `firmware/battery_monitor` (`adc_divider`, `adc_average`) | New. They include only each other and `firmware/common/include/oamr/status.h`. The board hands them raw values or function pointers. |
+| Portable base I/O modules | `firmware/timebase` (`tick_clock`), `firmware/safety_io` (`output_safe_state`, `reset_cause`, `debounce`, `loop_gate`, `iwdg_timing`), `firmware/battery_monitor` (`adc_divider`, `adc_average`) | New. They include only each other and `firmware/common/include/oamr/status.h`. The board hands them raw values or function pointers. |
 | Board port | `boards/stm32/OpenAMRobot/App` (`board_boot`, `board_clock`, `board_io`, `board_sense`, `board_loop`, `board_watchdog`, `board_debug`, `stm32h7_reset_flags`) and the generated `Core/` | Clocks, GPIO, ADC1, IWDG, TIM13. The only code that touches registers. |
 | Board configuration | `boards/stm32/OpenAMRobot/Config/oamr_board_config.h`, `oamr_board_pins.h` | Pins, scaling, thresholds, timeouts, the transport selection. Plain C, no HAL include. |
 | Tests | `tests/host/base_io` (ASan + UBSan), `tools/ci` | Host tests plus the .ioc contract test. |
@@ -24,8 +24,8 @@ one value and one adapter. No file under `firmware/` names a board, pin, timer o
 ## 2. What the image does
 
 1. `main()` records the reset cause (RCC_RSR read once, then RMVF; logged in `board_reset_log`), then
-   applies the output table, before `HAL_Init()`: every output gets its inactive level (CYCLE and
-   MAKE first become inputs with the internal pull-down), then becomes a push-pull output.
+   applies the output table, before `HAL_Init()`: every output gets its inactive level (the reserved
+   outputs PG0 and PG1 first become inputs with the internal pull-down), then becomes a push-pull output.
 2. `HAL_Init()`, then **the watchdog starts** with the 500 ms boot period, before the clock tree,
    PWR, UART, ADC and FDCAN init. Nothing refreshes it during init.
 3. The generated init runs: clock tree, GPIO (outputs, EXTI inputs), TIM13 (started),
@@ -33,15 +33,15 @@ one value and one adapter. No file under `firmware/` names a board, pin, timer o
    initialised**: `OAMR_ETH_ENABLE` is 0), ADC1 (initialised and calibrated). The generated
    `MX_IWDG1_Init` is a no-op, the watchdog is already running.
 4. Just before the main loop the watchdog **switches to the 100 ms run period** and is refreshed once.
-5. The main loop runs `board_loop_pass()`: clock, stop/RESET inputs (debounced), the A/M reading
+5. The main loop runs `board_loop_pass()`: clock, the A reading
    when due (every 20 ms), and then, as the last step, the watchdog refresh if every check of
    the pass passed. Nothing else runs.
 
 Outputs at boot (all inactive): MB7060 triggers PE2, PE3, PG2, PG3 low; IMU chip select PE11
-high; LD2 (PE1) low; CYCLE (PG0) and MAKE (PG1) low with the internal pull-down on. Each gets
+high; LD2 (PE1) low; the reserved outputs PG0 and PG1 low with the internal pull-down on. Each gets
 its level in the data register first and becomes a push-pull output only afterwards. Until the
 boot code runs, and again during every watchdog reset, the pins are not driven (analog reset state,
-RM0468 section 11.3.1), so an external pull-down on CYCLE and MAKE (hardware, value TODO(Evans))
+RM0468 section 11.3.1), so an external pull-down on PG0 and PG1 (hardware, value TODO(Evans))
 keeps those loads off then. A hang anywhere in init now ends in a watchdog reset with the outputs
 low through it.
 
@@ -137,7 +137,7 @@ live only in `oamr_board_config.h`. This is a hand edit to compare after a CubeM
 **Refresh placement.** The refresh is called from exactly one place, the last statement of
 `board_loop_pass()` in `App/Src/board_loop.c`, thread mode, run period only (`board_watchdog_refresh`
 refuses, and counts a violation, in the boot period and from an interrupt). The pass first runs every
-check and reports each to `oamr_loop_gate`: the clock produced a time, the inputs were read, the A/M
+check and reports each to `oamr_loop_gate`: the clock produced a time, the A
 reading is younger than 60 ms. The gate allows the refresh only if every required check ran and
 passed. A stalled or failing pass therefore ends in a reset like a hung loop. `test_ioc_contract`
 checks the order in the source. In the Debug build only, `board_debug_stall_request` (set from a
@@ -149,10 +149,10 @@ BORRSTF; RM0468 Table 52). The decoder picks the most specific: IWDG1, WWDG1, lo
 security, software, power-on, brown-out, pin. The portable interface is
 `oamr_reset_record_capture`.
 
-**Voltage sense.** See the pin assignments, section 3.4: one ADC1 regular sequence A then M at 12 bits,
-16 samples averaged (code 4095 full scale), 47 kohm / 3.9 kohm dividers (32 V is 2.452 V at the pin),
-100 nF at each ADC pin, parameters for the 1 V all-open threshold, the A - M value for MAKE
-(placeholder 1000 mV) and the precharge timeout (placeholder, no automatic retry).
+**Voltage sense.** See the pin assignments, section 6: one software-started, polled ADC1 conversion of A (the
+battery voltage) at 12 bits, 16 conversions averaged in firmware (code 4095 full scale), 47 kohm / 3.9 kohm divider
+(32 V is 2.452 V at the pin), 100 nF at the ADC pin. Architecture E (7.17-K) removed the M input, the contact inputs
+and the contactor outputs of the earlier design.
 
 ## 4. Debug and transport
 
@@ -257,9 +257,9 @@ full list of expected settings and of every hand edit, with file and USER CODE s
 - **UART TX exceptions** (PA0, PC12, PF7, PE1) are unchanged from #95 and still sit in
   `USER CODE BEGIN 2`.
 - **Pin-map correction**: PE2 is CN10 pin 25 (D31) (pin assignments, section 2).
-- **A/M front end**: the 3.6 kohm divider is far above the 170 ohm external impedance of DS13313
-  Table 80; the 100 nF X7R at each ADC pin supplies the sampling charge (decided hardware, see the pin
-  assignments, section 3.4).
+- **A front end**: the 3.6 kohm divider is far above the 170 ohm external impedance of DS13313
+  Table 80; the 100 nF X7R at the ADC pin supplies the sampling charge (decided hardware, see the pin
+  assignments, section 6).
 
 ## 9. Verification
 
@@ -280,5 +280,5 @@ python3 ../../../tools/ci/check_fdcan_config.py
 Host tests are not hardware tests. Nothing here has been flashed. The static memory and
 .ioc checks are source and map inspection. Reset-state behaviour of the pins, the ST-LINK MCO
 accuracy, the FDCAN calibration-unit default, the IWDG timing, the watchdog freeze in the
-debugger, the ADC readings with the real filter and the contact-block bounce have not been
+debugger and the ADC readings with the real filter have not been
 measured on hardware.

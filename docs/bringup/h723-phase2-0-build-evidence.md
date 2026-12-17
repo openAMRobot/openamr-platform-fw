@@ -1,5 +1,7 @@
 # H723 base controller, Phase 2 step 2.0: build, Renode and CI evidence
 
+> **Historical record.** The signal names, test names and commit subjects below are those of the commits at the time. Architecture E (7.17-K) later removed the contact inputs, the M input and the contactor parameters and renamed PG0 and PG1; the present pins are in docs/hardware/stm32h723/phase2-pins.md.
+
 Build, host-test, Renode and CI evidence only. **Nothing has been flashed or powered**, and the Renode
 model is not hardware evidence (docs/guides/renode-h723.md says what it does and does not prove).
 

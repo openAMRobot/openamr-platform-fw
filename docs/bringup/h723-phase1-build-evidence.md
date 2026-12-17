@@ -1,5 +1,7 @@
 # H723 base port, Phase 1: build and test evidence
 
+> **Historical record.** The signal names, test names and commit subjects below are those of the commits at the time. Architecture E (7.17-K) later removed the contact inputs, the M input and the contactor parameters and renamed PG0 and PG1; the present pins are in docs/hardware/stm32h723/phase2-pins.md.
+
 **Build and host-test evidence only. Nothing has been flashed or powered.** Host tests and
 compilation do not prove pin, timing, watchdog or reset behaviour on hardware. The bench steps are in
 [h723-first-power-up-checklist](h723-first-power-up-checklist.md).

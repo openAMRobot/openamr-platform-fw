@@ -37,19 +37,12 @@ ${IWDG_PR}               ${0x58004804}
 ${IWDG_RLR}              ${0x58004808}
 ${GPIOG_IDR}             ${0x58021810}
 ${GPIOG_ODR}             ${0x58021814}
-# oamr_debounce_t (firmware/safety_io/include/oamr/debounce.h) as board_io.c holds it: debouncer[3], 48 bytes each.
-# The tests read only fields whose place does not depend on the size the compiler gives the enum (the Arm
-# bare-metal compiler packs it into one byte): stable_us at 0, max_gap_us at 4, the low byte of state at 8,
-# last_sample_us at 24. Their places are checked against the configured stable times in the first test, and the
-# object size against the ELF in the suite setup. oamr_debounce_state_t: UNKNOWN 0, LOW 1, HIGH 2.
-${DEBOUNCE_UNKNOWN}      0
-${DEBOUNCE_LOW}          1
-${DEBOUNCE_HIGH}         2
-${DEBOUNCER_STRIDE}      48
-${DEBOUNCER_STABLE_AT}   0
-${DEBOUNCER_GAP_AT}      4
-${DEBOUNCER_STATE_AT}    8
-${DEBOUNCER_LAST_SAMPLE_AT}    24
+# board_sense_t (App/Inc/board_sense.h) as board_sense.c holds it in the symbol latest: valid at 0, time_us (64 bit) at 8,
+# a_mv at 16, a_saturated at 20, failures at 24; 32 bytes (the size is checked against the ELF in the suite setup).
+${SENSE_STRUCT_SIZE}    32
+${SENSE_TIME_AT}        8
+${SENSE_A_MV_AT}        16
+${SENSE_FAILURES_AT}    24
 
 *** Keywords ***
 Prepare Board
@@ -66,8 +59,8 @@ Prepare Board
     Log To Console    \nELF ${ELF}\nSHA-256 ${sha}\nHSE source ${board['hse_source']} (${board['hse_hz']} Hz)
     Set Suite Metadata    ELF SHA-256    ${sha}
     Set Suite Metadata    HSE source    ${board['hse_source']}
-    Should Be Equal As Integers    ${board['symbols']['debouncer']['size']}    144
-    ...    msg=debouncer is no longer three 48-byte objects: the tests read its state field by offset
+    Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
+    ...    msg=board_sense_t has changed size: the tests read its fields by offset
 
 Clock Tolerance Percent
     [Documentation]    0 for an image whose PLL has no fractional part; FRACN_MODEL_TOLERANCE_PERCENT otherwise, after
@@ -117,12 +110,12 @@ Run For
 
 Run To Main Loop
     [Documentation]    Runs in 1 ms steps of virtual time until the first pass of the main loop has stamped a
-    ...    sample time into the debouncer of STOP_CH1_IN (oamr_debounce_t.last_sample_us, found by symbol in the
-    ...    ELF; the clock never returns 0): that is board_loop_pass running with its TIM13 clock, and no hook in
-    ...    the firmware. Fails if that takes longer than BOOT_LIMIT. Returns the virtual time in seconds.
+    ...    time into the A reading (board_sense_t.time_us of the symbol latest, found in the ELF; the clock never
+    ...    returns 0): that is board_loop_pass running with its TIM13 clock and the ADC read to the end, and no hook
+    ...    in the firmware. Fails if that takes longer than BOOT_LIMIT. Returns the virtual time in seconds.
     FOR    ${step}    IN RANGE    1    ${{ int(${BOOT_LIMIT} * 1000) + 1 }}
         Run For    0.001
-        ${sampled}=    Last Sample Microseconds    0
+        ${sampled}=    Last Sample Microseconds
         IF    ${sampled} > 0    BREAK
     END
     Should Be True    ${sampled} > 0    the main loop did not start within ${BOOT_LIMIT} s of virtual time
@@ -130,30 +123,10 @@ Run To Main Loop
     RETURN    ${now}
 
 Last Sample Microseconds
-    [Arguments]    ${input_index}
-    ${low}=    Debouncer Field    ${input_index}    ${DEBOUNCER_LAST_SAMPLE_AT}
-    ${high}=    Debouncer Field    ${input_index}    ${{ ${DEBOUNCER_LAST_SAMPLE_AT} + 4 }}
+    ${base}=    Symbol Address    latest
+    ${low}=    Read Word    ${{ ${base} + ${SENSE_TIME_AT} }}
+    ${high}=    Read Word    ${{ ${base} + ${SENSE_TIME_AT} + 4 }}
     RETURN    ${{ ${high} * 4294967296 + ${low} }}
-
-Debouncer Field
-    [Arguments]    ${input_index}    ${offset}
-    ${base}=    Symbol Address    debouncer
-    ${word}=    Read Word    ${{ ${base} + ${offset} + ${input_index} * ${DEBOUNCER_STRIDE} }}
-    RETURN    ${word}
-
-Debounced State
-    [Arguments]    ${input_index}
-    ${word}=    Debouncer Field    ${input_index}    ${DEBOUNCER_STATE_AT}
-    RETURN    ${{ ${word} & 0xFF }}
-
-Debounced States Should Be
-    [Arguments]    ${stop1}    ${stop2}    ${reset}
-    ${s1}=    Debounced State    0
-    ${s2}=    Debounced State    1
-    ${s3}=    Debounced State    2
-    Should Be Equal As Integers    ${s1}    ${stop1}    STOP_CH1_IN state
-    Should Be Equal As Integers    ${s2}    ${stop2}    STOP_CH2_IN state
-    Should Be Equal As Integers    ${s3}    ${reset}    RESET_DIAG_IN state
 
 Board Input
     [Arguments]    ${name}
@@ -162,20 +135,13 @@ Board Input
     END
     Fail    no input ${name} in the board table
 
-Set Contact
+Set Input Pin
     [Arguments]    ${name}    ${level}
     ${input}=    Board Input    ${name}
     Execute Command    sysbus.gpioPort${input['port']} OnGPIO ${input['pin']} ${level}
 
-Set Healthy Contacts
-    [Documentation]    Renode applies no pull-ups, so the test sets every level itself. Healthy: both NC E-stops
-    ...    released and wired (input low), RESET not pressed (NO contact, input pulled up: high).
-    Set Contact    STOP_CH1_IN    false
-    Set Contact    STOP_CH2_IN    false
-    Set Contact    RESET_DIAG_IN    true
-
-Cycle And Make Never Went High
-    FOR    ${name}    IN    CYCLE_OUT    MAKE_OUT
+Reserved Outputs Never Went High
+    FOR    ${name}    IN    RESERVED_OUT_PG0    RESERVED_OUT_PG1
         ${index}=    Evaluate    [i for i, o in enumerate($BOARD['outputs']) if o['name'] == $name][0]
         ${rising}=    Monitor Number    pins RisingEdges ${index}
         ${level}=    Monitor Number    pins Level ${index}
@@ -210,23 +176,14 @@ Release Image Reaches The Main Loop At The Right Clock
     ${ticks}=    Evaluate    ${tick1} - ${tick0}
     Log    virtual ${elapsed_ms} ms, HAL ticks ${ticks}
     Should Be True    abs(${ticks} - ${elapsed_ms}) <= 2    HAL tick is not 1 ms of virtual time: the clock tree and the HSE of the platform disagree
-    # The loop keeps running: its own TIM13 microsecond clock (the last sample time of the debouncer) follows virtual time.
-    ${last_us}=    Last Sample Microseconds    0
+    # The loop keeps running: its own TIM13 microsecond clock (the time of the last A reading, one every 20 ms) follows virtual time.
+    ${last_us}=    Last Sample Microseconds
     ${now_us}=    Evaluate    round(${t1} * 1000000)
     Log    last sample ${last_us} us, virtual time ${now_us} us
     Should Be True    0 <= ${now_us} - ${last_us} <= 50000    the main loop is not sampling in step with virtual time
-    # The debouncer layout the other tests rely on: the configured stable times sit where they are read.
-    ${stop_stable}=    Debouncer Field    0    ${DEBOUNCER_STABLE_AT}
-    ${stop2_stable}=    Debouncer Field    1    ${DEBOUNCER_STABLE_AT}
-    ${reset_stable}=    Debouncer Field    2    ${DEBOUNCER_STABLE_AT}
-    ${gap}=    Debouncer Field    0    ${DEBOUNCER_GAP_AT}
-    Should Be Equal As Integers    ${stop_stable}    ${BOARD['stop_stable_us']}
-    Should Be Equal As Integers    ${stop2_stable}    ${BOARD['stop_stable_us']}
-    Should Be Equal As Integers    ${reset_stable}    ${BOARD['reset_stable_us']}
-    Should Be True    ${gap} > ${reset_stable}
 
 Outputs Stay Inactive From Reset Into The Main Loop
-    [Documentation]    CYCLE (PG0) and MAKE (PG1) never go high from the first instruction, through init and
+    [Documentation]    The reserved outputs PG0 and PG1 never go high from the first instruction, through init and
     ...    half a second of main loop; every other output ends at its inactive level.
     Run To Main Loop
     Run For    0.5
@@ -242,10 +199,10 @@ Outputs Stay Inactive From Reset Into The Main Loop
             Should Be Equal As Integers    ${falling}    0    ${output['name']} went low again
         END
     END
-    ${cycle}=    Output Pin Name    CYCLE_OUT
-    ${make}=    Output Pin Name    MAKE_OUT
-    Should Be Equal    ${cycle}    PG0
-    Should Be Equal    ${make}    PG1
+    ${pg0}=    Output Pin Name    RESERVED_OUT_PG0
+    ${pg1}=    Output Pin Name    RESERVED_OUT_PG1
+    Should Be Equal    ${pg0}    PG0
+    Should Be Equal    ${pg1}    PG1
     ${idr}=    Read Word    ${GPIOG_IDR}
     ${odr}=    Read Word    ${GPIOG_ODR}
     Should Be Equal As Integers    ${idr & 0x3}    0    PG0 or PG1 reads high in IDR
@@ -287,11 +244,11 @@ IWDG1 Runs With The 100 Millisecond Setting
     ${after_reset}=    Execute Command    cpu IsHalted
     Should Be Equal    ${after_reset.strip()}    False    the watchdog did not reset the machine within 1 ms after its timeout
     # The image boots again from the reset vector (VTOR is back at the flash address after a reset) and the
-    # relay outputs were never high, through the reset as well.
+    # reserved outputs were never high, through the reset as well.
     Run For    0.05
     ${ticks}=    Read Word    ${tick_address}
     Should Be True    30 <= ${ticks} <= 55    uwTick is ${ticks} 50 ms after the watchdog reset: the image did not boot again
-    Cycle And Make Never Went High
+    Reserved Outputs Never Went High
 
 No FDCAN Frame Is Sent At Boot
     [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub: nothing is transmitted from
@@ -310,45 +267,24 @@ No FDCAN Frame Is Sent At Boot
     ${other}=    Monitor Number    can2mon FrameCount
     Should Be Equal As Integers    ${other}    0
 
-Stop And Reset Inputs Are Unknown Then Debounced
-    [Documentation]    The test sets every input level itself. Unknown at the start, then low (released) for the
-    ...    NC E-stops and high (not pressed) for RESET; E-stop pressed and a broken wire both read as input high;
-    ...    RESET pressed reads low; the stable time is respected; the EXTI edges are counted.
-    Set Healthy Contacts
+IMU INT1 Edges Are Counted By EXTI
+    [Documentation]    The test drives PG12 (IMU INT1, the only discrete input left since Architecture E removed the
+    ...    stop and RESET contacts): every edge reaches EXTI line 12 and the NVIC and is counted in edge_count[0]
+    ...    by the firmware's HAL callback. No stop or RESET input exists; the debounced Y32 input and its test come when
+    ...    its pin is approved.
     Run To Main Loop
-    Debounced States Should Be    ${DEBOUNCE_UNKNOWN}    ${DEBOUNCE_UNKNOWN}    ${DEBOUNCE_UNKNOWN}
-    Run For    0.1
-    Debounced States Should Be    ${DEBOUNCE_LOW}    ${DEBOUNCE_LOW}    ${DEBOUNCE_HIGH}
-    Should Be Equal    ${BOARD['contact_sense']['stop1']}    NC
-    Should Be Equal    ${BOARD['contact_sense']['stop2']}    NC
-    Should Be Equal    ${BOARD['contact_sense']['reset']}    NO
-    # E-stop 1 pressed: input high. Not accepted before the stable time, accepted after it.
-    Set Contact    STOP_CH1_IN    true
-    Run For    0.003
-    Debounced States Should Be    ${DEBOUNCE_LOW}    ${DEBOUNCE_LOW}    ${DEBOUNCE_HIGH}
-    Run For    0.1
-    Debounced States Should Be    ${DEBOUNCE_HIGH}    ${DEBOUNCE_LOW}    ${DEBOUNCE_HIGH}
-    # Released again; then a broken wire on E-stop 2 (input high with the button not pressed) reads the same as pressed.
-    Set Contact    STOP_CH1_IN    false
-    Set Contact    STOP_CH2_IN    true
-    Run For    0.1
-    Debounced States Should Be    ${DEBOUNCE_LOW}    ${DEBOUNCE_HIGH}    ${DEBOUNCE_HIGH}
-    # Both channels at once, and RESET pressed (NO contact closes to ground: input low).
-    Set Contact    STOP_CH1_IN    true
-    Set Contact    RESET_DIAG_IN    false
-    Run For    0.1
-    Debounced States Should Be    ${DEBOUNCE_HIGH}    ${DEBOUNCE_HIGH}    ${DEBOUNCE_LOW}
-    Set Healthy Contacts
-    Run For    0.1
-    Debounced States Should Be    ${DEBOUNCE_LOW}    ${DEBOUNCE_LOW}    ${DEBOUNCE_HIGH}
-    # The EXTI lines reach the right NVIC inputs: edge_count[input] counts every edge after init.
+    Set Input Pin    IMU_INT1_IN    false
+    Run For    0.01
     ${edges}=    Symbol Address    edge_count
-    ${ch1}=    Read Word    ${edges}
-    ${ch2}=    Read Word    ${{ ${edges} + 4 }}
-    ${rst}=    Read Word    ${{ ${edges} + 8 }}
-    Should Be Equal As Integers    ${ch1}    4
-    Should Be Equal As Integers    ${ch2}    2
-    Should Be Equal As Integers    ${rst}    2
+    ${before}=    Read Word    ${edges}
+    Set Input Pin    IMU_INT1_IN    true
+    Run For    0.01
+    Set Input Pin    IMU_INT1_IN    false
+    Run For    0.01
+    Set Input Pin    IMU_INT1_IN    true
+    Run For    0.01
+    ${after}=    Read Word    ${edges}
+    Should Be Equal As Integers    ${{ ${after} - ${before} }}    3    one count per edge: rising, falling, rising
 
 PLL1 Fractional Divider Is Programmed In The RM0468 Order
     [Documentation]    RM0468 section 8.5.5, PLL initialization phase: FRACN is written, PLL1FRACEN is set (the 0 to 1

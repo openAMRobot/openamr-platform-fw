@@ -6,6 +6,8 @@
  *   DMA   No DMA stream is circular or double-buffered, and no half-transfer interrupt is enabled (the DMA of
  *         the sensor UARTs was removed; a DMA channel that is added later is added as normal-mode transfers).
  *         The UARTs have no DMA at all.
+ *   ADC   The A battery-voltage reading is a software-started single conversion of one channel, polled for the
+ *         end of the conversion and averaged in firmware: no DMA, no continuous mode, no scan, no interrupt.
  *   IDLE  The UART receive path is the RXNE (RXFNE) interrupt into a ring buffer. The IDLE flag, its interrupt
  *         and the HAL receive-to-idle calls are not used anywhere in the image sources.
  *
@@ -15,6 +17,7 @@
  * stopped matching would fail here.
  */
 #include "test_harness.h"
+#include "oamr_board_config.h"
 
 #include <dirent.h>
 #include <stdint.h>
@@ -213,6 +216,39 @@ static unsigned int idle_violations(const char *text)
     return n;
 }
 
+static const char *const adc_source_words[] = {
+    "HAL_ADC_Start_DMA", "HAL_ADC_Start_IT", "HAL_ADCEx_MultiModeStart_DMA", "ADC_CONVERSIONDATA_DMA",
+    "ADC_CONVERSIONDATA_DR_", "DMAContinuousRequests", "HAL_ADC_ConvCpltCallback", "HAL_ADCEx_InjectedStart",
+    "ContinuousConvMode = ENABLE", "ADC_SCAN_ENABLE", "ADC_EXTERNALTRIGCONV_T", "ADC_EXTERNALTRIG_",
+    "OversamplingMode = ENABLE", "ADC_CHANNEL_10", "ADC_REGULAR_RANK_2",
+};
+
+static unsigned int adc_source_violations(const char *text)
+{
+    unsigned int n = 0u;
+    unsigned int i;
+
+    for (i = 0u; i < sizeof(adc_source_words) / sizeof(adc_source_words[0]); i++) {
+        n += count_substr(text, adc_source_words[i]);
+    }
+    return n;
+}
+
+/* A line of the .ioc that makes the ADC continuous, DMA-driven, scanned or oversampled. */
+static unsigned int adc_ioc_violations(const char *ioc)
+{
+    unsigned int n = 0u;
+
+    n += count_substr(ioc, "ADC1.ContinuousConvMode=ENABLE");
+    n += count_substr(ioc, "ADC1.ConversionDataManagement=ADC_CONVERSIONDATA_DMA");
+    n += count_substr(ioc, "ADC1.ConversionDataManagement=ADC_CONVERSIONDATA_DR_");
+    n += count_substr(ioc, "ADC1.ScanConvMode=ADC_SCAN_ENABLE");
+    n += count_substr(ioc, "ADC1.OversamplingMode=ENABLE");
+    n += count_substr(ioc, "ADC1.DMAContinuousRequests");
+    n += count_substr(ioc, "ADC1.ExternalTrigConv=");
+    return n;
+}
+
 /* Walk the image source directories. */
 
 typedef unsigned int (*file_rule_t)(const char *text);
@@ -317,6 +353,71 @@ static void test_rules_see_what_they_forbid(void)
     CHECK(idle_violations("static int idle_count;") == 0u);
 }
 
+static void test_adc_rules_see_what_they_forbid(void)
+{
+    CHECK(adc_source_violations("HAL_ADC_Start_DMA(&hadc1, buf, 16);") == 1u);
+    CHECK(adc_source_violations("HAL_ADC_Start_IT(&hadc1);") == 1u);
+    CHECK(adc_source_violations("hadc1.Init.ContinuousConvMode = ENABLE;") == 1u);
+    CHECK(adc_source_violations("hadc1.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DMA_CIRCULAR;") == 1u);
+    CHECK(adc_source_violations("hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;") == 1u);
+    CHECK(adc_source_violations("hadc1.Init.ExternalTrigConv = ADC_EXTERNALTRIG_T1_CC1;") == 1u);
+    CHECK(adc_source_violations("sConfig.Channel = ADC_CHANNEL_10;") == 1u);
+    CHECK(adc_source_violations("HAL_ADC_Start(&hadc1); HAL_ADC_PollForConversion(&hadc1, 2);") == 0u);
+    CHECK(adc_ioc_violations("ADC1.ContinuousConvMode=ENABLE\n") == 1u);
+    CHECK(adc_ioc_violations("ADC1.ConversionDataManagement=ADC_CONVERSIONDATA_DMA_ONESHOT\n") == 1u);
+    CHECK(adc_ioc_violations("ADC1.ScanConvMode=ADC_SCAN_ENABLE\n") == 1u);
+    CHECK(adc_ioc_violations("ADC1.ExternalTrigConv=ADC_EXTERNALTRIG_T1_CC1\n") == 1u);
+    CHECK(adc_ioc_violations("ADC1.ConversionDataManagement=ADC_CONVERSIONDATA_DR\nADC1.ScanConvMode=ADC_SCAN_DISABLE\n") == 0u);
+}
+
+static void test_adc_is_a_software_started_polled_single_conversion_averaged_in_firmware(void)
+{
+    char *ioc = read_file(OAMR_IOC_PATH);
+    char *main_c = read_file(OAMR_BOARD_DIR "Core/Src/main.c");
+    char *sense = read_file(OAMR_BOARD_DIR "App/Src/board_sense.c");
+    unsigned int files = 0u;
+
+    CHECK(ioc != NULL && main_c != NULL && sense != NULL);
+    if (ioc == NULL || main_c == NULL || sense == NULL) {
+        free(ioc);
+        free(main_c);
+        free(sense);
+        return;
+    }
+    /* The .ioc: single conversion of one channel, data register, end of each conversion, no DMA, no continuous. */
+    CHECK(adc_ioc_violations(ioc) == 0u);
+    CHECK(strstr(ioc, "ADC1.ConversionDataManagement=ADC_CONVERSIONDATA_DR\n") != NULL);
+    CHECK(strstr(ioc, "ADC1.EOCSelection=ADC_EOC_SINGLE_CONV\n") != NULL);
+    CHECK(strstr(ioc, "ADC1.ScanConvMode=ADC_SCAN_DISABLE\n") != NULL);
+    CHECK(strstr(ioc, "ADC1.NbrOfConversion=1\n") != NULL);
+    CHECK(strstr(ioc, "ADC1.Resolution=ADC_RESOLUTION_12B\n") != NULL);
+    /* The generated init says the same. */
+    CHECK(strstr(main_c, "hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.ContinuousConvMode = DISABLE;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.DiscontinuousConvMode = DISABLE;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.NbrOfConversion = 1;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DR;") != NULL);
+    CHECK(strstr(main_c, "hadc1.Init.OversamplingMode = DISABLE;") != NULL);
+    /* The reading: one start and one polled wait per conversion, N conversions, averaged in firmware. */
+    CHECK(count_substr(sense, "HAL_ADC_Start(&hadc1)") == 1u);
+    CHECK(count_substr(sense, "HAL_ADC_PollForConversion(&hadc1, OAMR_SENSE_CONVERSION_TIMEOUT_MS)") == 1u);
+    CHECK(count_substr(sense, "HAL_ADC_GetValue(&hadc1)") == 1u);
+    CHECK(strstr(sense, "n < OAMR_SENSE_AVG_SAMPLES") != NULL);
+    CHECK(strstr(sense, "oamr_adc_average_to_input_mv(") != NULL);
+    CHECK(OAMR_SENSE_AVG_SAMPLES == 16u);
+    CHECK(OAMR_SENSE_CHANNELS == 1u);
+    CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
+    /* Nothing in the image starts the ADC another way. */
+    CHECK(scan_image(adc_source_violations, &files) == 0u);
+    CHECK(files >= 20u);
+    free(ioc);
+    free(main_c);
+    free(sense);
+}
+
 static void test_no_dma_stream_is_circular_or_double_buffered_in_the_ioc(void)
 {
     char *ioc = read_file(OAMR_IOC_PATH);
@@ -354,6 +455,8 @@ static void test_image_sources_never_use_the_uart_idle_flag(void)
 int main(void)
 {
     RUN(test_rules_see_what_they_forbid);
+    RUN(test_adc_rules_see_what_they_forbid);
+    RUN(test_adc_is_a_software_started_polled_single_conversion_averaged_in_firmware);
     RUN(test_no_dma_stream_is_circular_or_double_buffered_in_the_ioc);
     RUN(test_image_sources_have_no_circular_or_double_buffer_dma_or_half_transfer_interrupts);
     RUN(test_image_sources_never_use_the_uart_idle_flag);

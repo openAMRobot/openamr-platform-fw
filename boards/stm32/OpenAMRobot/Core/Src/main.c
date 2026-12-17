@@ -305,17 +305,17 @@ static void MX_ADC1_Init(void)
   /* USER CODE END ADC1_Init 1 */
 
   /** Common config
-  *  One regular sequence of two channels, started by software: A (PA3,
-  *  rank 1) then M (PC0, rank 2), converted back to back.
+  *  One regular conversion of one channel, started by software: A, the
+  *  battery voltage (PA3, rank 1). No scan, no continuous mode, no DMA.
   */
   hadc1.Instance = ADC1;
   hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
   hadc1.Init.Resolution = ADC_RESOLUTION_12B;
-  hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;
+  hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
   hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
   hadc1.Init.LowPowerAutoWait = DISABLE;
   hadc1.Init.ContinuousConvMode = DISABLE;
-  hadc1.Init.NbrOfConversion = 2;
+  hadc1.Init.NbrOfConversion = 1;
   hadc1.Init.DiscontinuousConvMode = DISABLE;
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
@@ -343,14 +343,6 @@ static void MX_ADC1_Init(void)
     Error_Handler();
   }
 
-  /** Configure Regular Channel: M
-  */
-  sConfig.Channel = ADC_CHANNEL_10;
-  sConfig.Rank = ADC_REGULAR_RANK_2;
-  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
   /* USER CODE BEGIN ADC1_Init 2 */
   /* Offset and linearity calibration before the first conversion (DS13313
    * Table 80: 16,510 ADC clock cycles, about 0.7 ms at 24 MHz). */
@@ -1033,7 +1025,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(IMU_CS_GPIO_Port, IMU_CS_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOG, CYCLE_OUT_Pin|MAKE_OUT_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOG, RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
 
   /*Configure GPIO pins : PE2 PE3 PE11 */
   GPIO_InitStruct.Pin = GPIO_PIN_2|GPIO_PIN_3|IMU_CS_Pin;
@@ -1049,24 +1041,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : CYCLE_OUT_Pin MAKE_OUT_Pin */
-  GPIO_InitStruct.Pin = CYCLE_OUT_Pin|MAKE_OUT_Pin;
+  /*Configure GPIO pins : RESERVED_OUT_PG0_Pin RESERVED_OUT_PG1_Pin */
+  GPIO_InitStruct.Pin = RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : RESET_DIAG_IN_Pin */
-  GPIO_InitStruct.Pin = RESET_DIAG_IN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(RESET_DIAG_IN_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : STOP_CH1_IN_Pin STOP_CH2_IN_Pin */
-  GPIO_InitStruct.Pin = STOP_CH1_IN_Pin|STOP_CH2_IN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
   /*Configure GPIO pin : IMU_INT1_IN_Pin */
   GPIO_InitStruct.Pin = IMU_INT1_IN_Pin;
@@ -1075,9 +1055,6 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(IMU_INT1_IN_GPIO_Port, &GPIO_InitStruct);
 
   /* EXTI interrupt init*/
-  HAL_NVIC_SetPriority(EXTI3_IRQn, 5, 0);
-  HAL_NVIC_EnableIRQ(EXTI3_IRQn);
-
   HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 

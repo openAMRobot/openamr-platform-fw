@@ -34,40 +34,36 @@ The option bytes must leave the IWDG in software mode (`IWDG1_HW` = 0).
 |---|---|
 | resolution | 12 bit (`ADC_RESOLUTION_12B`) |
 | clock | synchronous, AHB clock / 4 (`ADC_CLOCK_SYNC_PCLK_DIV4`), 24 MHz |
-| scan, conversions | scan enabled, 2 conversions, software start, single (not continuous), EOC after each conversion |
-| rank 1 | channel 15, PA3 (`ADC1_INP15`), net A, sampling time 810.5 cycles, single-ended |
-| rank 2 | channel 10, PC0 (`ADC1_INP10`), net M, sampling time 810.5 cycles, single-ended |
+| scan, conversions | **scan disabled, 1 conversion**, software start, single (not continuous), EOC after each conversion (Architecture E removed the second channel) |
+| rank 1 | channel 15, PA3 (`ADC1_INP15`), net A (the battery voltage), sampling time 810.5 cycles, single-ended |
 | other | no DMA, no oversampling, no offset, data right-aligned, overrun data preserved |
-| pins | PA3 and PC0 analog, no pull. PB1 (A3) is a spare analog input: **not configured** |
+| pins | PA3 analog, no pull. **PC0 is not configured** (reset state). PB1 (A3) is a spare analog input: **not configured** |
 
-CubeMX may offer the ADC123 name for PC0 and may name the signals differently; the pin table in
-`oamr_board_pins.h` (and so `test_ioc_contract`) uses `ADC1_INP15` and `ADC1_INP10`.
+CubeMX may name the signal differently; the pin table in `oamr_board_pins.h` (and so `test_ioc_contract`) uses `ADC1_INP15`.
+A regeneration that offers "Add channel", "Scan Conversion Mode" or a continuous or DMA mode: leave them off. `test_image_rules` fails if the .ioc or the sources make the ADC continuous, scanned, oversampled or DMA-driven.
 The calibration call is in USER CODE ADC1_Init 2.
 
 ### GPIO and EXTI
 
 | Pin | Label | Mode | Pull | Initial level | EXTI |
 |---|---|---|---|---|---|
-| PG0 | `CYCLE_OUT` | output push-pull | **pull-down** | low | none |
-| PG1 | `MAKE_OUT` | output push-pull | **pull-down** | low | none |
-| PD14 | `STOP_CH1_IN` | input, interrupt | **pull-up** | n/a | line 14, rising and falling |
-| PD15 | `STOP_CH2_IN` | input, interrupt | **pull-up** | n/a | line 15, rising and falling |
-| PF3 | `RESET_DIAG_IN` | input, interrupt | **pull-up** | n/a | line 3, rising and falling |
+| PG0 | `RESERVED_OUT_PG0` | output push-pull | **pull-down** | low | none |
+| PG1 | `RESERVED_OUT_PG1` | output push-pull | **pull-down** | low | none |
 | PG12 | `IMU_INT1_IN` | input, interrupt | pull-up | n/a | line 12, rising and falling |
 | PE2, PE3, PG2, PG3 | MB7060 triggers | output push-pull | none | low | none |
 | PE11 | `IMU_CS` | output push-pull | none | **high** | none |
 
-The pull-up on the three contact inputs is kept although the board has 1 kohm external pull-ups: it
-is a free backup (an open NC contact still reads high if the external pull-up is lost). The pins are
-named in `main.h` (`*_Pin`, `*_GPIO_Port`, `*_EXTI_IRQn`). Reserved and **not to be used**: PA9 to PA12,
-PD10, PG7 (USB), PA13, PA14, PA15, PB3, PB4 (debug).
+PD14, PD15, PF3 and PC0 (the E-stop and RESET contact inputs and the M divider input of the earlier design) are
+**not configured**: no `PD14.*`, `PD15.*`, `PF3.*` or `PC0.*` keys, no `GPXTI14`, `GPXTI15`, `GPXTI3` or
+`ADC1_INP10` signal. If CubeMX shows them with a label or an EXTI mode, remove it. The pins are named in `main.h`
+(`*_Pin`, `*_GPIO_Port`, `*_EXTI_IRQn`). Reserved and **not to be used**: PA9 to PA12, PD10, PG7 (USB), PA13, PA14,
+PA15, PB3, PB4 (debug).
 
 ### NVIC
 
 | Interrupt | Priority (preempt, sub) |
 |---|---|
-| `EXTI3_IRQn` (PF3) | 5, 0 |
-| `EXTI15_10_IRQn` (PD14, PD15, PG12) | 5, 0 |
+| `EXTI15_10_IRQn` (PG12) | 5, 0 (`EXTI3_IRQn` is gone with PF3) |
 | `TIM8_UP_TIM13_IRQn`, FDCAN1/2/3 IT0, UART4/5/7/8, USART2/3/6 | 5, 0 (unchanged) |
 | priority grouping | `NVIC_PRIORITYGROUP_4` |
 
@@ -165,9 +161,9 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 
 | Item | What to check |
 |---|---|
-| `ADC_HandleTypeDef hadc1`, `MX_ADC1_Init` and its prototype | 12-bit, scan, two ranks (channel 15 rank 1, channel 10 rank 2), 810.5 cycles, `ADC_CLOCK_SYNC_PCLK_DIV4` |
+| `ADC_HandleTypeDef hadc1`, `MX_ADC1_Init` and its prototype | 12-bit, scan disabled, one conversion (channel 15 rank 1), 810.5 cycles, `ADC_CLOCK_SYNC_PCLK_DIV4` |
 | call order | `MX_UART5_Init`, `MX_ADC1_Init`, `MX_IWDG1_Init` |
-| `MX_GPIO_Init` | the pull-down on PG0/PG1, `GPIO_MODE_IT_RISING_FALLING` with pull-up on PD14, PD15, PF3, PG12, the output-level write for PG0/PG1, and the two `HAL_NVIC_EnableIRQ` for EXTI3 and EXTI15_10 |
+| `MX_GPIO_Init` | the pull-down on PG0/PG1 (labels `RESERVED_OUT_PG0`, `RESERVED_OUT_PG1`), `GPIO_MODE_IT_RISING_FALLING` with pull-up on PG12 only, the output-level write for PG0/PG1, and `HAL_NVIC_EnableIRQ` for EXTI15_10 only |
 | `MX_IWDG1_Init` | prescaler 8, reload 399, window 4095 (the run values) |
 | `SystemClock_Config` | the eight clock lines use the `OAMR_*` macro names (section 1, "HSE source"); everything else is CubeMX's: LDO supply, voltage scale 2, `RCC_PLLSOURCE_HSE`, `RCC_PLL1VCOWIDE`, HPRE /2, APB /2, `FLASH_LATENCY_1` |
 
@@ -181,14 +177,14 @@ started at 1 MHz; USART3 115200 8N1 on PD8/PD9).
 
 | File | Edit | Where |
 |---|---|---|
-| Core/Src/stm32h7xx_it.c | `EXTI3_IRQHandler` calls `HAL_GPIO_EXTI_IRQHandler(RESET_DIAG_IN_Pin)`; `EXTI15_10_IRQHandler` calls it once each for `STOP_CH1_IN_Pin`, `STOP_CH2_IN_Pin`, `IMU_INT1_IN_Pin` | after the FDCAN3 handler. CubeMX may generate the EXTI15_10 handler with one call; keep one call per pin |
-| Core/Src/stm32h7xx_hal_msp.c | `HAL_ADC_MspInit` and `HAL_ADC_MspDeInit` (ADC12 clock, PA3 and PC0 analog) | before the ETH MSP |
+| Core/Src/stm32h7xx_it.c | `EXTI15_10_IRQHandler` calls `HAL_GPIO_EXTI_IRQHandler(IMU_INT1_IN_Pin)`; there is no `EXTI3_IRQHandler` | after the FDCAN3 handler. CubeMX may generate the EXTI15_10 handler with one call; keep one call per pin |
+| Core/Src/stm32h7xx_hal_msp.c | `HAL_ADC_MspInit` and `HAL_ADC_MspDeInit` (ADC12 clock, PA3 analog) | before the ETH MSP |
 | Core/Inc/main.h | the `*_Pin`, `*_GPIO_Port`, `*_EXTI_IRQn` defines for the new pins, `extern ADC_HandleTypeDef hadc1` | Private defines, and USER CODE EFP |
-| Core/Inc/stm32h7xx_it.h | prototypes for the two EXTI handlers | |
+| Core/Inc/stm32h7xx_it.h | the prototype of the EXTI15_10 handler | |
 | Core/Inc/stm32h7xx_hal_conf.h | `HAL_ADC_MODULE_ENABLED` and `HAL_IWDG_MODULE_ENABLED`; the `HSE_VALUE` block that includes `oamr_clock_config.h` | module list; oscillator values |
 | cmake/stm32cubemx/CMakeLists.txt | `stm32h7xx_hal_adc.c`, `stm32h7xx_hal_adc_ex.c`, `stm32h7xx_hal_iwdg.c` | driver source list |
 | Drivers/STM32H7xx_HAL_Driver | the ADC, ADC-ex, LL-ADC and IWDG driver files, from tag v1.11.6 | blob ids are in the commit messages |
-| OpenAMRobot.ioc | hand-written: `IWDG1.*`, `ADC1.*` (including the `\#` escaped keys), the pin entries for PG0, PG1, PD14, PD15, PF3, PG12, PA3, PC0, the two NVIC lines, `Mcu.IP22`, `Mcu.Pin45..52`, `Mcu.IPNb`, `Mcu.PinsNb`, `TIM13.Prescaler`, the function order | compare after CubeMX saves the file |
+| OpenAMRobot.ioc | hand-written: `IWDG1.*`, `ADC1.*` (including the `\#` escaped keys), the pin entries for PG0, PG1, PG12 and PA3, the `NVIC.EXTI15_10_IRQn` line, `Mcu.IP21`, `Mcu.Pin45..48`, `Mcu.IPNb`, `Mcu.PinsNb`, `TIM13.Prescaler`, the function order | compare after CubeMX saves the file |
 | CMakeLists.txt, CMakePresets.json (board) | the board port sources and include paths (`App/Src/*.c`, the portable modules, `Config`); the `OAMR_HSE_SOURCE` cache variable and the `Release-X3` preset | not touched by CubeMX |
 
 The board code under `App/` and the config headers under `Config/` are not generated and are not
@@ -204,3 +200,11 @@ touched by CubeMX.
 
 Each of these is a reason to run the host tests, read the diff, and fix whichever side is wrong
 (the .ioc, `main.c`, or the pin and config headers), never to loosen a test.
+
+## 4. Items added in Phase 2, step 2.1
+
+| Item | Where in this list |
+|---|---|
+| X3 clock: DIVM1 5, DIVN1 76, FRACN1 6554 | section 1, "HSE source" |
+| No DMA, no UART IDLE | section 1, "No DMA (step 2.1)" |
+| Architecture E: PD14, PD15, PF3 and PC0 removed, PG0 and PG1 labels `RESERVED_OUT_PG0`/`RESERVED_OUT_PG1`, ADC1 with one conversion (scan disabled), `EXTI3_IRQn` removed | section 1, "ADC1" and "GPIO and EXTI" |

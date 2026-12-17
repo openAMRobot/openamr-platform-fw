@@ -38,13 +38,14 @@ class BoardVars(unittest.TestCase):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
         self.assertEqual((b["iwdg_pr_code"], b["iwdg_run_reload"], b["iwdg_run_timeout_ms"]), (1, 399, 100))
         names = [o["name"] for o in b["outputs"]]
-        self.assertIn("CYCLE_OUT", names)
-        self.assertIn("MAKE_OUT", names)
+        self.assertIn("RESERVED_OUT_PG0", names)
+        self.assertIn("RESERVED_OUT_PG1", names)
         by = {o["name"]: o for o in b["outputs"]}
-        self.assertEqual((by["CYCLE_OUT"]["port"], by["CYCLE_OUT"]["pin"], by["CYCLE_OUT"]["inactive"]), ("G", 0, 0))
-        self.assertEqual((by["MAKE_OUT"]["port"], by["MAKE_OUT"]["pin"], by["MAKE_OUT"]["inactive"]), ("G", 1, 0))
+        self.assertEqual((by["RESERVED_OUT_PG0"]["port"], by["RESERVED_OUT_PG0"]["pin"], by["RESERVED_OUT_PG0"]["inactive"]), ("G", 0, 0))
+        self.assertEqual((by["RESERVED_OUT_PG1"]["port"], by["RESERVED_OUT_PG1"]["pin"], by["RESERVED_OUT_PG1"]["inactive"]), ("G", 1, 0))
         self.assertEqual(by["IMU_CS_N"]["inactive"], 1)  # the one active-low output
-        self.assertEqual(b["contact_sense"], {"stop1": "NC", "stop2": "NC", "reset": "NO"})
+        self.assertNotIn("contact_sense", b)  # the stop and RESET contact inputs are gone (Architecture E)
+        self.assertEqual([i["name"] for i in b["inputs"]], ["IMU_INT1_IN"])
 
     def test_overrides_follow_the_source_and_wire_every_output(self):
         for source, hz in (("", 8000000), ("X3_25MHZ", 25000000)):

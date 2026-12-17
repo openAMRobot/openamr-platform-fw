@@ -274,7 +274,7 @@ static void test_outputs_match_ioc_and_boot_level(void)
         }
         CHECK(strcmp(p->signal, outs[i].signal) == 0);
         if (strcmp(outs[i].signal, "GPIO_Output") == 0) {
-            /* The internal pull-down in the .ioc matches the table: on for CYCLE and MAKE, never otherwise. */
+            /* The internal pull-down in the .ioc matches the table: on for the reserved outputs PG0 and PG1, never otherwise. */
             (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", outs[i].port, outs[i].pin);
             if (outs[i].pull_down == 1u) {
                 CHECK(ioc_get(key, state, sizeof(state)) && strcmp(state, "GPIO_PULLDOWN") == 0);
@@ -652,17 +652,16 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
         const char *refresh = strstr(loop, "board_watchdog_refresh(");
         const char *gate = strstr(loop, "oamr_loop_gate_may_refresh(");
         const char *clock = strstr(loop, "board_clock_now_us(");
-        const char *poll = strstr(loop, "board_io_poll(");
         const char *sense = strstr(loop, "board_sense_sample(");
         const char *fresh = strstr(loop, "board_sense_fresh(");
         const char *report_sense = strstr(loop, "OAMR_LOOP_CHECK_SENSE, sense_ok");
 
-        CHECK(refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+        CHECK(refresh != NULL && gate != NULL && clock != NULL && sense != NULL && fresh != NULL &&
               report_sense != NULL);
-        if (refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+        if (refresh != NULL && gate != NULL && clock != NULL && sense != NULL && fresh != NULL &&
             report_sense != NULL) {
             /* Every check of the pass, and its report, comes before the gate, and the refresh is behind the gate. */
-            CHECK(clock < poll && poll < sense && sense < fresh && fresh < report_sense);
+            CHECK(clock < sense && sense < fresh && fresh < report_sense);
             CHECK(report_sense < gate && gate < refresh);
         }
         /* After the refresh nothing else happens in the pass: only the closing braces remain. */
@@ -722,14 +721,15 @@ static void test_inputs_match_ioc(void)
         CHECK(strstr(main_text, key) != NULL);
     }
     CHECK(strstr(main_text, "GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
-    /* The EXTI interrupts are enabled in the .ioc and in MX_GPIO_Init(): lines 3 and 10-15. */
-    CHECK(ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
+    /* The EXTI interrupt of the IMU INT1 line (EXTI12, vector EXTI15_10) is enabled in the .ioc and in MX_GPIO_Init();
+     * the EXTI3 line of the removed RESET input is not. */
+    CHECK(!ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
     CHECK(ioc_get("NVIC.EXTI15_10_IRQn", (char[64]){0}, 64u));
-    CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI3_IRQn);") != NULL);
+    CHECK(strstr(main_text, "EXTI3_IRQn") == NULL);
     CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);") != NULL);
-    /* The pull-down pins of CYCLE and MAKE in the generated init. */
-    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = CYCLE_OUT_Pin|MAKE_OUT_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
-    CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, CYCLE_OUT_Pin|MAKE_OUT_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);
+    /* The pull-down pins of the reserved outputs PG0 and PG1 in the generated init. */
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
+    CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);
 }
 
 static void test_adc_matches_ioc_and_init(void)
@@ -752,7 +752,8 @@ static void test_adc_matches_ioc_and_init(void)
 
     CHECK(ioc_is("ADC1.Resolution", "ADC_RESOLUTION_12B"));
     CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
-    CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_ENABLE"));
+    /* One channel, one conversion: no scan sequence. */
+    CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_DISABLE"));
     CHECK(ioc_num("ADC1.NbrOfConversion") == OAMR_SENSE_CHANNELS);
     CHECK(ioc_is("ADC1.ClockPrescaler", "ADC_CLOCK_SYNC_PCLK_DIV4"));
     CHECK(OAMR_ADC_CLOCK_HZ == OAMR_HCLK_HZ / 4u);
@@ -761,6 +762,10 @@ static void test_adc_matches_ioc_and_init(void)
     CHECK(main_c_has("hadc1.Init.NbrOfConversion = %lu;", OAMR_SENSE_CHANNELS));
     CHECK(strstr(main_text, "hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;") != NULL);
     CHECK(strstr(main_text, "hadc1.Init.ContinuousConvMode = DISABLE;") != NULL);
+    CHECK(strstr(main_text, "hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;") != NULL);
+    CHECK(strstr(main_text, "ADC_CHANNEL_10") == NULL); /* the M input is gone */
+    CHECK(find_ioc_pin('C', 0u) == NULL);             /* PC0 stays in its reset (analog) state */
+    CHECK(find_ioc_pin('D', 14u) == NULL && find_ioc_pin('D', 15u) == NULL && find_ioc_pin('F', 3u) == NULL);
     for (i = 0u; i < sizeof(adcs) / sizeof(adcs[0]); i++) {
         const ioc_pin_t *p = find_ioc_pin(adcs[i].port, adcs[i].pin);
 

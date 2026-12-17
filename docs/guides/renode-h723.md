@@ -23,7 +23,7 @@ The platform's HSE frequency follows the build: `gen_board_vars.py --hse-source 
 `OAMR_HSE_SOURCE`; empty is the default 8 MHz ST-LINK MCO) compiles `oamr_board_dump.c` against
 `Config/oamr_clock_config.h`, the header the firmware is built from, and writes `oamr_h723_board.repl`: the platform plus
 `rcc: hseFrequency` and a pin monitor wired to every row of `OAMR_BOARD_OUTPUT_TABLE`. The tests also read the
-CYCLE/MAKE pins, the PR and RLR of the watchdog, the debounce times and the contact sense from it, so a change in
+reserved output pins (PG0 and PG1), the PR and RLR of the watchdog and the input table from it, so a change in
 the headers changes what is tested.
 
 ## Running it
@@ -43,7 +43,7 @@ wall time on one slow core: the instruction rate is the variable `$mips` of the 
 second), virtual time is exact for any value, and the boot takes about 37000 instructions. Timing rules in the tests
 (watchdog, debounce) are in virtual time. The rate is **not** the speed of the chip: the first full sense pass of
 the main loop takes about 154000 instructions, 7.7 ms here, against about 1.1 ms of ADC time on the device (the
-45 ms stall budget and the 100 ms watchdog are far above both). A later test of the 50 ms E-stop budget must fix its
+45 ms stall budget and the 100 ms watchdog are far above both). A later test of the 50 ms Y32 stop budget (step 2.2) must fix its
 rate from a stated basis.
 
 In CI the workflow builds the Release ELF with the toolchain tarball (SHA-256 checked, the one the build evidence
@@ -55,11 +55,11 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 
 | Test | What it checks |
 |---|---|
-| Release Image Reaches The Main Loop At The Right Clock | The first pass of `board_loop_pass` has stamped its TIM13 time into the debouncer (read by the `debouncer` symbol, within 0.3 s of virtual time); `SystemCoreClock` is 192 MHz; `uwTick` advances one per virtual millisecond (so the clock tree the HAL programmed and the HSE of the platform agree); the loop's own microsecond clock follows virtual time; the debouncer holds the configured stable times at the offsets the other tests read |
-| Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: CYCLE (PG0) and MAKE (PG1) have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
+| Release Image Reaches The Main Loop At The Right Clock | The first pass of `board_loop_pass` has stamped its TIM13 time into the A reading (`board_sense_t.time_us` of the `latest` symbol, within 0.3 s of virtual time); `SystemCoreClock` is 192 MHz (within the named tolerance for the fractional X3 image); `uwTick` advances one per virtual millisecond (so the clock tree the HAL programmed and the HSE of the platform agree); the loop's own microsecond clock follows virtual time |
+| Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: the reserved outputs PG0 and PG1 have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
 | No FDCAN Frame Is Sent At Boot | A hub and a frame counter on each of the three FDCAN buses: no frame from reset through one second of main loop; a frame sent by another node on bus 1 is counted (the monitor is not blind) and bus 2 stays at 0 |
-| Stop And Reset Inputs Are Unknown Then Debounced | The test sets every input level (Renode applies no pull-ups): unknown at the first pass, then low for the NC E-stops and high for RESET; a 3 ms press is not accepted, a 100 ms press is; the broken-wire case (input high, button not pressed) reads the same as pressed, on either channel and on both; RESET pressed reads low; EXTI edges are counted per input (4, 2, 2). The meaning "high is pressed" for an NC contact is the board config (`board.json`) and the host test of `dry_contact`; Renode shows the levels the firmware reads |
+| IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The debounced Y32 input and its test come when the pin is approved |
 
 Negative controls (run locally; each is an image built from the same tree with one change, run through the same
 suite): the 25 MHz image on the 8 MHz platform fails the clock and watchdog-rate tests; an image that sets PG0
@@ -77,13 +77,13 @@ one frame fails the silence test.
 | No circular DMA | `STM32DMA` has CIRC as a tag only | step 2.1 removed all DMA use from the image (no DMA stream, none circular, no half-transfer interrupt; `test_image_rules` checks the .ioc and the sources). DMA1 stays in the platform description only because the map check lists the whole address map |
 | No ITM or SWO | the infrastructure has a DWT but no ITM model | none; the SWO console is a hardware item |
 | FDCAN: no bit timing, no acknowledgement, no arbitration, no clock calibration unit (a tagged CCFG only), no error counters | a frame is accepted when it is written; bit rate, wiring and bus-off are first power-up items | MCAN model on the shared message RAM, as upstream; the silence test counts frames |
-| GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; the external pull-downs on CYCLE and MAKE are not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
+| GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; an external pull-down on PG0 and PG1 is not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
 | EXTI event mask registers (EMR) not implemented | warnings in the log | none needed |
-| ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A and M read 0; no analog behaviour | the tests do not check A and M. ADC against a meter is a first power-up item |
+| ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A reads 0 unless a voltage is set; no analog behaviour | ADC against a meter is a first power-up item |
 | Option bytes (IWDG1_HW, TCM_AXI_SHARED, boot address) not modelled; the flash controller has the H743 register set; no flash timing or ECC | | the platform is the **factory-default** device (64 KB ITCM, 320 KB AXI; boot at 0x08000000, VTOR via `InitVectorTableOffset`); the first power-up checklist reads the option bytes |
 | DBGMCU is plain memory | the debugger freeze of the watchdog has no effect | first power-up step 7 |
 | Unmodelled but present on the chip: GPIOJ and K, TIM23 and TIM24, UART9, USART10, OCTOSPI, Ethernet MAC, USB, LTDC, SDMMC, HSEM, system memory | accesses are logged | none; the image does not touch them (Ethernet init is off: `OAMR_ETH_ENABLE` is 0) |
-| MAKE and CYCLE | no model: the outputs are reserved and held low because the start-permission design may change (architecture under review) | the pin monitor only shows that they stay low |
+| PG0 and PG1 | no model: the outputs are reserved and held low (Architecture E has no firmware-driven contactor control) | the pin monitor only shows that they stay low |
 
 Virtual time and wall time: with no peer that runs on the wall clock (no CAN emulator, no agent), virtual time
 needs no throttling, which is why the 1.16.1 `e2e_throttle` is not ported. A later step that adds a wall-time
@@ -93,16 +93,42 @@ peer must decide again.
 
 - The image, as built, boots on a model of the H723 to its main loop, with the clock tree its HAL programs consistent
   with the HSE source it was built for, for both clock sources.
-- Its outputs, from the first instruction, never raise CYCLE or MAKE, also across a watchdog reset; the other
+- Its outputs, from the first instruction, never raise the reserved outputs PG0 and PG1, also across a watchdog reset; the other
   outputs end inactive.
 - The watchdog is configured with the run values and, in the model, refreshes in the loop and resets after the
   configured period when the loop stops.
 - Nothing is sent on the CAN buses at boot, by a monitor that is shown to see frames.
-- The input reads, the debounce and the unknown state behave as configured; the EXTI lines reach the CPU.
+- The EXTI line of the IMU INT1 input reaches the CPU and its edges are counted.
 
 ## What they do not prove
 
 Any electrical or timing property of the real board: the oscillator, supply and reset behaviour, pin levels before
 initialisation, real watchdog timing and tolerance (the LSI is 29.4 to 33.6 kHz), the option bytes, CAN bit timing
-and wiring, ADC values, wheel direction, the E-stop chain, a micro-ROS session. Those are the first power-up
+and wiring, ADC values, wheel direction, the Y32 stop chain, a micro-ROS session. Those are the first power-up
 checklist ([h723-first-power-up-checklist](../bringup/h723-first-power-up-checklist.md)).
+
+## Planned for step 2.2 (not implemented in step 2.1)
+
+Recorded here so that it is not lost; nothing below exists in the firmware or in Renode yet.
+
+**Y32 stop logic** (the PNOZ s3 Y32 semiconductor output, once its pin is approved; the proposal is
+`docs/hardware/stm32h723/y32-and-robot-uart-proposal.md`; the hardwired stop of Architecture E, 7.17-K, never depends on it):
+
+- Y32 low or unknown is a stop: the firmware sends the ZLAC disable frames within 50 ms of the Y32 change, debounce
+  included, and blocks motion.
+- After a stop, motion needs a fresh, deliberate enable from the host. "Y32 high for 2 s" is **not** an enable.
+- A lost or implausible Y32 inhibits motion and never affects the hardwired stop.
+- The Renode test is the Y32 test that replaces the contact-input test removed in step 2.1.
+- Arm poses and the lift permit: STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, and the CARRY limits stay
+  named but unused parameters.
+
+**Daly BMS** (FDCAN2, 250 kbit/s, board number 1, internal 120 ohm terminator):
+
+- The BMS answers only after a query (request-response, extended identifiers); it does not send by itself.
+- Daly frames follow the vendor's 2026 CAN protocol (layout `0x04 | DataID | Dest | Src`, query `0x0400FF80`;
+  the details stay out of this repository until the owner approves publishing them). The query identifier is a
+  **named parameter**, not a constant in the code.
+- A new decoder replaces the approach of platform-fw #51 (branch fw/telemetry-image), which implements a different
+  frame layout and is not reused as it is.
+- The firmware polls with a period that is TODO(Evans) (1 s proposed); the C# Daly model in Renode answers only when
+  queried; "stale BMS data" means no reply for three poll periods.

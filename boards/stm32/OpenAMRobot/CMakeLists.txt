@@ -80,7 +80,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
-    ${OAMR_REPO_ROOT}/firmware/safety_io/src/dry_contact.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
 )
 
