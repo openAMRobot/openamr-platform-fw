@@ -87,6 +87,14 @@ typedef struct {
      * speed of the drive's answers. A value spaces the requests (a timeout and a retry of a request in flight are not delayed).
      * Only the read-back scheduler is paced: the writes of the configuration sequence and their verifying reads are not. */
     uint64_t readback_min_interval_us;
+    /* Optional heartbeat fallback (off when zeroed: the behaviour of #95, which needs the drive's own heartbeat in pre-operational before it
+     * writes anything). When on and the drive's heartbeat is absent, stale, or its 1017h differs from the wanted period at the decision to
+     * write: (a) only if the read of 1018h:01 (identity) of this cycle MATCHED, so a device of this kind answers on the node; (b) write 1017h
+     * = heartbeat_fallback_ms to the drive's RAM (an expedited download read back, never a store); (c) a heartbeat must then arrive within
+     * 3 x heartbeat_fallback_ms of the verified write. Otherwise the sequence fails (OAMR_ZLAC_CFG_FAIL_IDENTITY, _HB_FALLBACK, or the
+     * abort, timeout or verify reason of the write) and nothing else has been written. Once per configuration. */
+    bool heartbeat_fallback;
+    uint32_t heartbeat_fallback_ms; /* 1..65535 when heartbeat_fallback is on; the 1017h value to write */
     uint64_t readback_max_age_us; /* a read older than this is UNVERIFIED. TODO(Evans) */
     uint64_t heartbeat_timeout_us; /* consumer timeout. TODO(Evans): D-24 proposes 300 ms */
     uint64_t feedback_max_age_us;  /* TPDO age limit. TODO(Evans): proposed 3 x 20 ms */
@@ -132,7 +140,9 @@ typedef enum {
     OAMR_ZLAC_CFG_CONFIG_VERIFIED, /* full read-back MATCH */
     OAMR_ZLAC_CFG_START_SUBMITTED, /* controller accepted NMT start */
     OAMR_ZLAC_CFG_START_TIMEOUT,
-    OAMR_ZLAC_CFG_WAIT_PREOP
+    OAMR_ZLAC_CFG_WAIT_PREOP,
+    OAMR_ZLAC_CFG_HB_WRITE, /* heartbeat fallback: writing 1017h (needs no heartbeat) */
+    OAMR_ZLAC_CFG_HB_WAIT   /* heartbeat fallback: waiting for the heartbeat to start (3 periods) */
 } oamr_zlac_cfg_phase_t;
 
 #define OAMR_ZLAC_MAX_WRITE_STEPS 48u
@@ -160,6 +170,8 @@ typedef struct {
     uint64_t nmt_attempt_us;
     uint64_t nmt_submitted_us;
     uint8_t nmt_attempts;
+    bool fb_tried;        /* the heartbeat fallback has been used in this configuration */
+    uint64_t fb_wait_us;  /* when the 1017h write was verified */
     /* Counters and the last failure, for the status line. */
     uint32_t downloads_sent;
     uint32_t downloads_ok;
@@ -184,6 +196,8 @@ typedef struct {
 
 #define OAMR_ZLAC_CFG_FAIL_START_CONFIRM 7u
 #define OAMR_ZLAC_CFG_FAIL_PREOP_CONFIRM 8u
+#define OAMR_ZLAC_CFG_FAIL_IDENTITY 9u    /* fallback wanted, 1018h:01 did not read back as the expected device */
+#define OAMR_ZLAC_CFG_FAIL_HB_FALLBACK 10u /* 1017h written and verified, no heartbeat within 3 periods */
 
 #define OAMR_ZLAC_FAULT_QUEUE 8u
 

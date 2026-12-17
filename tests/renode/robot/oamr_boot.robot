@@ -107,6 +107,8 @@ ${FAULT_VERIFY}         6
 ${FAULT_NMT_CONFIRM}    7
 ${FAULT_HEARTBEAT_LOST}    10
 ${FAULT_DRIVE_RESTARTED}    13
+${FAULT_HB_FALLBACK}    14
+${FAULT_IDENTITY}       15
 # SDO request identifier to node 1 (0x600 + 1), upload request command byte.
 ${SDO_REQUEST_ID}       ${0x601}
 ${SDO_UPLOAD}           ${0x40}
@@ -804,13 +806,68 @@ A Drive That Powers Up In Pre-Operational Is Configured
     ${nmt}=    Zlac Value    NmtState
     Should Be Equal As Integers    ${nmt}    5
 
-A Drive Whose Heartbeat Cannot Confirm Pre-Operational Is Refused
-    [Documentation]    The configuration sequence of the drive core writes only while the drive's heartbeat shows pre-operational within the three-period
-    ...    window (300 ms): a drive that powers up with 1017h = 0 (no heartbeat) cannot be configured (a heartbeat slower than the window, 500 ms, is refused only by chance of the timing: with the pause between read-back requests it can fit in a fresh window, so it is not a test)
-    ...    by it. The boot stops with the named fault "NMT not confirmed" before anything is written, the drive is not started, nothing is
-    ...    enabled or stored. What the real drive's power-up value of 1017h is, is open (TODO(Evans), bench).
-    [Template]    A Slow Or Absent Heartbeat Is Refused
-    0
+A Drive Without A Heartbeat Is Configured By The Fallback
+    [Documentation]    The drive powers up with 1017h = 0 (no heartbeat): the core of #95 alone cannot configure it (it writes only while the heartbeat shows
+    ...    pre-operational). With the heartbeat fallback (owner, 17 Dec) the boot reads the identity (1018h:01), writes 1017h = the configured period to the RAM, reads it
+    ...    back, waits for the heartbeat (within 3 periods) and then goes on with the usual list: 1017h is the first write, 1018h:01 was read before it, nothing is stored.
+    Execute Command    zlac SetPowerUpObject 0x1017 0 0
+    Execute Command    zlac PowerCycle
+    Boot To Configured
+    Drive Record Should Be    fault    0
+    ${writes}=    Zlac Writes
+    ${expected}=    The Expected Boot Writes
+    Should Be Equal    ${writes}    ${{ ['1017.0=%X' % ${BOARD['zlac_heartbeat_period_ms']}] + ${expected} }}
+    ${log}=    Execute Command    zlac SdoLog
+    ${identity_read}=    Evaluate    $log.index('R1018.1;')
+    ${first_write}=    Evaluate    $log.index('W')
+    Should Be True    ${identity_read} < ${first_write}    the identity was not read before the first write
+    ${count}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${count}    0
+
+A Slow Heartbeat Is Configured The Same Way
+    Execute Command    zlac SetPowerUpObject 0x1017 0 500
+    Execute Command    zlac PowerCycle
+    Boot To Configured
+    Drive Record Should Be    fault    0
+    ${writes}=    Zlac Writes
+    Should Be Equal    ${writes}[0]    1017.0=${{ '%X' % ${BOARD['zlac_heartbeat_period_ms']} }}
+    ${count}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${count}    0
+
+An Identity That Cannot Be Read Stops The Fallback Before Any Write
+    [Documentation]    No heartbeat and the identity read aborts (0x06090030): the fault "identity" with the abort code of that read, and nothing at all was written to the
+    ...    drive (no 1017h, no PDO map), no NMT command was sent, nothing enabled.
+    Execute Command    zlac SetPowerUpObject 0x1017 0 0
+    Execute Command    zlac PowerCycle
+    Execute Command    zlac InjectAbort 0x1018 1 0x06090030
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_IDENTITY}
+    Drive Record Should Be    first_bad    ${0x101801}
+    Drive Record Should Be    fail_abort_code    ${0x06090030}
+    Drive Record Should Be    downloads_sent    0
+    ${writes}=    Zlac Value    SdoWrites
+    Should Be Equal As Integers    ${writes}    0
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    0
+
+A Heartbeat That Does Not Start After The Write Is A Fault
+    [Documentation]    The identity reads, 1017h is written and verified, and the heartbeat does not start within three periods (the drive's producer is off): the fault
+    ...    "heartbeat fallback", the only write is 1017h, the drive is not started.
+    Execute Command    zlac SetPowerUpObject 0x1017 0 0
+    Execute Command    zlac PowerCycle
+    Execute Command    zlac HeartbeatOff true
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_HB_FALLBACK}
+    Drive Record Should Be    first_bad    ${0x101700}
+    ${writes}=    Zlac Writes
+    Should Be Equal    ${writes}[0]    1017.0=${{ '%X' % ${BOARD['zlac_heartbeat_period_ms']} }}
+    ${count}=    Zlac Value    SdoWrites
+    Should Be Equal As Integers    ${count}    1
+    Drive Record Should Be    nmt_start_sent    0
 
 A Drive That Restarts During The Boot Configuration Is Configured Again
     [Documentation]    The drive's boot-up message arrives while the first configuration is under way (the drive was powered after the controller):

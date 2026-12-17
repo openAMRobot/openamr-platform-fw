@@ -71,6 +71,8 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
   cfg->send_ctx = send_ctx;
   cfg->submission_us = submission_us;
   cfg->ordered_tx_ready = ordered_tx_ready;
+  cfg->heartbeat_fallback = true; /* owner, 17 Dec: only after 1018h confirms the device, 1017h to RAM, the heartbeat within 3 periods */
+  cfg->heartbeat_fallback_ms = OAMR_ZLAC_HEARTBEAT_PERIOD_MS;
   cfg->configure_drive = true;
   cfg->start_drive_nmt = true;
   cfg->extra_pins = extra;
@@ -155,6 +157,21 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
       return BOARD_DRIVE_FAULT_NMT_CONFIRM;
     case OAMR_ZLAC_CFG_FAIL_STEPS:
       return BOARD_DRIVE_FAULT_STEPS;
+    case OAMR_ZLAC_CFG_FAIL_IDENTITY:
+    {
+      /* The identity read did not give the expected device: the abort code of that read, if the drive aborted it. */
+      uint8_t i;
+      for (i = 0u; i < b->n_pins; ++i)
+      {
+        if (b->pins[i].index == 0x1018u && b->pins[i].subindex == 1u)
+        {
+          *abort_code = b->pin_reports[i].abort_code;
+        }
+      }
+      return BOARD_DRIVE_FAULT_IDENTITY;
+    }
+    case OAMR_ZLAC_CFG_FAIL_HB_FALLBACK:
+      return BOARD_DRIVE_FAULT_HB_FALLBACK;
     case OAMR_ZLAC_CFG_FAIL_TX:
     default:
       return BOARD_DRIVE_FAULT_TX;

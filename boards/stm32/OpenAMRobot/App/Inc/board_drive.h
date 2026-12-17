@@ -43,7 +43,9 @@ typedef enum {
   BOARD_DRIVE_FAULT_HEARTBEAT_LOST = 10,   /* three missed drive heartbeats after the drive had been heard */
   BOARD_DRIVE_FAULT_BUS_OFF = 11,
   BOARD_DRIVE_FAULT_BLOCKED_FRAME = 12,    /* the frame guard refused a frame (2010h, 6040h or anything not allowed) */
-  BOARD_DRIVE_FAULT_DRIVE_RESTARTED = 13   /* the drive sent its boot-up message after it had been configured: it lost its RAM settings */
+  BOARD_DRIVE_FAULT_DRIVE_RESTARTED = 13,  /* the drive sent its boot-up message after it had been configured: it lost its RAM settings */
+  BOARD_DRIVE_FAULT_HB_FALLBACK = 14,      /* 1017h written and verified (heartbeat fallback), no heartbeat within 3 periods */
+  BOARD_DRIVE_FAULT_IDENTITY = 15          /* the heartbeat fallback was wanted and 1018h:01 did not read as the expected device (abort, timeout or other value) */
 } board_drive_fault_t;
 
 /* enable_refused bits: why no enable would be given now. Part A has no enable at all. */

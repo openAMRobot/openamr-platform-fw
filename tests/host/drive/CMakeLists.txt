@@ -155,3 +155,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wstrict-prototypes -Wpedantic)
 endif()
 add_test(NAME test_zlac_readback_pause COMMAND test_zlac_readback_pause)
+
+add_executable(test_zlac_hb_fallback test_zlac_hb_fallback.c)
+target_include_directories(test_zlac_hb_fallback PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_hb_fallback PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_hb_fallback PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_zlac_hb_fallback COMMAND test_zlac_hb_fallback)
