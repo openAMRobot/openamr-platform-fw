@@ -688,6 +688,16 @@ Uros Test Setup
 
 Uros Test Teardown
     Run Keyword And Ignore Error    Terminate All Processes    kill=${True}
+    Run Keyword If Test Failed    Dump Uros Logs
+
+Dump Uros Logs
+    [Documentation]    What the agent and the probe wrote, on the console of a failed test (the first and the last lines): the runner's files are gone with the job.
+    FOR    ${name}    IN    agent    probe
+        ${found}    ${text}=    Run Keyword And Ignore Error    Get File    ${UROS_WORK}/${name}.log
+        ${shown}=    Evaluate    ($text if $found == 'PASS' else '(no file)').splitlines()
+        ${head}=    Evaluate    chr(10).join($shown[:40] + (['...'] + $shown[-25:] if len($shown) > 65 else $shown[40:]))
+        Log To Console    ---- ${name}.log ----\n${head}\n---- end of ${name}.log ----
+    END
 
 Uros Record Should Be
     [Arguments]    ${field}    ${expected}
@@ -2244,6 +2254,7 @@ A Command Over ROS Reaches The CAN Frames
     ...    model receives are the ones of the twist. The same enable counter published again and again (2 Hz) is one request, not many; a stopped heartbeat stops the drive.
     [Tags]    uros
     [Teardown]    Uros Test Teardown
+    Require Motion Image
     Uros Test Setup
     Run To Main Loop
     Uros Run    6.0
