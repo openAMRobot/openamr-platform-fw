@@ -66,7 +66,7 @@ def parse_dump(text):
             name, port, pin, pull, exti = value.split(",")
             board["inputs"].append({"name": name, "port": port, "pin": int(pin), "pull": int(pull), "exti": int(exti)})
         elif key == "pll1":
-            board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr"), (int(v) for v in value.split(","))))
+            board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
         elif key == "contact_sense":
             board[key] = dict(item.split(":") for item in value.split(","))
         elif key in ("hse_source",):

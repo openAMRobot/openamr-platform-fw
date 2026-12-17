@@ -1,6 +1,6 @@
 # Clock source: 8 MHz ST-LINK MCO (default) or 25 MHz crystal X3
 
-The base controller can take its clock from two sources. Both give the same system clock, the same
+The base controller can take its clock from two sources. Both give the same system clock (to within 1 ppm), the same
 FDCAN kernel clock and the same peripheral clocks. The choice is one build option in one file,
 `boards/stm32/OpenAMRobot/Config/oamr_clock_config.h`; nothing under `firmware/` knows about it.
 
@@ -9,12 +9,14 @@ FDCAN kernel clock and the same peripheral clocks. The choice is one build optio
 | source of HSE | MCO of the on-board ST-LINK, 8 MHz | 25 MHz crystal X3 |
 | HSE mode | bypass (`RCC_HSE_BYPASS`) | crystal (`RCC_HSE_ON`) |
 | board state | as delivered | hardware change by the owner (below) |
-| PLL1 DIVM / DIVN / DIVP / DIVQ / DIVR | 2 / 96 / 2 / 8 / 2 | 25 / 384 / 2 / 8 / 2 |
-| PLL1 input (ref1_ck), PLL1RGE | 4 MHz, code 2 (4 to 8 MHz) | **1 MHz**, code 0 (1 to 2 MHz) |
-| VCO | 384 MHz | 384 MHz |
-| SYSCLK (pll1_p_ck) | 192 MHz | 192 MHz |
-| FDCAN kernel clock (pll1_q_ck) | 48 MHz | 48 MHz |
-| HCLK, PCLK1, TIM13 tick, ADC clock | 96 MHz, 48 MHz, 1 MHz, 24 MHz | the same |
+| PLL1 DIVM / DIVN / FRACN / DIVP / DIVQ / DIVR | 2 / 96 / 0 / 2 / 8 / 2 | **5 / 76 / 6554** / 2 / 8 / 2 |
+| PLL1 input (ref1_ck), PLL1RGE | 4 MHz, code 2 (4 to 8 MHz) | 5 MHz, code 2 (4 to 8 MHz) |
+| mode | integer | fractional (PLL1FRACEN set) |
+| VCO | 384 MHz | 384.000244 MHz (+0.64 ppm) |
+| SYSCLK (pll1_p_ck) | 192 MHz | 192.000122 MHz |
+| FDCAN kernel clock (pll1_q_ck) | 48 MHz | 48.000030 MHz |
+| HCLK, PCLK1 | 96 MHz, 48 MHz | 96.000061 MHz, 48.000030 MHz |
+| TIM13 tick, ADC clock | 1 MHz, 24 MHz | design values of the 8 MHz source; +0.64 ppm in fact |
 
 Build: `cmake --preset Release` (default) or `cmake --preset Release-X3` (the CMake cache variable
 `OAMR_HSE_SOURCE` is `X3_25MHZ`; empty keeps the default). The variable becomes `-DOAMR_HSE_SOURCE=OAMR_HSE_SOURCE_X3_25MHZ`
@@ -37,8 +39,29 @@ and does not decide it.
 
 ## PLL arithmetic
 
-ref1_ck = HSE / DIVM, VCO = ref1_ck x DIVN, SYSCLK = VCO / DIVP, FDCAN kernel = VCO / DIVQ. The fractional
-divider is not used (`FRACN` = 0).
+ref1_ck = HSE / DIVM, VCO = ref1_ck x (DIVN + FRACN / 2^13) (RM0468 Rev 3 section 8.5.5, page 330; FRACN1 is the 13-bit
+field RCC_PLL1FRACR bits 15:3, section 8.7.13), SYSCLK = VCO / DIVP, FDCAN kernel = VCO / DIVQ. The default source
+uses integer mode (FRACN = 0).
+
+**X3, fractional: DIVM 5, DIVN 76, FRACN 6554** (the setting named in platform-fw issue #67):
+
+- ref1_ck = 25 MHz / 5 = 5 MHz;
+- the ideal fraction is (384 / 5 - 76) x 8192 = 0.8 x 8192 = 6553.6; the register holds integers, FRACN = 6554;
+- VCO = 5 000 000 x (76 + 6554 / 8192) = 380 000 000 + 4 000 244.14 = 384 000 244 Hz (whole hertz), +244 Hz, +0.64 ppm;
+- SYSCLK = 384 000 244 / 2 = 192 000 122 Hz; PLL1 Q = 384 000 244 / 8 = 48 000 030 Hz; HCLK = 96 000 061 Hz;
+  PCLK1 = 48 000 030 Hz.
+
+FRACN 6553 would give -0.96 ppm and 6555 +2.2 ppm; 6554 is the nearest of the three
+(`test_search_of_fractional_settings_for_25_mhz`). The header keeps two sets of names: the nominal clocks
+(`OAMR_SYSCLK_HZ` and so on, 192 / 48 / 96 / 48 MHz, which every timing parameter uses) and the actual ones
+(`OAMR_*_ACTUAL_HZ`, from the arithmetic above), with a static assert that the VCO is within 1 ppm
+(`OAMR_CLOCK_MAX_ERROR_PPB` = 1000; X3 is 635 ppb).
+
+**Register sequence** (RM0468 section 8.5.5, "PLL initialization phase", pages 328 and 329): the PLL is off; for
+fractional mode FRACN is set to its value and then PLL1FRACEN to 1; then PLL1ON. The vendored HAL
+(`HAL_RCC_OscConfig`) does exactly this: `__HAL_RCC_PLLFRACN_DISABLE`, `__HAL_RCC_PLLFRACN_CONFIG`,
+`__HAL_RCC_PLLFRACN_ENABLE`, then `__HAL_RCC_PLL_ENABLE`; `test_ioc_contract` pins that order in the driver
+file and the use of `OAMR_PLL1_FRACN` in `main.c`, and a Renode test watches the register writes.
 
 Limits used (all checked by `static_assert` in the header):
 
@@ -57,39 +80,49 @@ Limits used (all checked by `static_assert` in the header):
 Default source: 8 MHz / 2 = 4 MHz (inside the DS13313 range and PLL1RGE code 2), x 96 = 384 MHz (inside
 192 to 836 MHz), / 2 = 192 MHz (below 300 MHz), / 8 = 48 MHz.
 
-25 MHz source: the target ratio is 384 / 25, so an integer DIVN needs DIVM to be a multiple of 25. The
-exhaustive search in `test_clock_config.c` (every DIVM 1 to 63, DIVN 4 to 512, DIVP 1 or even, DIVQ 1 to 128, with
-the RM0468 limits) finds exactly two integer settings that give 192 MHz and 48 MHz: DIVM 25, DIVN 384,
-DIVP 2, DIVQ 8 (VCO 384 MHz), and DIVM 25, DIVN 192, DIVP 1, DIVQ 4 (VCO 192 MHz, the bottom edge of the
-wide range). **Both put 1 MHz at the PLL input.** RM0468 allows that (PLL1RGE 00), but DS13313 Table 39
-states a PLL input clock of 2 to 16 MHz, so the PLL is not characterised there. The option uses DIVM 25,
-DIVN 384, DIVP 2 because it keeps every downstream clock exactly on its design value, and the header
-records the data sheet gap in `OAMR_PLL1_VCI_IN_DS_RANGE` (0 for X3, checked by the tests).
+25 MHz source, integer settings: the target ratio is 384 / 25, so an integer DIVN needs DIVM to be a multiple of
+25. The exhaustive search in `test_clock_config.c` (every DIVM 1 to 63, DIVN 4 to 512, DIVP 1 or even, DIVQ 1 to 128,
+with the RM0468 limits) finds exactly two integer settings that give 192 MHz and 48 MHz: DIVM 25, DIVN 384, DIVP 2,
+DIVQ 8 (VCO 384 MHz), and DIVM 25, DIVN 192, DIVP 1, DIVQ 4 (VCO 192 MHz, the bottom edge of the wide range).
+**Both put 1 MHz at the PLL input.** RM0468 allows that (PLL1RGE 00), but DS13313 Table 39 states a PLL input clock of
+2 to 16 MHz, so the PLL is not characterised there. That is why X3 uses the fractional divider.
 
-Alternatives that stay inside the data sheet input range need the fractional divider and are not exact
-(RCC_PLL1FRACR holds FRACN, the multiplier is DIVN + FRACN / 8192):
+Fractional settings: with a whole-hertz PLL input of 2 to 16 MHz and the nearest FRACN, exactly five settings put the
+VCO within 1 ppm of 384 MHz (found by the same test file):
 
-| DIVM | ref1_ck | DIVN | FRACN | SYSCLK | error | FDCAN kernel |
-|---|---|---|---|---|---|---|
-| 3 | 8.333 MHz (PLL1RGE 11) | 46 | 655 | 191.99982 MHz | -0.95 ppm | 47.99995 MHz |
-| 5 | 5 MHz (PLL1RGE 10) | 76 | 6554 | 192.00012 MHz | +0.64 ppm | 48.00003 MHz |
+| DIVM | ref1_ck | DIVN | FRACN | VCO error | note |
+|---|---|---|---|---|---|
+| 2 | 12.5 MHz (PLL1RGE 11) | 30 | 5898 | -0.96 ppm | input of 8 MHz or more |
+| 4 | 6.25 MHz (PLL1RGE 10) | 61 | 3604 | -0.96 ppm | |
+| **5** | **5 MHz (PLL1RGE 10)** | **76** | **6554** | **+0.64 ppm** | **selected (platform-fw issue #67)** |
+| 8 | 3.125 MHz (PLL1RGE 01) | 122 | 7209 | +0.04 ppm | |
+| 10 | 2.5 MHz (PLL1RGE 01) | 153 | 4915 | -0.16 ppm | |
 
-The second row is the setting named in platform-fw issue #67. Neither is exact because 0.8 x 8192 and
-0.08 x 8192 are not integers. DS13313 Table 39 gives the sigma-delta (fractional) lock time for an input of
-8 MHz or more. Which one to build, if the DS13313 minimum is to be respected, is a decision for the owner
-(TODO(Evans)); the error is below 1 ppm, and whether that matters for the CAN bit rate is not argued here
-(the CAN oscillator tolerance is not cited in this branch). The 8.333 MHz row is exercised by `test_fractional_alternative_for_25_mhz` as arithmetic only: no
-firmware option implements it, and Renode's RCC model does not use FRACN either.
+DIVM 3 (8.333 MHz, DIVN 46, FRACN 655, about -0.95 ppm) also works but its input is not a whole number of hertz, which the
+header does not accept; it is exercised as arithmetic only (`test_fractional_alternative_with_divm_3`).
+
+**Data sheet caveat (TODO(Evans)).** DS13313 Rev 5 Table 39 (page 118) gives the lock time of the sigma-delta mode for
+a PLL input of 8 MHz or more only (25 / 65 / 170 us; 15 / 50 / 150 us in normal mode), the cycle-to-cycle jitter for
+integer mode only (note 4) and the sigma-delta long-term jitter at a 16 MHz input. At 5 MHz in fractional mode the data sheet
+guarantees neither the lock time nor the jitter; the HAL waits up to 2 ms for the PLL to be ready. DIVM 2 is the setting in the table
+that meets the 8 MHz condition. Which setting to build is the owner's decision; the bench check is the first power-up
+item on the HSE and PLL.
 
 ## What is checked, and what is not
 
-- Host tests (`tests/host/base_io/test_clock_config.c`, built once per source, with ASan and UBSan): the numbers
-  of each source, equal downstream clocks, rejected illegal settings, the exhaustive search, the fractional
-  alternative; the header's own `_Static_assert`s run in both builds.
+- Host tests (`tests/host/base_io/test_clock_config.c`, built once per source, with ASan and UBSan): the numbers of
+  each source (nominal and actual, X3 VCO 384 000 244 Hz and 635 ppb), equal nominal downstream clocks, rejected
+  illegal settings (including FRACN of 8192), the exhaustive integer search, the fractional search, the DIVM 3
+  arithmetic; the header's own `_Static_assert`s run in both builds.
 - `test_ioc_contract` compares the .ioc with the **default** source (PH0 as external clock source, DIVM1 2,
-  DIVN1 96, VCO 384 MHz, FDCAN 48 MHz).
+  DIVN1 96, VCO 384 MHz, FDCAN 48 MHz) and checks the HAL's PLL1 fraction order and that `main.c` passes `OAMR_PLL1_FRACN`.
 - The Renode boot test (docs/guides/renode-h723.md) builds the HSE frequency of the platform from the same
-  header, so a mismatch between the firmware's clock and the model's HSE shows up as a wrong HAL tick.
-- **Not checked:** that a crystal oscillates, its start-up time and drive level on the real board, the PLL
-  lock and jitter at a 1 MHz input, and the effect on the CAN bit timing. They need the hardware change and
-  the first power-up session.
+  header, so a mismatch between the firmware's clock and the model's HSE shows up as a wrong HAL tick. **Renode 1.17.1
+  ignores the fractional divider** (PLL1FRACEN and FRACN1 are tags and read back 0): for the X3 image the HAL and the model both
+  compute 5 MHz x 76 / 2 = 190 MHz, 1.04 % below the real PLL. The X3 image's clock test therefore compares SystemCoreClock with the
+  named tolerance `FRACN_MODEL_TOLERANCE_PERCENT` (1.1 %); the 8 MHz image keeps the exact check, and the tick-rate checks are exact
+  for both. A hook test checks the order of the PLL1 register writes and the value written to RCC_PLL1FRACR (FRACN x 8). The X3 image
+  on the 8 MHz platform still fails the clock test.
+- **Not checked:** that a crystal oscillates, its start-up time and drive level on the real board, the PLL lock and jitter at
+  a 5 MHz input in fractional mode (the data sheet caveat above), and the effect of +0.64 ppm on the CAN bit timing. They need
+  the hardware change and the first power-up session.

@@ -14,8 +14,11 @@ int main(void)
     (void)printf("hse_source=%s\n", OAMR_HSE_SOURCE_LABEL);
     (void)printf("hse_hz=%lu\n", (unsigned long)OAMR_HSE_HZ);
     (void)printf("hse_bypass=%lu\n", (unsigned long)OAMR_HSE_BYPASS);
-    (void)printf("pll1=%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,
-                 (unsigned long)OAMR_PLL1_DIVP, (unsigned long)OAMR_PLL1_DIVQ, (unsigned long)OAMR_PLL1_DIVR);
+    (void)printf("pll1=%lu,%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,
+                 (unsigned long)OAMR_PLL1_DIVP, (unsigned long)OAMR_PLL1_DIVQ, (unsigned long)OAMR_PLL1_DIVR,
+                 (unsigned long)OAMR_PLL1_FRACN);
+    (void)printf("pll1_vci_hz=%lu\n", (unsigned long)OAMR_PLL1_VCI_HZ);
+    (void)printf("sysclk_actual_hz=%lu\n", (unsigned long)OAMR_SYSCLK_ACTUAL_HZ);
     (void)printf("sysclk_hz=%lu\n", (unsigned long)OAMR_SYSCLK_HZ);
     (void)printf("hclk_hz=%lu\n", (unsigned long)OAMR_HCLK_HZ);
     (void)printf("fdcan_kernel_hz=%lu\n", (unsigned long)OAMR_FDCAN_KERNEL_HZ);

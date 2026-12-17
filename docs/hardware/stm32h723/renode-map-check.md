@@ -118,7 +118,7 @@ interrupt numbers agree as well. No disagreement between the .repl and RM0468 is
 | 8 | Zephyr and RM0468 | Zephyr's FDCAN `reg` second entry is the part of the message RAM that one instance uses (for example FDCAN1 0x4000AC00 size 0x350, FDCAN3 size 0x9F0); RM0468 Table 7 gives one 10 KB message RAM, 0x4000AC00 to 0x4000D3FF | not a disagreement of the address; the platform has the whole 0x2800 bytes as one shared block |
 | 9 | RM0468 Table 6 and itself | the system memory row reads "0x1FF00000 - 0x1FEFFFFF" (a misprint) | the system memory area is not modelled (the image does not read it) |
 | 10 | Renode RCC model | PLL input range test is written with `&&` instead of `||` in `Pll1Frequecy` (source of renode-infrastructure 137582ff), so it never warns that ref1_ck is outside 1 to 16 MHz | not worked around; the clock check of the boot test does not rely on that warning |
-| 11 | RM0468 and DS13313 | PLL input minimum: RM0468 section 8.7.11 has a 1 to 2 MHz range, DS13313 Table 39 gives 2 MHz minimum | affects the 25 MHz clock option only; see `clock-source-x3.md` |
+| 11 | RM0468 and DS13313 | PLL input minimum: RM0468 section 8.7.11 has a 1 to 2 MHz range, DS13313 Table 39 gives 2 MHz minimum | affects the 25 MHz clock option only; resolved there with the fractional divider and a 5 MHz PLL input (`clock-source-x3.md`) |
 
 ## Notes on "no node"
 

@@ -19,11 +19,20 @@ ${HSE_SOURCE}            %{OAMR_HSE_SOURCE=}
 ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
+# Renode 1.17.1's RCC model (STM32H7_RCC.cs) computes PLL1 P from DIVM, DIVN and DIVP only: PLL1FRACEN and FRACN1 are
+# tags, they are written and read back as 0. For an image built for the 25 MHz crystal (fractional divider, FRACN 6554)
+# the HAL therefore computes SystemCoreClock = 5 MHz * 76 / 2 = 190 MHz, the same 190 MHz that the model runs SysTick
+# at (so the HAL tick stays exact), and not the 192.000122 MHz of the real PLL: -1.04 %. Only an image with FRACN not 0
+# gets this tolerance, and only on the SystemCoreClock comparison of the clock test. The 8 MHz image keeps the exact
+# check, and the tick-rate checks stay exact for both (they also catch the HSE of the platform being wrong).
+${FRACN_MODEL_TOLERANCE_PERCENT}    1.1
 # IWDG1 PR and RLR (RM0468 section 50.4, base 0x58004800 from Table 7); GPIOG IDR and ODR (section 11.4, base 0x58021800).
 ${IWDG_KR}               ${0x58004800}
 # The test instrument (OamrPinMonitor) sits at 0xF0000000, outside the device's memory map; scratch words at 0x10.
 ${PROBE_SCRATCH_TIME}    ${0xF0000010}
 ${PROBE_SCRATCH_HIT}     ${0xF0000014}
+${PROBE_SCRATCH_ORDER}   ${0xF0000018}
+${PROBE_SCRATCH_PLLON}   ${0xF000001C}
 ${IWDG_PR}               ${0x58004804}
 ${IWDG_RLR}              ${0x58004808}
 ${GPIOG_IDR}             ${0x58021810}
@@ -59,6 +68,18 @@ Prepare Board
     Set Suite Metadata    HSE source    ${board['hse_source']}
     Should Be Equal As Integers    ${board['symbols']['debouncer']['size']}    144
     ...    msg=debouncer is no longer three 48-byte objects: the tests read its state field by offset
+
+Clock Tolerance Percent
+    [Documentation]    0 for an image whose PLL has no fractional part; FRACN_MODEL_TOLERANCE_PERCENT otherwise, after
+    ...    checking that the tolerance is just wide enough for what the model leaves out (the error of ignoring FRACN).
+    ${fracn}=    Set Variable    ${BOARD['pll1']['fracn']}
+    IF    ${fracn} == 0    RETURN    ${0}
+    ${pll}=    Set Variable    ${BOARD['pll1']}
+    ${model_error}=    Evaluate    abs(1 - (${pll['divn']}) / (${pll['divn']} + ${pll['fracn']} / 8192.0)) * 100
+    Log    model ignores FRACN: SYSCLK off by ${model_error} %
+    Should Be True    ${model_error} <= ${FRACN_MODEL_TOLERANCE_PERCENT} < ${model_error} + 0.1
+    ...    the named tolerance is not the model error rounded up by at most 0.1 %
+    RETURN    ${FRACN_MODEL_TOLERANCE_PERCENT}
 
 Create Board
     Reset Emulation
@@ -175,7 +196,10 @@ Release Image Reaches The Main Loop At The Right Clock
     Should Be True    ${t_loop} < ${BOOT_LIMIT}
     ${clock_address}=    Symbol Address    SystemCoreClock
     ${core_clock}=    Read Word    ${clock_address}
-    Should Be Equal As Integers    ${core_clock}    ${BOARD['sysclk_hz']}
+    # SystemCoreClock is what the HAL computes from the PLL registers: exactly the header's SYSCLK in integer mode;
+    # for an image with a fractional PLL, within the named tolerance (see FRACN_MODEL_TOLERANCE_PERCENT).
+    ${tolerance}=    Clock Tolerance Percent
+    Should Be True    abs(${core_clock} - ${BOARD['sysclk_actual_hz']}) <= ${BOARD['sysclk_actual_hz']} * ${tolerance} / 100    SystemCoreClock ${core_clock}
     ${tick_address}=    Symbol Address    uwTick
     ${t0}=    Virtual Time
     ${tick0}=    Read Word    ${tick_address}
@@ -325,3 +349,22 @@ Stop And Reset Inputs Are Unknown Then Debounced
     Should Be Equal As Integers    ${ch1}    4
     Should Be Equal As Integers    ${ch2}    2
     Should Be Equal As Integers    ${rst}    2
+
+PLL1 Fractional Divider Is Programmed In The RM0468 Order
+    [Documentation]    RM0468 section 8.5.5, PLL initialization phase: FRACN is written, PLL1FRACEN is set (the 0 to 1
+    ...    transition latches it), and only then PLL1ON is set. Watchpoint hooks on RCC_PLL1FRACR, RCC_PLLCFGR and RCC_CR
+    ...    leave what they saw in the scratch words of the test instrument (the Renode RCC model itself ignores the
+    ...    fractional divider). The default image writes FRACN 0 in the same order.
+    ${rcc}=    Set Variable    ${0x58024400}
+    Execute Command    sysbus AddWatchpointHook ${{ ${rcc} + 0x34 }} 4 2 "self.WriteDoubleWord(${PROBE_SCRATCH_TIME}, value); self.WriteDoubleWord(${PROBE_SCRATCH_HIT}, 1)"
+    Execute Command    sysbus AddWatchpointHook ${{ ${rcc} + 0x2C }} 4 2 "if (value & 1) and self.ReadDoubleWord(${PROBE_SCRATCH_ORDER}) == 0: self.WriteDoubleWord(${PROBE_SCRATCH_ORDER}, 1 + self.ReadDoubleWord(${PROBE_SCRATCH_HIT}))"
+    Execute Command    sysbus AddWatchpointHook ${rcc} 4 2 "if (value & 0x1000000) and self.ReadDoubleWord(${PROBE_SCRATCH_PLLON}) == 0: self.WriteDoubleWord(${PROBE_SCRATCH_PLLON}, 1 + self.ReadDoubleWord(${PROBE_SCRATCH_ORDER}))"
+    Run For    0.02
+    ${fracr}=    Read Word    ${PROBE_SCRATCH_TIME}
+    ${written}=    Read Word    ${PROBE_SCRATCH_HIT}
+    ${fracen_after_fracr}=    Read Word    ${PROBE_SCRATCH_ORDER}
+    ${pll_on_after_both}=    Read Word    ${PROBE_SCRATCH_PLLON}
+    Should Be Equal As Integers    ${written}    1    RCC_PLL1FRACR was never written
+    Should Be Equal As Integers    ${fracr}    ${{ ${BOARD['pll1']['fracn']} * 8 }}    FRACN1 is bits 15:3 of RCC_PLL1FRACR
+    Should Be Equal As Integers    ${fracen_after_fracr}    2    PLL1FRACEN was not set after FRACN was written
+    Should Be Equal As Integers    ${pll_on_after_both}    3    PLL1ON was set before PLL1FRACEN

@@ -131,13 +131,15 @@ puts the literal default values back. After every regeneration:
 **To switch to the 25 MHz crystal X3 in the .ioc** (when the owner decides to make it the default, or only to
 see the numbers in CubeMX): in RCC set HSE to "Crystal/Ceramic Resonator" (PH0 and PH1 become RCC_OSC_IN and
 RCC_OSC_OUT), set the HSE input frequency to 25 MHz (`RCC.HSE_VALUE=25000000`), then in the Clock
-Configuration tab PLL1: source HSE, DIVM1 25, DIVN1 384, DIVP1 2, DIVQ1 8, DIVR1 2, input range 1 to 2 MHz
-(PLL1RGE 00), VCO wide range. Check that SYSCLK is 192 MHz and the FDCAN clock 48 MHz. CubeMX may warn
-about the 1 MHz PLL input: DS13313 Rev 5 Table 39 gives 2 MHz as the minimum PLL input clock (RM0468 allows
-1 MHz; the detail and the fractional alternative are in `clock-source-x3.md`). The exact string that CubeMX
-writes for the crystal mode of PH0 was not seen here and is not guessed. Then make X3 the default in
+Configuration tab PLL1: source HSE, DIVM1 5, DIVN1 76, **FRACN1 6554** (fractional mode, platform-fw issue #67),
+DIVP1 2, DIVQ1 8, DIVR1 2, input range 4 to 8 MHz (PLL1RGE 10), VCO wide range. Check that SYSCLK reads
+192.000122 MHz (+0.64 ppm) and the FDCAN clock 48.00003 MHz; CubeMX shows rounded numbers. In the .ioc the fraction
+is `RCC.PLLFRACN=6554`. The arithmetic, the data sheet caveat for fractional mode at a 5 MHz input and the DIVM 2
+alternative are in `clock-source-x3.md`. The exact string that CubeMX writes for the crystal mode of PH0 was not
+seen here and is not guessed. Then make X3 the default in
 `oamr_clock_config.h` (`OAMR_HSE_SOURCE`) and update the expectations in `test_ioc_contract` (it reads the
-default source: HSE bypass, DIVM1, DIVN1, VCO, PH0 mode) in the same commit. The ST-LINK MCO option then
+default source: HSE bypass, DIVM1, DIVN1, FRACN, VCO, PH0 mode) in the same commit; the contract test compares the .ioc VCO
+with the nominal 384 MHz, so it needs the .ioc value rounded the way CubeMX writes it. The ST-LINK MCO option then
 needs SB45 on and X3 off again (UM2407 section 7.5.1). Do not change the .ioc before the owner has
 decided (platform-fw issue #67).
 

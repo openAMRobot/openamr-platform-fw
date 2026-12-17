@@ -21,6 +21,9 @@
 #ifndef OAMR_MAIN_C_PATH
 #error "OAMR_MAIN_C_PATH must name the generated main.c"
 #endif
+#ifndef OAMR_HAL_RCC_C_PATH
+#error "OAMR_HAL_RCC_C_PATH must name the vendored stm32h7xx_hal_rcc.c"
+#endif
 #ifndef OAMR_BOARD_DIR
 #error "OAMR_BOARD_DIR must name boards/stm32/OpenAMRobot with a trailing slash"
 #endif
@@ -313,6 +316,39 @@ static void test_clock_tree_matches_header(void)
     CHECK(ioc_num("RCC.APB1Freq_Value") == OAMR_PCLK1_HZ);
     CHECK(ioc_num("RCC.FDCANFreq_Value") == OAMR_FDCAN_KERNEL_HZ);
     CHECK(ioc_num("RCC.DIVQ1Freq_Value") == OAMR_FDCAN_KERNEL_HZ);
+}
+
+/* The fractional PLL setting of the 25 MHz source (RM0468 section 8.5.5, "PLL initialization phase"): FRACEN cleared,
+ * FRACN1 written, FRACEN set, and only then PLL1ON. The vendored HAL does it in that order for the PLL1 block of
+ * HAL_RCC_OscConfig; main.c hands it OAMR_PLL1_FRACN. A HAL update that changed the order would fail here. */
+static void test_pll_fraction_sequence(void)
+{
+    char *rcc = read_file(OAMR_HAL_RCC_C_PATH);
+    const char *on = NULL;
+    const char *dis = NULL;
+    const char *cfg = NULL;
+    const char *en = NULL;
+    const char *pll_on = NULL;
+
+    CHECK(rcc != NULL);
+    if (rcc == NULL) {
+        return;
+    }
+    on = strstr(rcc, "(RCC_OscInitStruct->PLL.PLLState) == RCC_PLL_ON");
+    CHECK(on != NULL);
+    if (on != NULL) {
+        dis = strstr(on, "__HAL_RCC_PLLFRACN_DISABLE();");
+        cfg = dis != NULL ? strstr(dis, "__HAL_RCC_PLLFRACN_CONFIG(RCC_OscInitStruct->PLL.PLLFRACN);") : NULL;
+        en = cfg != NULL ? strstr(cfg, "__HAL_RCC_PLLFRACN_ENABLE();") : NULL;
+        pll_on = en != NULL ? strstr(en, "__HAL_RCC_PLL_ENABLE();") : NULL;
+    }
+    CHECK(dis != NULL && cfg != NULL && en != NULL && pll_on != NULL);
+    if (dis != NULL && pll_on != NULL) {
+        CHECK(dis < cfg && cfg < en && en < pll_on);
+        CHECK((size_t)(pll_on - dis) < 1500u);
+    }
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLFRACN = OAMR_PLL1_FRACN;") != NULL);
+    free(rcc);
 }
 
 static void check_can(unsigned int bus, unsigned long prescaler, unsigned long seg1,
@@ -878,6 +914,7 @@ int main(void)
     RUN(test_every_pin_matches_in_both_directions);
     RUN(test_outputs_match_ioc_and_boot_level);
     RUN(test_clock_tree_matches_header);
+    RUN(test_pll_fraction_sequence);
     RUN(test_can_matches_header);
     RUN(test_watchdog_matches_header_and_init);
     RUN(test_watchdog_starts_after_hal_init_and_switches_before_the_loop);
