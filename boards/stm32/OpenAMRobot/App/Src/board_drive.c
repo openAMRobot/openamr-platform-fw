@@ -166,6 +166,32 @@ static void update_record(uint64_t now_us)
   fault = (init_fault != 0U) ? init_fault
                              : (uint32_t)board_drive_classify_fault(&zlac, configured_once, can1_stats.bus_off != 0U, r->tx_blocked,
                                                                     &bad_index, &bad_sub, &abort_code);
+  if (fault == (uint32_t)BOARD_DRIVE_FAULT_READBACK_MISMATCH || fault == (uint32_t)BOARD_DRIVE_FAULT_SIZE_MISMATCH)
+  {
+    /* The object that is named is the one the board cannot correct: the one with another data size, else the first with no owner value. Whatever path of the
+     * classification gave the fault, the read-back's own first mismatch (a PDO map entry that the board is about to write) is not what it is about. */
+    uint8_t k;
+    bool found = false;
+
+    for (k = 0U; k < zlac.n_pins && !found; ++k)
+    {
+      if (zlac.pin_reports[k].result == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH)
+      {
+        bad_index = zlac.pins[k].index;
+        bad_sub = zlac.pins[k].subindex;
+        found = true;
+      }
+    }
+    for (k = 0U; k < zlac.n_pins && !found; ++k)
+    {
+      if (!zlac.pins[k].write && zlac.pin_reports[k].result == OAMR_ZLAC_PIN_RESULT_MISMATCH)
+      {
+        bad_index = zlac.pins[k].index;
+        bad_sub = zlac.pins[k].subindex;
+        found = true;
+      }
+    }
+  }
   if (fault != 0U && (bad_index != 0U || bad_sub != 0U))
   {
     r->first_bad = ((uint32_t)bad_index << 8) | (uint32_t)bad_sub;
