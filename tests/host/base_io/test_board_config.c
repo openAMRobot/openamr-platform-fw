@@ -191,10 +191,17 @@ static void test_input_and_loop_parameters(void)
 
 static void test_transport_selection(void)
 {
-    /* One selection point; bench default is USART3 through the ST-LINK VCP. */
-    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
-    CHECK(OAMR_TRANSPORT_USART3_VCP != OAMR_TRANSPORT_USB_CDC);
-    CHECK(OAMR_TRANSPORT_USB_CDC != OAMR_TRANSPORT_ETHERNET);
+    /* One selection point; the bench default is USART3 through the ST-LINK VCP. UART only: no USB, no Ethernet. */
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
+    CHECK(OAMR_MICROROS_UART_BENCH != OAMR_MICROROS_UART_ROBOT);
+    CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "BENCH_USART3_VCP") == 0);
+    /* The receive ring is a power of two and holds at least four loop periods at 115200 baud (11520 bytes/s). */
+    CHECK(OAMR_TRANSPORT_RX_RING_BYTES == 1024u);
+    CHECK((OAMR_TRANSPORT_RX_RING_BYTES & (OAMR_TRANSPORT_RX_RING_BYTES - 1u)) == 0u);
+    CHECK(OAMR_TRANSPORT_RX_RING_BYTES * 1000u / 11520u >= 4u * OAMR_SENSE_PERIOD_MS);
+    /* A transmit call is bounded far below the watchdog period. */
+    CHECK(OAMR_TRANSPORT_WRITE_TIMEOUT_MS == 8u);
+    CHECK(OAMR_TRANSPORT_WRITE_TIMEOUT_MS * 2u < OAMR_IWDG_RUN_TIMEOUT_MIN_MS);
 }
 
 static const oamr_output_desc_t boot_outputs[] = {

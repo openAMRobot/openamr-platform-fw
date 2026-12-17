@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: MIT */
+#include "board_transport.h"
+
+#include "main.h"
+#include "oamr_board_config.h"
+
+/* The UART behind the adapter: USART3 on the bench (huart3 from MX_USART3_UART_Init). The robot USART is not approved
+ * yet (oamr_board_config.h stops the build if OAMR_MICROROS_UART_ROBOT is selected). */
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
+#define OAMR_TRANSPORT_USART USART3
+#else
+#error "no UART is wired for this OAMR_MICROROS_UART value"
+#endif
+
+/* The bit positions of oamr/uart_rx.h are those of the CMSIS register definitions. */
+_Static_assert(OAMR_UART_ISR_PE == USART_ISR_PE && OAMR_UART_ISR_FE == USART_ISR_FE && OAMR_UART_ISR_NE == USART_ISR_NE &&
+                   OAMR_UART_ISR_ORE == USART_ISR_ORE && OAMR_UART_ISR_RXNE == USART_ISR_RXNE_RXFNE,
+               "the status flags of oamr/uart_rx.h are those of USART_ISR");
+_Static_assert(OAMR_UART_ICR_PECF == USART_ICR_PECF && OAMR_UART_ICR_FECF == USART_ICR_FECF &&
+                   OAMR_UART_ICR_NECF == USART_ICR_NECF && OAMR_UART_ICR_ORECF == USART_ICR_ORECF,
+               "the clear flags of oamr/uart_rx.h are those of USART_ICR");
+
+static uint8_t rx_storage[OAMR_TRANSPORT_RX_RING_BYTES];
+static oamr_uart_rx_t uart_rx;
+
+static uint32_t transport_read(void *ctx, uint8_t *dst, uint32_t max)
+{
+  (void)ctx;
+  return oamr_byte_ring_read(&uart_rx.ring, dst, max);
+}
+
+/* Polled transmit, bounded in time: a byte waits for TXE/TXFNF, and the whole call gives up after
+ * OAMR_TRANSPORT_WRITE_TIMEOUT_MS (HAL ticks), far below the watchdog period. Returns the bytes sent. */
+static uint32_t transport_write(void *ctx, const uint8_t *src, uint32_t len)
+{
+  const uint32_t start = HAL_GetTick();
+  uint32_t sent = 0U;
+
+  (void)ctx;
+  if (src == NULL)
+  {
+    return 0U;
+  }
+  while (sent < len)
+  {
+    while ((OAMR_TRANSPORT_USART->ISR & USART_ISR_TXE_TXFNF) == 0U)
+    {
+      if ((HAL_GetTick() - start) > OAMR_TRANSPORT_WRITE_TIMEOUT_MS)
+      {
+        return sent;
+      }
+    }
+    OAMR_TRANSPORT_USART->TDR = src[sent];
+    sent++;
+  }
+  return sent;
+}
+
+static uint32_t transport_available(void *ctx)
+{
+  (void)ctx;
+  return oamr_byte_ring_count(&uart_rx.ring);
+}
+
+static uint32_t transport_dropped(void *ctx)
+{
+  (void)ctx;
+  return oamr_byte_ring_overflow(&uart_rx.ring);
+}
+
+static uint32_t transport_errors(void *ctx)
+{
+  (void)ctx;
+  return oamr_uart_rx_errors(&uart_rx);
+}
+
+static const oamr_byte_transport_t adapter = {
+    NULL, transport_read, transport_write, transport_available, transport_dropped, transport_errors,
+};
+
+void board_transport_init(void)
+{
+  if (!oamr_uart_rx_init(&uart_rx, rx_storage, (uint32_t)sizeof(rx_storage)))
+  {
+    /* The ring size is a power of two, checked by a static assert in oamr_board_config.h. */
+    Error_Handler();
+  }
+  /* Drop whatever the receiver holds from before the interrupt was on, then enable the RXNE (RXFNE) interrupt
+   * (USART_CR1.RXNEIE_RXFNEIE) and the error interrupt (USART_CR3.EIE), so that an overrun without a received byte
+   * still reaches the handler. USART_ICR and USART_RQR are written, not read-modified. */
+  OAMR_TRANSPORT_USART->ICR = USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF;
+  OAMR_TRANSPORT_USART->RQR = USART_RQR_RXFRQ;
+  SET_BIT(OAMR_TRANSPORT_USART->CR3, USART_CR3_EIE);
+  SET_BIT(OAMR_TRANSPORT_USART->CR1, USART_CR1_RXNEIE_RXFNEIE);
+}
+
+void board_transport_uart_irq(void)
+{
+  const uint32_t isr = OAMR_TRANSPORT_USART->ISR;
+  uint8_t data = 0U;
+  uint32_t clear;
+
+  if ((isr & USART_ISR_RXNE_RXFNE) != 0U)
+  {
+    data = (uint8_t)OAMR_TRANSPORT_USART->RDR; /* reading RDR clears RXNE (RXFNE with the FIFO off: RXNE) */
+  }
+  clear = oamr_uart_rx_isr(&uart_rx, isr, data);
+  if (clear != 0U)
+  {
+    OAMR_TRANSPORT_USART->ICR = clear;
+  }
+}
+
+const oamr_byte_transport_t *board_transport_get(void)
+{
+  return &adapter;
+}
+
+const oamr_uart_rx_t *board_transport_rx(void)
+{
+  return &uart_rx;
+}

@@ -31,6 +31,7 @@ int main(void)
     (void)printf("iwdg_boot_timeout_ms=%lu\n", (unsigned long)OAMR_IWDG_BOOT_TIMEOUT_MS);
     (void)printf("lsi_nominal_hz=%lu\n", (unsigned long)OAMR_LSI_NOMINAL_HZ);
     (void)printf("stall_budget_ms=%lu\n", (unsigned long)OAMR_MAIN_LOOP_STALL_BUDGET_MS);
+    (void)printf("transport_rx_ring_bytes=%lu\n", (unsigned long)OAMR_TRANSPORT_RX_RING_BYTES);
 #define OAMR_X_OUT(name, port, pin, inactive, pull_down, sig) \
     (void)printf("output=%s,%c,%u,%u,%u\n", name, port, (unsigned)(pin), (unsigned)(inactive), (unsigned)(pull_down));
     OAMR_BOARD_OUTPUT_TABLE(OAMR_X_OUT)

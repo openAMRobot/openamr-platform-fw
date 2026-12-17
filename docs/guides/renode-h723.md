@@ -60,6 +60,8 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
 | No FDCAN Frame Is Sent At Boot | A hub and a frame counter on each of the three FDCAN buses: no frame from reset through one second of main loop; a frame sent by another node on bus 1 is counted (the monitor is not blind) and bus 2 stays at 0 |
 | IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The debounced Y32 input and its test come when the pin is approved |
+| USART3 Bytes Reach The Receive Ring Buffer | 100 bytes of a test pattern are written into USART3 with the model's own input (`sysbus.usart3 WriteChar`, queued by the model and delivered at the baud rate the firmware set); through the ELF symbols `uart_rx` and `rx_storage`: head 100, tail 0, received 100, overflow 0, no overrun, framing, noise or parity count, and the 100 bytes in the ring are the bytes sent, in order. The firmware has no hook for it |
+| A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes | 1500 bytes into the 1024-byte ring that nothing reads: 1024 kept (the first 1024 sent, unchanged), overflow 476, no UART error |
 
 Negative controls (run locally; each is an image built from the same tree with one change, run through the same
 suite): the 25 MHz image on the 8 MHz platform fails the clock and watchdog-rate tests; an image that sets PG0
@@ -99,6 +101,9 @@ peer must decide again.
   configured period when the loop stops.
 - Nothing is sent on the CAN buses at boot, by a monitor that is shown to see frames.
 - The EXTI line of the IMU INT1 input reaches the CPU and its edges are counted.
+- Bytes written into USART3 arrive in the receive ring buffer through the RXNE interrupt, in order; a burst larger than the
+  ring is counted as an overflow and never overwrites unread bytes. (The model does not produce framing, noise or parity
+  errors, and an overrun only if the interrupt is too slow; the error handling is host-tested, `test_uart_rx`.)
 
 ## What they do not prove
 

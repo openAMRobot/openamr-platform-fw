@@ -19,6 +19,7 @@ class BoardVars(unittest.TestCase):
         self.assertEqual(b["pll1"], {"divm": 2, "divn": 96, "divp": 2, "divq": 8, "divr": 2, "fracn": 0})
         self.assertEqual(b["sysclk_actual_hz"], 192000000)
         self.assertEqual(b["pll1_vci_hz"], 4000000)
+        self.assertEqual(b["transport_rx_ring_bytes"], 1024)
 
     def test_x3_source_numbers(self):
         b = g.parse_dump(g.build_and_run_dump(REPO, "X3_25MHZ"))

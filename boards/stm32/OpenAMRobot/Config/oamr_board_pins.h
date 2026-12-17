@@ -153,7 +153,8 @@
  * SWD/JTAG: PA13 SWDIO, PA14 SWCLK, PA15 JTDI, PB3 SWO/JTDO (SB32), PB4 NJTRST
  * (RM0468 section 11.3.1; UM2407 Table 14 for SB32).
  *
- * USB: kept free for the robot's own USB OTG port (CDC) in a later phase.
+ * USB: not used (micro-ROS runs over a UART, bench and robot). The pins stay unassigned until the owner has decided
+ * the robot USART (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md says which of them could be used).
  * PA11 = DM and PA12 = DP (DS13313 Table 7, FT_u pins 103/104); PA9 = VBUS
  * sense, PA10 = ID, PD10 = USB power-switch enable, PG7 = over-current alarm
  * (UM2407 Table 12). PA3 has OTG_HS_ULPI_D0 as AF10; the board has no ULPI

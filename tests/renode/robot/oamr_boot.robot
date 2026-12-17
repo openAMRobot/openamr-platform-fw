@@ -43,6 +43,15 @@ ${SENSE_STRUCT_SIZE}    32
 ${SENSE_TIME_AT}        8
 ${SENSE_A_MV_AT}        16
 ${SENSE_FAILURES_AT}    24
+# oamr_uart_rx_t (firmware/transport/include/oamr/uart_rx.h) as board_transport.c holds it in uart_rx: the ring (storage
+# pointer 0, mask 4, head 8, tail 12, overflow 16), then received 20, overrun 24, framing 28, noise 32, parity 36; 40 bytes.
+# The ring storage is the symbol rx_storage. The firmware has no Renode hook: the test reads these through the ELF.
+${RX_STRUCT_SIZE}       40
+${RX_HEAD_AT}           8
+${RX_TAIL_AT}           12
+${RX_OVERFLOW_AT}       16
+${RX_RECEIVED_AT}       20
+${RX_ERRORS_AT}         24
 
 *** Keywords ***
 Prepare Board
@@ -59,6 +68,9 @@ Prepare Board
     Log To Console    \nELF ${ELF}\nSHA-256 ${sha}\nHSE source ${board['hse_source']} (${board['hse_hz']} Hz)
     Set Suite Metadata    ELF SHA-256    ${sha}
     Set Suite Metadata    HSE source    ${board['hse_source']}
+    Should Be Equal As Integers    ${board['symbols']['uart_rx']['size']}    ${RX_STRUCT_SIZE}
+    ...    msg=oamr_uart_rx_t has changed size: the tests read its fields by offset
+    Should Be Equal As Integers    ${board['symbols']['rx_storage']['size']}    ${board['transport_rx_ring_bytes']}
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
     ...    msg=board_sense_t has changed size: the tests read its fields by offset
 
@@ -127,6 +139,33 @@ Last Sample Microseconds
     ${low}=    Read Word    ${{ ${base} + ${SENSE_TIME_AT} }}
     ${high}=    Read Word    ${{ ${base} + ${SENSE_TIME_AT} + 4 }}
     RETURN    ${{ ${high} * 4294967296 + ${low} }}
+
+Uart Rx Field
+    [Arguments]    ${offset}
+    ${base}=    Symbol Address    uart_rx
+    ${value}=    Read Word    ${{ ${base} + ${offset} }}
+    RETURN    ${value}
+
+Rx Ring Content
+    [Arguments]    ${count}
+    ${base}=    Symbol Address    rx_storage
+    ${out}=    Execute Command    sysbus ReadBytes ${base} ${count}
+    ${bytes}=    Evaluate    [int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', $out)]    modules=re
+    RETURN    ${bytes}
+
+Test Pattern
+    [Arguments]    ${count}
+    ${bytes}=    Evaluate    [(i * 7 + 3) & 255 for i in range(${count})]
+    RETURN    ${bytes}
+
+Feed USART3
+    [Documentation]    Writes the test pattern into the receive side of USART3 through the model's own input (the
+    ...    monitor command WriteChar, queued by the model and delivered at the baud rate the firmware set). The firmware has
+    ...    no hook for it.
+    [Arguments]    ${count}
+    ${lines}=    Evaluate    chr(10).join('sysbus.usart3 WriteChar %d' % ((i * 7 + 3) & 255) for i in range(${count})) + chr(10)
+    Create File    ${OUT}/feed_usart3.resc    ${lines}
+    Execute Script    ${OUT}/feed_usart3.resc
 
 Board Input
     [Arguments]    ${name}
@@ -285,6 +324,52 @@ IMU INT1 Edges Are Counted By EXTI
     Run For    0.01
     ${after}=    Read Word    ${edges}
     Should Be Equal As Integers    ${{ ${after} - ${before} }}    3    one count per edge: rising, falling, rising
+
+USART3 Bytes Reach The Receive Ring Buffer
+    [Documentation]    100 bytes written into USART3 arrive in the ring buffer through the RXNE interrupt: the count, the
+    ...    order and the content (read from the ring storage in the ELF), nothing counted as an overflow or an error. The
+    ...    ring has no reader until micro-ROS exists (step 2.4), so the bytes stay where the interrupt put them.
+    Run To Main Loop
+    ${head0}=    Uart Rx Field    ${RX_HEAD_AT}
+    Should Be Equal As Integers    ${head0}    0    the ring was not empty before the test wrote anything
+    Feed USART3    100
+    Run For    0.05
+    ${head}=    Uart Rx Field    ${RX_HEAD_AT}
+    ${tail}=    Uart Rx Field    ${RX_TAIL_AT}
+    ${received}=    Uart Rx Field    ${RX_RECEIVED_AT}
+    ${overflow}=    Uart Rx Field    ${RX_OVERFLOW_AT}
+    Should Be Equal As Integers    ${head}    100
+    Should Be Equal As Integers    ${tail}    0
+    Should Be Equal As Integers    ${received}    100
+    Should Be Equal As Integers    ${overflow}    0
+    FOR    ${offset}    IN RANGE    0    16    4
+        ${count}=    Uart Rx Field    ${{ ${RX_ERRORS_AT} + ${offset} }}
+        Should Be Equal As Integers    ${count}    0    receive error counter at offset ${offset}
+    END
+    ${got}=    Rx Ring Content    100
+    ${want}=    Test Pattern    100
+    Should Be Equal    ${got}    ${want}    the bytes in the ring are not the bytes that were sent
+
+A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes
+    [Documentation]    1500 bytes into a 1024-byte ring that nobody reads: the first 1024 are kept, in order and
+    ...    unchanged; the other 476 are dropped and counted in the ring's overflow counter; no UART error is counted.
+    Run To Main Loop
+    Feed USART3    1500
+    Run For    0.3
+    ${head}=    Uart Rx Field    ${RX_HEAD_AT}
+    ${tail}=    Uart Rx Field    ${RX_TAIL_AT}
+    ${received}=    Uart Rx Field    ${RX_RECEIVED_AT}
+    ${overflow}=    Uart Rx Field    ${RX_OVERFLOW_AT}
+    Should Be Equal As Integers    ${{ ${head} - ${tail} }}    ${BOARD['transport_rx_ring_bytes']}
+    Should Be Equal As Integers    ${received}    ${BOARD['transport_rx_ring_bytes']}
+    Should Be Equal As Integers    ${overflow}    ${{ 1500 - ${BOARD['transport_rx_ring_bytes']} }}
+    FOR    ${offset}    IN RANGE    0    16    4
+        ${count}=    Uart Rx Field    ${{ ${RX_ERRORS_AT} + ${offset} }}
+        Should Be Equal As Integers    ${count}    0    receive error counter at offset ${offset}
+    END
+    ${got}=    Rx Ring Content    ${BOARD['transport_rx_ring_bytes']}
+    ${want}=    Test Pattern    ${BOARD['transport_rx_ring_bytes']}
+    Should Be Equal    ${got}    ${want}    a byte in the full ring was overwritten
 
 PLL1 Fractional Divider Is Programmed In The RM0468 Order
     [Documentation]    RM0468 section 8.5.5, PLL initialization phase: FRACN is written, PLL1FRACEN is set (the 0 to 1

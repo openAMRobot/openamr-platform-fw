@@ -221,7 +221,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    /* One pass: clock, stop/RESET inputs, A/M sense, then (last) the watchdog
+    /* One pass: clock, A sense, then (last) the watchdog
      * refresh if every check passed. board_loop.c holds the only refresh. */
     board_loop_pass();
   }

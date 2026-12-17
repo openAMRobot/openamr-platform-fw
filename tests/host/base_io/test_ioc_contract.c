@@ -816,10 +816,10 @@ static void test_reserved_pins_stay_free(void)
         }
     }
     CHECK(usb == 6u);
-    /* And no peripheral of the USB OTG kind is enabled yet: the port is for a later phase. */
+    /* And no peripheral of the USB OTG kind is enabled: micro-ROS runs over a UART. */
     CHECK(strstr(ioc_text, "USB_OTG") == NULL);
-    /* The transport behind the one selection point is USART3 on PD8/PD9 for the bench. */
-    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
+    /* The UART behind the one selection point is USART3 on PD8/PD9 for the bench. */
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
     CHECK(strcmp(find_ioc_pin('D', 8u)->signal, "USART3_TX") == 0);
     CHECK(strcmp(find_ioc_pin('D', 9u)->signal, "USART3_RX") == 0);
 }

@@ -72,6 +72,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_io.c
     App/Src/board_loop.c
     App/Src/board_sense.c
+    App/Src/board_transport.c
     App/Src/board_watchdog.c
     App/Src/stm32h7_reset_flags.c
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
@@ -81,13 +82,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
+    ${OAMR_REPO_ROOT}/firmware/transport/src/byte_ring.c
+    ${OAMR_REPO_ROOT}/firmware/transport/src/uart_rx.c
 )
 
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
     App/Src/board_boot.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_io.c App/Src/board_loop.c
-    App/Src/board_sense.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
+    App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 # Add include paths
@@ -99,6 +102,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/timebase/include
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
     ${OAMR_REPO_ROOT}/firmware/safety_io/include
+    ${OAMR_REPO_ROOT}/firmware/transport/include
 )
 
 # Add project symbols (macros)

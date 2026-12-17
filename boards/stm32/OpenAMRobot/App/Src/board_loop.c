@@ -4,6 +4,7 @@
 #include "board_clock.h"
 #include "board_debug.h"
 #include "board_sense.h"
+#include "board_transport.h"
 #include "board_watchdog.h"
 #include "main.h"
 #include "oamr/loop_gate.h"
@@ -17,6 +18,7 @@ static uint32_t last_epoch;
 void board_loop_init(void)
 {
   oamr_loop_gate_init(&gate, OAMR_LOOP_REQUIRED_CHECKS);
+  board_transport_init();
   last_epoch = board_clock_epoch();
 }
 

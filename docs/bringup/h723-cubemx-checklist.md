@@ -181,6 +181,7 @@ started at 1 MHz; USART3 115200 8N1 on PD8/PD9).
 | Core/Src/stm32h7xx_hal_msp.c | `HAL_ADC_MspInit` and `HAL_ADC_MspDeInit` (ADC12 clock, PA3 analog) | before the ETH MSP |
 | Core/Inc/main.h | the `*_Pin`, `*_GPIO_Port`, `*_EXTI_IRQn` defines for the new pins, `extern ADC_HandleTypeDef hadc1` | Private defines, and USER CODE EFP |
 | Core/Inc/stm32h7xx_it.h | the prototype of the EXTI15_10 handler | |
+| Core/Src/stm32h7xx_it.c | `USART3_IRQHandler` calls `board_transport_uart_irq()` instead of `HAL_UART_IRQHandler(&huart3)`; `#include "board_transport.h"` in USER CODE Includes | USART3 handler; includes |
 | Core/Inc/stm32h7xx_hal_conf.h | `HAL_ADC_MODULE_ENABLED` and `HAL_IWDG_MODULE_ENABLED`; the `HSE_VALUE` block that includes `oamr_clock_config.h` | module list; oscillator values |
 | cmake/stm32cubemx/CMakeLists.txt | `stm32h7xx_hal_adc.c`, `stm32h7xx_hal_adc_ex.c`, `stm32h7xx_hal_iwdg.c` | driver source list |
 | Drivers/STM32H7xx_HAL_Driver | the ADC, ADC-ex, LL-ADC and IWDG driver files, from tag v1.11.6 | blob ids are in the commit messages |
@@ -208,3 +209,6 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 | X3 clock: DIVM1 5, DIVN1 76, FRACN1 6554 | section 1, "HSE source" |
 | No DMA, no UART IDLE | section 1, "No DMA (step 2.1)" |
 | Architecture E: PD14, PD15, PF3 and PC0 removed, PG0 and PG1 labels `RESERVED_OUT_PG0`/`RESERVED_OUT_PG1`, ADC1 with one conversion (scan disabled), `EXTI3_IRQn` removed | section 1, "ADC1" and "GPIO and EXTI" |
+| USART3 (micro-ROS UART) receive interrupt: `stm32h7xx_it.c` `USART3_IRQHandler` calls `board_transport_uart_irq()` (CubeMX regenerates `HAL_UART_IRQHandler(&huart3)`: put the call back; the RXNE and error interrupts are enabled by `board_transport_init()`, not by CubeMX). Keep FIFO mode disabled (`HAL_UARTEx_DisableFifoMode`) and NVIC `USART3_IRQn` 5, 0 | section 2, "Other files" |
+| `#include "board_transport.h"` in the USER CODE Includes of `stm32h7xx_it.c`; `App/Src/board_transport.c`, `firmware/transport/src/*.c` in the board CMakeLists | section 2 |
+| The sensor UARTs have no receive path: do not enable their NVIC interrupts for RX or add a DMA request | section 1, "No DMA" |

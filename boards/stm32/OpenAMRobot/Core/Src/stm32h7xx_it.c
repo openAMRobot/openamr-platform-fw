@@ -22,6 +22,7 @@
 #include "stm32h7xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board_transport.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -261,7 +262,8 @@ void USART2_IRQHandler(void)
   */
 void USART3_IRQHandler(void)
 {
-  HAL_UART_IRQHandler(&huart3);
+  /* The micro-ROS UART on the bench: RXNE into a ring buffer, errors counted and cleared (board_transport.c). */
+  board_transport_uart_irq();
 }
 
 /**

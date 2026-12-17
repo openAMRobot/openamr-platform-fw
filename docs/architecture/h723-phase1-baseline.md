@@ -156,11 +156,14 @@ and the contactor outputs of the earlier design.
 
 ## 4. Debug and transport
 
-On the bench micro-ROS may run on USART3 through the ST-LINK VCP (PD8/PD9, 115200 baud in the
-.ioc); this phase configures USART3 and sends nothing on it. On the robot micro-ROS is planned
-over the H723's own USB OTG port (CDC); the ST-LINK USB is bench-only. Ethernet only once its
-hard fault is fixed. `OAMR_MICROROS_TRANSPORT` is the one selection point; the transport sits
-behind one adapter. PA9-PA12, PD10 and PG7 (USB OTG pins) are reserved and free. The debug
+micro-ROS talks to the host over a UART, on the bench and on the robot (no USB, no Ethernet). On the bench it is
+USART3 through the ST-LINK VCP (PD8/PD9, 115200 baud in the .ioc); on the robot it is a USART wired to the UART header
+of the reComputer, a proposal that waits for the owner (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md).
+`OAMR_MICROROS_UART` in `oamr_board_config.h` is the one selection point; the byte path sits behind one adapter
+(`oamr_byte_transport_t`, `App/Src/board_transport.c`). Receive is the RXNE interrupt into a 1024-byte ring buffer
+(`firmware/transport`, tested on the host and in Renode); transmit is polled and bounded; there is no DMA and no IDLE
+flag. The sensor UARTs are initialised and have no receive path. Nothing reads the ring until micro-ROS exists
+(step 2.4). The debug
 console belongs on SWO or RTT, not USART3. SWO is PB3 (SB32); the .ioc enables SWD only, so
 the SWO trace pin is not configured yet. Ethernet stays in the .ioc and in the generated
 `MX_ETH_Init`, which returns at once while `OAMR_ETH_ENABLE` is 0 (the default); nothing starts the MAC.

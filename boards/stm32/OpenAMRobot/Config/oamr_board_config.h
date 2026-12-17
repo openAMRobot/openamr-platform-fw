@@ -363,20 +363,41 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UIN
 
 /* ---- micro-ROS transport: the single selection point ---------------------- */
 
-/* Phase 1 implements no transport. This is the one place that names which
- * transport micro-ROS will use; the transport sits behind one adapter, so
- * switching it touches this value and that adapter, never the core.
- *   USART3_VCP  bench: USART3 (PD8/PD9) through the ST-LINK virtual COM port
- *   USB_CDC     robot: the H723's own USB OTG port, CDC class (pins PA11/PA12
- *               and the other USB pins are reserved and free)
- *   ETHERNET    only once its hard fault is fixed
- * The ST-LINK USB is bench-only. */
-#define OAMR_TRANSPORT_USART3_VCP 1
-#define OAMR_TRANSPORT_USB_CDC 2
-#define OAMR_TRANSPORT_ETHERNET 3
-#define OAMR_MICROROS_TRANSPORT OAMR_TRANSPORT_USART3_VCP
+/* micro-ROS (step 2.4 implements the client) talks to the host over a UART, on the bench and on the robot; USB and
+ * Ethernet are not part of the plan. This is the one place that names which UART; the byte path sits behind one
+ * adapter (oamr/byte_transport.h, App/Src/board_transport.c), so switching it touches this value and that adapter,
+ * never the core.
+ *   OAMR_MICROROS_UART_BENCH  USART3 on PD8/PD9 through the ST-LINK virtual COM port (UM2407, SB12 and SB19), 115200 8N1
+ *   OAMR_MICROROS_UART_ROBOT  a free USART wired to the UART header of the Seeed reComputer on the Jetson
+ *                             (/dev/ttyTHS1). Its instance and pins are a proposal that the owner has not approved
+ *                             (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md), so selecting it stops the build
+ *                             until the approved USART is entered here and in board_transport.c.
+ * Only the micro-ROS UART has a receive path. The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) are
+ * initialised and have none. */
+#define OAMR_MICROROS_UART_BENCH 1
+#define OAMR_MICROROS_UART_ROBOT 2
+#ifndef OAMR_MICROROS_UART
+#define OAMR_MICROROS_UART OAMR_MICROROS_UART_BENCH
+#endif
 
-_Static_assert(OAMR_MICROROS_TRANSPORT >= OAMR_TRANSPORT_USART3_VCP && OAMR_MICROROS_TRANSPORT <= OAMR_TRANSPORT_ETHERNET,
-               "the transport selection names a known transport");
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
+#define OAMR_MICROROS_UART_LABEL "BENCH_USART3_VCP"
+#elif OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT
+#error "OAMR_MICROROS_UART_ROBOT: the robot USART is only a proposal; enter the approved instance and pins first (TODO(Evans))"
+#else
+#error "OAMR_MICROROS_UART must be OAMR_MICROROS_UART_BENCH or OAMR_MICROROS_UART_ROBOT"
+#endif
+
+/* Receive ring of the micro-ROS UART: a power of two. 115200 baud is 11 520 bytes/s, so 1024 bytes hold 89 ms, more
+ * than four loop periods (20 ms) and about two watchdog run periods; a byte that finds the ring full is dropped and
+ * counted (nothing unread is overwritten). TODO(Evans): size it from the micro-ROS message sizes in step 2.4. */
+#define OAMR_TRANSPORT_RX_RING_BYTES UINT32_C(1024)
+/* Longest a transmit call may spend sending (HAL ticks, 1 ms each): 8 ms is 92 bytes at 115200 baud and a fifth of the
+ * 45 ms stall budget. */
+#define OAMR_TRANSPORT_WRITE_TIMEOUT_MS UINT32_C(8)
+
+_Static_assert(OAMR_TRANSPORT_RX_RING_BYTES >= UINT32_C(2) && (OAMR_TRANSPORT_RX_RING_BYTES & (OAMR_TRANSPORT_RX_RING_BYTES - UINT32_C(1))) == 0u,
+               "the receive ring size is a power of two");
+_Static_assert(OAMR_TRANSPORT_WRITE_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS, "a transmit call fits in the stall budget");
 
 #endif /* OAMR_BOARD_CONFIG_H */

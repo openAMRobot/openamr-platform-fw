@@ -151,19 +151,23 @@ Read for diagnostics and as a backup for FW-6; **not a safety input**, nothing i
   PC3_C and PC2_C (DS13313 Table 7, LQFP144 pins 29 and 28), so they are not used. PA3 is the system bootloader's
   USART2_RX pin ("(boot)"): that matters only in system-memory boot (BOOT0 high), never at a normal Flash boot.
 
-## 7. USB pins and the transport
+## 7. The micro-ROS UART (no USB)
 
-The ST-LINK USB is bench-only. On the bench, micro-ROS may run on USART3 through the ST-LINK VCP. On the robot it is
-planned over the H723's own USB OTG port (CDC class); Ethernet only once its hard fault is fixed. Phase 1 implements
-neither micro-ROS nor USB. What it does:
+micro-ROS talks to the host over a UART on the bench and on the robot; USB CDC is not part of the plan and Ethernet
+only once its hard fault is fixed. The ST-LINK USB is bench-only.
 
-- `OAMR_MICROROS_TRANSPORT` in `oamr_board_config.h` is the single selection point (USART3_VCP, USB_CDC or ETHERNET;
-  bench default USART3_VCP). The transport sits behind one adapter, so the switch touches this value and that adapter,
-  never the core.
-- **Reserved and free, checked by the contract test:** PA11 (OTG_FS DM) and PA12 (DP), and the other USB pins of UM2407
-  Table 12: PA9 (VBUS sense), PA10 (ID), PD10 (power-switch enable) and PG7 (over-current alarm). No new pin uses any of
-  them. PA3 has OTG_HS_ULPI_D0 as AF10 (DS13313 Table 8); the board has no ULPI PHY and uses the full-speed port, so
-  that does not conflict.
+- `OAMR_MICROROS_UART` in `oamr_board_config.h` is the single selection point: `BENCH` is USART3 on PD8/PD9 through the
+  ST-LINK VCP (115200 8N1); `ROBOT` is a free USART wired to the UART header of the Seeed reComputer on the Jetson
+  (`/dev/ttyTHS1`). The ROBOT USART is a **proposal** (y32-and-robot-uart-proposal.md): selecting it stops the build until
+  the owner approves an instance and pins. The byte path sits behind one adapter (`oamr_byte_transport_t`, read, write,
+  available, dropped, errors), so the switch touches this value and `board_transport.c`, never the core.
+- Receive: the RXNE (RXFNE) interrupt, with the error interrupt, into a 1024-byte ring buffer; overrun, framing, noise
+  and parity flags are counted and cleared; a byte with a framing, noise or parity flag is dropped. No DMA, no IDLE flag.
+  The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) have **no receive path**.
+- **Reserved, checked by the contract test:** PA9, PA10 (VBUS sense, ID), PA11 (OTG_FS DM), PA12 (DP), PD10 (power-switch
+  enable) and PG7 (over-current alarm) are not used by any signal and no USB peripheral is enabled. With USB dropped they
+  may become usable; the proposal says what the Nucleo connects to each before any of them is used. PA3 has OTG_HS_ULPI_D0
+  as AF10 (DS13313 Table 8); the board has no ULPI PHY, so that does not conflict.
 
 ## 8. Rejected candidates
 
