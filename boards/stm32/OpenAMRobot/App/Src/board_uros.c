@@ -365,7 +365,9 @@ static void publish_pending(void)
   if (board_base_status_pending())
   {
     fill_status_message(board_base_status_msg());
-    if (rcl_publish(&pub_status, &msg_status, NULL) == RCL_RET_OK)
+    const rcl_ret_t rc_pub_status = rcl_publish(&pub_status, &msg_status, NULL);
+
+    if (rc_pub_status == RCL_RET_OK)
     {
       board_base_status_published();
       board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
@@ -373,6 +375,8 @@ static void publish_pending(void)
     }
     else
     {
+      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_status);
+      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 100U;
       board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
       publish_error_streak++;
     }
@@ -380,7 +384,9 @@ static void publish_pending(void)
   if (board_base_aux_pending())
   {
     fill_aux_message(board_base_aux_msg());
-    if (rcl_publish(&pub_aux, &msg_aux, NULL) == RCL_RET_OK)
+    const rcl_ret_t rc_pub_aux = rcl_publish(&pub_aux, &msg_aux, NULL);
+
+    if (rc_pub_aux == RCL_RET_OK)
     {
       board_base_aux_published();
       board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
@@ -388,6 +394,8 @@ static void publish_pending(void)
     }
     else
     {
+      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_aux);
+      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 101U;
       board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
       publish_error_streak++;
     }

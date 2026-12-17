@@ -620,7 +620,7 @@ Start Probe
     Remove File    ${UROS_WORK}/probe.jsonl
     Remove File    ${UROS_WORK}/control.json
     Create File    ${UROS_WORK}/control.json    {"cmd_vel": null, "heartbeat": false, "enable": null}
-    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec python3 ${REPO}/tools/uros/ros_probe.py --out ${UROS_WORK}/probe.jsonl --control ${UROS_WORK}/control.json
+    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec /usr/bin/python3 ${REPO}/tools/uros/ros_probe.py --out ${UROS_WORK}/probe.jsonl --control ${UROS_WORK}/control.json
     ...    alias=probe    stdout=${UROS_WORK}/probe.log    stderr=STDOUT
 
 Probe Control
@@ -659,6 +659,14 @@ Uros Test Teardown
 
 Dump Uros Logs
     [Documentation]    What the agent and the probe wrote, on the console of a failed test (the first and the last lines): the runner's files are gone with the job.
+    ${base}=    Set Variable    ${BOARD['symbols']['board_uros_record']['address']}
+    ${words}=    Evaluate    {k: 0 for k in $UROS_IDX}
+    FOR    ${field}    ${index}    IN    &{UROS_IDX}
+        ${w}=    Read Word    ${{ ${base} + 4 * ${index} }}
+        Set To Dictionary    ${words}    ${field}=${w}
+    END
+    Log To Console    ---- board_uros_record ----
+${words}
     FOR    ${name}    IN    agent    probe
         ${found}    ${text}=    Run Keyword And Ignore Error    Get File    ${UROS_WORK}/${name}.log
         ${shown}=    Evaluate    ($text if $found == 'PASS' else '(no file)').splitlines()
