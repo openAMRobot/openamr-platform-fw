@@ -191,10 +191,20 @@ static void test_input_and_loop_parameters(void)
 
 static void test_transport_selection(void)
 {
-    /* One selection point; the bench default is USART3 through the ST-LINK VCP. UART only: no USB, no Ethernet. */
-    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
+    /* One selection point; the default is the bench, USART3 through the ST-LINK VCP, and the robot build selects UART9
+     * (this file is compiled for both: test_board_config_robot defines OAMR_TEST_EXPECT_ROBOT_UART and the macro).
+     * UART only: no USB, no Ethernet. */
     CHECK(OAMR_MICROROS_UART_BENCH != OAMR_MICROROS_UART_ROBOT);
+#ifdef OAMR_TEST_EXPECT_ROBOT_UART
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT);
+    CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "ROBOT_UART9_PD14_PD15") == 0);
+    CHECK(strcmp(OAMR_MICROROS_UART_INSTANCE_NAME, "UART9") == 0);
+#else
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
     CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "BENCH_USART3_VCP") == 0);
+    CHECK(strcmp(OAMR_MICROROS_UART_INSTANCE_NAME, "USART3") == 0);
+#endif
+    CHECK(OAMR_MICROROS_UART_BAUD == 115200u);
     /* The receive ring is a power of two and holds at least four loop periods at 115200 baud (11520 bytes/s). */
     CHECK(OAMR_TRANSPORT_RX_RING_BYTES == 1024u);
     CHECK((OAMR_TRANSPORT_RX_RING_BYTES & (OAMR_TRANSPORT_RX_RING_BYTES - 1u)) == 0u);

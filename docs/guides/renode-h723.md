@@ -17,7 +17,7 @@ chip; see "What the tests prove" below.
 | `tests/renode/robot/oamr_boot.robot` | the boot tests |
 | `tools/renode/gen_board_vars.py`, `oamr_board_dump.c` | board numbers from the firmware's own config headers: the platform for this build (HSE frequency, output wiring) and `board.json` |
 | `tools/renode/check_h723_map.py` | checks the platform against RM0468 (and Zephyr, with `--zephyr-dir`); the table is in [renode-map-check](../hardware/stm32h723/renode-map-check.md) |
-| `.github/workflows/firmware-renode-h723.yml` | builds both clock sources and runs the tests with antmicro/renode-test-action (pinned by commit, Renode pinned to the v1.17.1 commit) |
+| `.github/workflows/firmware-renode-h723.yml` | builds both clock sources and the robot UART build (preset `Release-Robot`) and runs the tests on each with antmicro/renode-test-action (pinned by commit, Renode pinned to the v1.17.1 commit) |
 
 The platform's HSE frequency follows the build: `gen_board_vars.py --hse-source X3_25MHZ` (the CMake variable
 `OAMR_HSE_SOURCE`; empty is the default 8 MHz ST-LINK MCO) compiles `oamr_board_dump.c` against
@@ -60,7 +60,8 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
 | No FDCAN Frame Is Sent At Boot | A hub and a frame counter on each of the three FDCAN buses: no frame from reset through one second of main loop; a frame sent by another node on bus 1 is counted (the monitor is not blind) and bus 2 stays at 0 |
 | IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The debounced Y32 input and its test come when the pin is approved |
-| USART3 Bytes Reach The Receive Ring Buffer | 100 bytes of a test pattern are written into USART3 with the model's own input (`sysbus.usart3 WriteChar`, queued by the model and delivered at the baud rate the firmware set); through the ELF symbols `uart_rx` and `rx_storage`: head 100, tail 0, received 100, overflow 0, no overrun, framing, noise or parity count, and the 100 bytes in the ring are the bytes sent, in order. The firmware has no hook for it |
+| Bytes Written Into The Selected UART Reach The Receive Ring Buffer | 100 bytes of a test pattern are written into the micro-ROS UART of the build (USART3 in the default images, UART9 in the Robot image, from `OAMR_MICROROS_UART`; `sysbus.usart3 WriteChar` or `sysbus.uart9 WriteChar`, queued by the model and delivered at the baud rate the firmware set); through the ELF symbols `uart_rx` and `rx_storage`: head 100, tail 0, received 100, overflow 0, no overrun, framing, noise or parity count, and the 100 bytes in the ring are the bytes sent, in order. The firmware has no hook for it |
+| The Other UART Has No Receive Path In This Image | 50 bytes written into the micro-ROS UART that the build did not select (UART9 in the default images, USART3 in the Robot image): the ring stays empty and nothing is counted (both UARTs are initialised, only the selected one has the receive interrupt); then 20 bytes into the selected one arrive in order |
 | A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes | 1500 bytes into the 1024-byte ring that nothing reads: 1024 kept (the first 1024 sent, unchanged), overflow 476, no UART error |
 | A Battery Voltage Set On The Model ADC Is Read Back Within One Code | Renode 1.17.1 has a real ADC model for the H7 (`STM32H7_ADC`, `adc1` at 0x40022000, one RESD voltage source per channel, value = round(mV / Vref x (2^bits - 1)) at the resolution the firmware programs): **no custom model was needed**. The test sets the model's channel 15 (PA3, A) to what the 47 k / 3.9 k divider gives for 20, 24, 29, 29.2 and 0 V at the battery input (`sysbus.adc1 SetVoltage <microvolts at the pin> 15`), waits some 20 ms reading periods and reads the firmware's averaged `board_sense_t.a_mv` (the `latest` symbol): within one 12-bit code at the input (10.5 mV; the observed errors are 6, 10, 3, 3 and 0 mV), not saturated, no conversion failure, and the reading time advances. It checks the scaling and the averaging path, not the converter (the model has no noise) |
 
@@ -82,10 +83,11 @@ one frame fails the silence test.
 | FDCAN: no bit timing, no acknowledgement, no arbitration, no clock calibration unit (a tagged CCFG only), no error counters | a frame is accepted when it is written; bit rate, wiring and bus-off are first power-up items | MCAN model on the shared message RAM, as upstream; the silence test counts frames |
 | GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; an external pull-down on PG0 and PG1 is not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
 | EXTI event mask registers (EMR) not implemented | warnings in the log | none needed |
+| UART9 has no registration alias in the RCC model (the list in 1.17.1 stops at USART6, UART7, UART8) | UART9 is not held in reset and not gated by UART9EN (RCC_APB2ENR bit 6), so the firmware's clock enable for it is not checked by Renode | the platform registers it on the bus without the RCC (`stm32h723.repl`); the `.ioc`/MSP are checked by `test_uart9_robot_transport`; the clock enable is a first power-up item |
 | ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A reads 0 unless a voltage is set; no noise, no settling, no sampling-time effect, no clamp | the test sets A explicitly; ADC against a meter is a first power-up item |
 | Option bytes (IWDG1_HW, TCM_AXI_SHARED, boot address) not modelled; the flash controller has the H743 register set; no flash timing or ECC | | the platform is the **factory-default** device (64 KB ITCM, 320 KB AXI; boot at 0x08000000, VTOR via `InitVectorTableOffset`); the first power-up checklist reads the option bytes |
 | DBGMCU is plain memory | the debugger freeze of the watchdog has no effect | first power-up step 7 |
-| Unmodelled but present on the chip: GPIOJ and K, TIM23 and TIM24, UART9, USART10, OCTOSPI, Ethernet MAC, USB, LTDC, SDMMC, HSEM, system memory | accesses are logged | none; the image does not touch them (Ethernet init is off: `OAMR_ETH_ENABLE` is 0) |
+| Unmodelled but present on the chip: GPIOJ and K, TIM23 and TIM24, USART10, OCTOSPI, Ethernet MAC, USB, LTDC, SDMMC, HSEM, system memory | accesses are logged | none; the image does not touch them (Ethernet init is off: `OAMR_ETH_ENABLE` is 0) |
 | PG0 and PG1 | no model: the outputs are reserved and held low (Architecture E has no firmware-driven contactor control) | the pin monitor only shows that they stay low |
 
 Virtual time and wall time: with no peer that runs on the wall clock (no CAN emulator, no agent), virtual time
@@ -104,7 +106,7 @@ peer must decide again.
 - The EXTI line of the IMU INT1 input reaches the CPU and its edges are counted.
 - A voltage set on the model's ADC channel of A is read back by the firmware, scaled through the divider and averaged, within
   one 12-bit code.
-- Bytes written into USART3 arrive in the receive ring buffer through the RXNE interrupt, in order; a burst larger than the
+- Bytes written into the micro-ROS UART of the build (USART3 by default, UART9 in the Robot image) arrive in the receive ring buffer through the RXNE interrupt, in order; a burst larger than the
   ring is counted as an overflow and never overwrites unread bytes. (The model does not produce framing, noise or parity
   errors, and an overrun only if the interrupt is too slow; the error handling is host-tested, `test_uart_rx`.)
 

@@ -4,10 +4,13 @@
 #include "main.h"
 #include "oamr_board_config.h"
 
-/* The UART behind the adapter: USART3 on the bench (huart3 from MX_USART3_UART_Init). The robot USART is not approved
- * yet (oamr_board_config.h stops the build if OAMR_MICROROS_UART_ROBOT is selected). */
+/* The UART behind the adapter, from OAMR_MICROROS_UART (oamr_board_config.h): USART3 on the bench (huart3 from
+ * MX_USART3_UART_Init), UART9 on the robot (huart9 from MX_UART9_Init). The other one is initialised and has no receive
+ * path in this image. */
 #if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
 #define OAMR_TRANSPORT_USART USART3
+#elif OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT
+#define OAMR_TRANSPORT_USART UART9
 #else
 #error "no UART is wired for this OAMR_MICROROS_UART value"
 #endif

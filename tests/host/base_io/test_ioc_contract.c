@@ -412,7 +412,7 @@ static void test_watchdog_matches_header_and_init(void)
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
     CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
     /* The generated IWDG call stays last in the sequence, after ADC1. */
-    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
+    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_UART9_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
     {
         const char *after_iwdg = strstr(main_text, "MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */");
 
@@ -765,7 +765,9 @@ static void test_adc_matches_ioc_and_init(void)
     CHECK(strstr(main_text, "hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;") != NULL);
     CHECK(strstr(main_text, "ADC_CHANNEL_10") == NULL); /* the M input is gone */
     CHECK(find_ioc_pin('C', 0u) == NULL);             /* PC0 stays in its reset (analog) state */
-    CHECK(find_ioc_pin('D', 14u) == NULL && find_ioc_pin('D', 15u) == NULL && find_ioc_pin('F', 3u) == NULL);
+    /* PD14 and PD15 carry no contact input any more (UART9 uses them as the robot micro-ROS UART), PF3 is free. */
+    CHECK(find_ioc_pin('F', 3u) == NULL);
+    CHECK(strncmp(find_ioc_pin('D', 14u)->signal, "UART9_", 6u) == 0 && strncmp(find_ioc_pin('D', 15u)->signal, "UART9_", 6u) == 0);
     for (i = 0u; i < sizeof(adcs) / sizeof(adcs[0]); i++) {
         const ioc_pin_t *p = find_ioc_pin(adcs[i].port, adcs[i].pin);
 
@@ -818,10 +820,13 @@ static void test_reserved_pins_stay_free(void)
     CHECK(usb == 6u);
     /* And no peripheral of the USB OTG kind is enabled: micro-ROS runs over a UART. */
     CHECK(strstr(ioc_text, "USB_OTG") == NULL);
-    /* The UART behind the one selection point is USART3 on PD8/PD9 for the bench. */
-    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
+    /* Both micro-ROS UARTs are configured in every build: USART3 on PD8/PD9 for the bench (ST-LINK VCP) and UART9 on
+     * PD14 (RX) and PD15 (TX) for the robot (DS13313 Rev 5 Table 8: AF11). The selection point decides which one has the
+     * receive path (test_transport_selection, test_uart9_robot_transport). */
     CHECK(strcmp(find_ioc_pin('D', 8u)->signal, "USART3_TX") == 0);
     CHECK(strcmp(find_ioc_pin('D', 9u)->signal, "USART3_RX") == 0);
+    CHECK(strcmp(find_ioc_pin('D', 14u)->signal, "UART9_RX") == 0);
+    CHECK(strcmp(find_ioc_pin('D', 15u)->signal, "UART9_TX") == 0);
 }
 
 static void test_main_c_matches_header(void)
@@ -859,8 +864,10 @@ static void test_timer_and_uart_policy(void)
 
     CHECK(ioc_num("TIM13.Prescaler") == OAMR_TIM13_PRESCALER);
     CHECK(ioc_num("TIM13.Period") == OAMR_TIM13_PERIOD);
-    CHECK(ioc_num("USART3.BaudRate") == 115200ul);
+    CHECK(ioc_num("USART3.BaudRate") == OAMR_MICROROS_UART_BAUD);
     CHECK(ioc_is("USART3.Mode", "MODE_TX_RX"));
+    CHECK(ioc_num("UART9.BaudRate") == OAMR_MICROROS_UART_BAUD);
+    CHECK(ioc_is("UART9.Mode", "MODE_TX_RX"));
     /* 7.17-K takes wheel speed from the ZLAC over CAN1: no encoder timers. TIM13 is the only timer. */
     for (i = 0u; i < 64u; i++) {
         char key[32];
@@ -874,6 +881,83 @@ static void test_timer_and_uart_policy(void)
     CHECK(timers == 1u);
     /* Ethernet stays configured in the .ioc and is not started by any code in this phase. */
     CHECK(ioc_is("ETH.MediaInterface", "HAL_ETH_RMII_MODE"));
+}
+
+static void test_uart9_robot_transport(void)
+{
+    char *it = read_board_file("Core/Src/stm32h7xx_it.c");
+    char *msp = read_board_file("Core/Src/stm32h7xx_hal_msp.c");
+    char *transport = read_board_file("App/Src/board_transport.c");
+    const char *u9;
+    const char *u9_end;
+
+    CHECK(it != NULL && msp != NULL && transport != NULL);
+    if (it == NULL || msp == NULL || transport == NULL) {
+        free(it);
+        free(msp);
+        free(transport);
+        return;
+    }
+    /* .ioc: UART9 is enabled, asynchronous, 8N1 at the named baud, no flow control, IRQ at the priority of the others. */
+    CHECK(strstr(ioc_text, "Mcu.IP22=UART9\n") != NULL);
+    CHECK(ioc_is("PD14.Mode", "Asynchronous") && ioc_is("PD15.Mode", "Asynchronous"));
+    CHECK(ioc_is("UART9.VirtualMode-Asynchronous", "VM_ASYNC"));
+    CHECK(ioc_is("NVIC.UART9_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
+    CHECK(ioc_is("NVIC.USART3_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
+    /* Generated init: the same parameters as USART3, the baud from the config header's number. */
+    CHECK(main_c_has("huart9.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD));
+    CHECK(main_c_has("huart3.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD));
+    u9 = strstr(main_text, "static void MX_UART9_Init(void)\n{");
+    CHECK(u9 != NULL);
+    if (u9 != NULL) {
+        u9_end = strstr(u9, "\n}\n");
+        CHECK(u9_end != NULL);
+        if (u9_end != NULL) {
+            char body[2048];
+            size_t n = (size_t)(u9_end - u9);
+
+            if (n >= sizeof(body)) {
+                n = sizeof(body) - 1u;
+            }
+            (void)memcpy(body, u9, n);
+            body[n] = '\0';
+            CHECK(strstr(body, "huart9.Instance = UART9;") != NULL);
+            CHECK(strstr(body, "huart9.Init.WordLength = UART_WORDLENGTH_8B;") != NULL);
+            CHECK(strstr(body, "huart9.Init.StopBits = UART_STOPBITS_1;") != NULL);
+            CHECK(strstr(body, "huart9.Init.Parity = UART_PARITY_NONE;") != NULL);
+            CHECK(strstr(body, "huart9.Init.Mode = UART_MODE_TX_RX;") != NULL);
+            CHECK(strstr(body, "huart9.Init.HwFlowCtl = UART_HWCONTROL_NONE;") != NULL);
+            CHECK(strstr(body, "HAL_UART_Init(&huart9)") != NULL);
+        }
+    }
+    CHECK(strstr(main_text, "  MX_UART9_Init();\n") != NULL);
+    /* MSP: clock, PD14 and PD15 as alternate function 11 with no pull, the interrupt enabled. */
+    u9 = strstr(msp, "  else if(huart->Instance==UART9)\n  {");
+    CHECK(u9 != NULL);
+    if (u9 != NULL) {
+        u9_end = strstr(u9, "/* USER CODE END UART9_MspInit 1 */");
+        CHECK(u9_end != NULL);
+        CHECK(strstr(u9, "__HAL_RCC_UART9_CLK_ENABLE();") != NULL && strstr(u9, "__HAL_RCC_UART9_CLK_ENABLE();") < u9_end);
+        CHECK(strstr(u9, "__HAL_RCC_GPIOD_CLK_ENABLE();") != NULL && strstr(u9, "__HAL_RCC_GPIOD_CLK_ENABLE();") < u9_end);
+        CHECK(strstr(u9, "GPIO_InitStruct.Pin = GPIO_PIN_14|GPIO_PIN_15;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Pull = GPIO_NOPULL;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Alternate = GPIO_AF11_UART9;") != NULL);
+        CHECK(strstr(u9, "HAL_NVIC_SetPriority(UART9_IRQn, 5, 0);") != NULL);
+        CHECK(strstr(u9, "HAL_NVIC_EnableIRQ(UART9_IRQn);") != NULL);
+    }
+    /* The adapter binds the selected UART, and each handler calls the receive path only if its UART is the selected one. */
+    CHECK(strstr(transport, "#define OAMR_TRANSPORT_USART USART3") != NULL);
+    CHECK(strstr(transport, "#define OAMR_TRANSPORT_USART UART9") != NULL);
+    CHECK(strstr(it, "void UART9_IRQHandler(void)\n{\n#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT\n") != NULL);
+    CHECK(strstr(it, "void USART3_IRQHandler(void)\n{\n#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH\n") != NULL);
+    CHECK(count_substr(it, "board_transport_uart_irq();") == 2u);
+    CHECK(strstr(it, "HAL_UART_IRQHandler(&huart9);") != NULL && strstr(it, "HAL_UART_IRQHandler(&huart3);") != NULL);
+    /* No DMA and no IDLE interrupt for UART9 either (test_image_rules covers the .ioc and the sources). */
+    CHECK(strstr(ioc_text, "UART9.DMA") == NULL && strstr(ioc_text, "DMA_UART9") == NULL);
+    free(it);
+    free(msp);
+    free(transport);
 }
 
 static void test_ethernet_is_kept_but_not_initialised(void)
@@ -931,6 +1015,7 @@ int main(void)
     RUN(test_reserved_pins_stay_free);
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
+    RUN(test_uart9_robot_transport);
     RUN(test_ethernet_is_kept_but_not_initialised);
     free(ioc_text);
     free(main_text);

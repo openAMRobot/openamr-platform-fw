@@ -366,24 +366,31 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UIN
 /* micro-ROS (step 2.4 implements the client) talks to the host over a UART, on the bench and on the robot; USB and
  * Ethernet are not part of the plan. This is the one place that names which UART; the byte path sits behind one
  * adapter (oamr/byte_transport.h, App/Src/board_transport.c), so switching it touches this value and that adapter,
- * never the core.
- *   OAMR_MICROROS_UART_BENCH  USART3 on PD8/PD9 through the ST-LINK virtual COM port (UM2407, SB12 and SB19), 115200 8N1
- *   OAMR_MICROROS_UART_ROBOT  a free USART wired to the UART header of the Seeed reComputer on the Jetson
- *                             (/dev/ttyTHS1). Its instance and pins are a proposal that the owner has not approved
- *                             (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md), so selecting it stops the build
- *                             until the approved USART is entered here and in board_transport.c.
- * Only the micro-ROS UART has a receive path. The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) are
- * initialised and have none. */
+ * never the core. The default is BENCH; the robot image is built with the CMake cache variable OAMR_MICROROS_UART=ROBOT
+ * (preset Release-Robot), which passes -DOAMR_MICROROS_UART=OAMR_MICROROS_UART_ROBOT.
+ *   OAMR_MICROROS_UART_BENCH  USART3 on PD8/PD9 through the ST-LINK virtual COM port (UM2407, SB12 and SB19)
+ *   OAMR_MICROROS_UART_ROBOT  UART9 on PD14 (RX) and PD15 (TX), AF11 (DS13313 Rev 5 Table 8), Zio CN7-16 and CN7-18, no
+ *                             flow control, 3.3 V logic, wired to the UART header of the Seeed reComputer Robotics J4011
+ *                             (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md, approved by the owner)
+ * Both UARTs are initialised in both builds (the generated init); only the selected one has the receive interrupt and the
+ * ring. The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) are initialised and have none. */
 #define OAMR_MICROROS_UART_BENCH 1
 #define OAMR_MICROROS_UART_ROBOT 2
 #ifndef OAMR_MICROROS_UART
 #define OAMR_MICROROS_UART OAMR_MICROROS_UART_BENCH
 #endif
 
+/* Baud rate of the micro-ROS UART, bench and robot: 8N1. Named parameter: the generated init of USART3 and UART9
+ * (main.c) and the .ioc (USART3.BaudRate, UART9.BaudRate) must say the same, test_ioc_contract checks it.
+ * TODO(Evans): the rate micro-ROS will use. */
+#define OAMR_MICROROS_UART_BAUD UINT32_C(115200)
+
 #if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
 #define OAMR_MICROROS_UART_LABEL "BENCH_USART3_VCP"
+#define OAMR_MICROROS_UART_INSTANCE_NAME "USART3"
 #elif OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT
-#error "OAMR_MICROROS_UART_ROBOT: the robot USART is only a proposal; enter the approved instance and pins first (TODO(Evans))"
+#define OAMR_MICROROS_UART_LABEL "ROBOT_UART9_PD14_PD15"
+#define OAMR_MICROROS_UART_INSTANCE_NAME "UART9"
 #else
 #error "OAMR_MICROROS_UART must be OAMR_MICROROS_UART_BENCH or OAMR_MICROROS_UART_ROBOT"
 #endif

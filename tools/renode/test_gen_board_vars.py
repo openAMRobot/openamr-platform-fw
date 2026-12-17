@@ -33,6 +33,16 @@ class BoardVars(unittest.TestCase):
         self.assertEqual(b["pll1_vci_hz"], 12500000)
         self.assertEqual(b["sysclk_actual_hz"], 191999816)  # 12.5 MHz x (30 + 5898 / 8192) / 2, whole hertz
 
+    def test_microros_uart_follows_the_build(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual((b["microros_uart"], b["microros_instance"], b["microros_baud"]), ("BENCH_USART3_VCP", "USART3", 115200))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", microros_uart="BENCH"))
+        self.assertEqual(b["microros_instance"], "USART3")
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", microros_uart="ROBOT"))
+        self.assertEqual((b["microros_uart"], b["microros_instance"], b["microros_baud"]), ("ROBOT_UART9_PD14_PD15", "UART9", 115200))
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", microros_uart="USB")
+
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "X4")

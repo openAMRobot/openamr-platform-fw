@@ -30,6 +30,13 @@
             "cacheVariables": {
                 "OAMR_HSE_SOURCE": "X3_25MHZ"
             }
+        },
+        {
+            "name": "Release-Robot",
+            "inherits": "Release",
+            "cacheVariables": {
+                "OAMR_MICROROS_UART": "ROBOT"
+            }
         }
     ],
     "buildPresets": [
@@ -44,6 +51,10 @@
         {
             "name": "Release-X3",
             "configurePreset": "Release-X3"
+        },
+        {
+            "name": "Release-Robot",
+            "configurePreset": "Release-Robot"
         }
     ]
 }

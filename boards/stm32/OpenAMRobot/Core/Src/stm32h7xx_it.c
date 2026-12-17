@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "board_transport.h"
+#include "oamr_board_config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -68,6 +69,7 @@ extern UART_HandleTypeDef huart8;
 extern UART_HandleTypeDef huart2;
 extern UART_HandleTypeDef huart3;
 extern UART_HandleTypeDef huart6;
+extern UART_HandleTypeDef huart9;
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -262,8 +264,12 @@ void USART2_IRQHandler(void)
   */
 void USART3_IRQHandler(void)
 {
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
   /* The micro-ROS UART on the bench: RXNE into a ring buffer, errors counted and cleared (board_transport.c). */
   board_transport_uart_irq();
+#else
+  HAL_UART_IRQHandler(&huart3); /* initialised, no receive path in the robot image */
+#endif
 }
 
 /**
@@ -320,6 +326,19 @@ void USART6_IRQHandler(void)
   /* USER CODE BEGIN USART6_IRQn 1 */
 
   /* USER CODE END USART6_IRQn 1 */
+}
+
+/**
+  * @brief This function handles UART9 global interrupt.
+  */
+void UART9_IRQHandler(void)
+{
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT
+  /* The micro-ROS UART on the robot: RXNE into a ring buffer, errors counted and cleared (board_transport.c). */
+  board_transport_uart_irq();
+#else
+  HAL_UART_IRQHandler(&huart9); /* initialised, no receive path in the bench image */
+#endif
 }
 
 /**

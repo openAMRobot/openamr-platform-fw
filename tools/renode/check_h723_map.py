@@ -62,6 +62,7 @@ RM = {
     "uart5": ("UART5", 0x40005000, 0x400053FF, "Table 7 p.138"),
     "uart4": ("UART4", 0x40004C00, 0x40004FFF, "Table 7 p.138"),
     "usart3": ("USART3", 0x40004800, 0x40004BFF, "Table 7 p.138"),
+    "uart9": ("UART9", 0x40011800, 0x40011BFF, "Table 7 p.137"),
     "usart2": ("USART2", 0x40004400, 0x400047FF, "Table 7 p.138"),
     "timer13": ("TIM13", 0x40001C00, 0x40001FFF, "Table 7 p.138"),
 }
@@ -92,6 +93,7 @@ IRQ = [
     ("UART4", [52], "UART4", "uart4"),
     ("UART5", [53], "UART5", "uart5"),
     ("USART6", [71], "USART6", "usart6"),
+    ("UART9", [155], "UART9", "uart9"),
     ("UART7", [82], "UART7", "uart7"),
     ("UART8", [83], "UART8", "uart8"),
     ("SPI4", [84], "SPI4", "spi4"),

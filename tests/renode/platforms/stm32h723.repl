@@ -22,7 +22,7 @@
 //   - DBGMCU as a plain register block at 0x5C001000 (RM0468 section 65.x), device ID 0x483;
 //   - SPI4 interrupt connected to NVIC input 84 (RM0468 Table 140; Zephyr stm32h7.dtsi): the upstream file leaves it open;
 //   - USART/UART interrupts go straight to the NVIC (RM0468 Table 140), not through the EXTI wake-up model.
-// Not modelled, because the image does not use them: GPIOJ/K, TIM23/24, UART9, USART10, OCTOSPI, the
+// Not modelled, because the image does not use them: GPIOJ/K, TIM23/24, USART10, OCTOSPI, the
 // Ethernet MAC (the image never initialises it), USB, LTDC, SDMMC, HSEM, the system memory area and the
 // alternate-function pin matrix of the timers.
 //
@@ -226,6 +226,13 @@ usart6: UART.STM32F7_USART @ {
     }
     frequency: 200000000
     IRQ -> nvic@71
+
+// Renode 1.17.1's RCC model has no registration alias for UART9 (the list stops at USART6 and UART7/8), so this UART is
+// not registered with the RCC: it is not held in reset and not gated by RCC_APB2ENR bit 6 (UART9EN, RM0468 section 8.7).
+// The firmware's clock enable for it is therefore not checked by Renode.
+uart9: UART.STM32F7_USART @ sysbus 0x40011800
+    frequency: 200000000
+    IRQ -> nvic@155
 
 uart7: UART.STM32F7_USART @ {
         sysbus 0x40007800;

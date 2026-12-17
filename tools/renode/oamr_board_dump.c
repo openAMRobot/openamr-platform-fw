@@ -12,6 +12,9 @@
 int main(void)
 {
     (void)printf("hse_source=%s\n", OAMR_HSE_SOURCE_LABEL);
+    (void)printf("microros_uart=%s\n", OAMR_MICROROS_UART_LABEL);
+    (void)printf("microros_instance=%s\n", OAMR_MICROROS_UART_INSTANCE_NAME);
+    (void)printf("microros_baud=%lu\n", (unsigned long)OAMR_MICROROS_UART_BAUD);
     (void)printf("hse_hz=%lu\n", (unsigned long)OAMR_HSE_HZ);
     (void)printf("hse_bypass=%lu\n", (unsigned long)OAMR_HSE_BYPASS);
     (void)printf("pll1=%lu,%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,

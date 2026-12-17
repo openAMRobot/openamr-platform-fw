@@ -24,6 +24,7 @@ import sys
 import tempfile
 
 HSE_SOURCES = ("", "STLINK_MCO_8MHZ", "X3_25MHZ")
+MICROROS_UARTS = ("", "BENCH", "ROBOT")
 PIN_MONITOR_ADDRESS = 0xF0000000
 
 INCLUDE_DIRS = (
@@ -35,10 +36,12 @@ INCLUDE_DIRS = (
 )
 
 
-def build_and_run_dump(repo, hse_source="", cc=None):
+def build_and_run_dump(repo, hse_source="", cc=None, microros_uart=""):
     """Compile and run oamr_board_dump.c, return its stdout."""
     if hse_source not in HSE_SOURCES:
         raise ValueError("hse_source must be one of %r, not %r" % (HSE_SOURCES, hse_source))
+    if microros_uart not in MICROROS_UARTS:
+        raise ValueError("microros_uart must be one of %r, not %r" % (MICROROS_UARTS, microros_uart))
     cc = cc or os.environ.get("CC", "cc")
     src = os.path.join(repo, "tools", "renode", "oamr_board_dump.c")
     with tempfile.TemporaryDirectory() as tmp:
@@ -48,6 +51,8 @@ def build_and_run_dump(repo, hse_source="", cc=None):
             cmd += ["-I", os.path.join(repo, inc)]
         if hse_source:
             cmd.append("-DOAMR_HSE_SOURCE=OAMR_HSE_SOURCE_" + hse_source)
+        if microros_uart:
+            cmd.append("-DOAMR_MICROROS_UART=OAMR_MICROROS_UART_" + microros_uart)
         subprocess.run(cmd, check=True)
         return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
 
@@ -72,7 +77,7 @@ def parse_dump(text):
             board["sense"] = dict(zip(("r_top", "r_bottom", "vref_mv", "bits"), (int(v) for v in value.split(","))))
         elif key == "pll1":
             board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
-        elif key in ("hse_source",):
+        elif key in ("hse_source", "microros_uart", "microros_instance"):
             board[key] = value
         else:
             board[key] = int(value)
@@ -132,12 +137,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     ap.add_argument("--hse-source", default=os.environ.get("OAMR_HSE_SOURCE", ""), choices=HSE_SOURCES)
+    ap.add_argument("--microros-uart", default=os.environ.get("OAMR_MICROROS_UART", ""), choices=MICROROS_UARTS,
+                    help="the CMake cache variable OAMR_MICROROS_UART of the firmware build (empty = BENCH, USART3)")
     ap.add_argument("--elf", help="add the sizes of the symbols the tests read")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
-    board = parse_dump(build_and_run_dump(repo, args.hse_source))
+    board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart))
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
@@ -150,8 +157,9 @@ def main(argv=None):
     platform = os.path.join(repo, "tests", "renode", "platforms", "stm32h723.repl")
     with open(os.path.join(args.out, "oamr_h723_board.repl"), "w") as f:
         f.write(board_repl(board, platform))
-    print("hse_source=%s hse_hz=%d outputs=%d inputs=%d -> %s" % (board["hse_source"], board["hse_hz"],
-                                                                     len(board["outputs"]), len(board["inputs"]), args.out))
+    print("hse_source=%s hse_hz=%d micro-ROS UART=%s outputs=%d inputs=%d -> %s" % (
+        board["hse_source"], board["hse_hz"], board["microros_instance"], len(board["outputs"]), len(board["inputs"]),
+        args.out))
     return 0
 
 

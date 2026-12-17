@@ -63,6 +63,8 @@
     X('D', 9, "USART3_RX") \
     X('D', 12, "FDCAN3_RX") \
     X('D', 13, "FDCAN3_TX") \
+    X('D', 14, "UART9_RX") \
+    X('D', 15, "UART9_TX") \
     X('E', 0, "UART8_RX") \
     X('E', 1, "UART8_TX") \
     X('E', 2, "GPIO_Output") \

@@ -45,6 +45,18 @@ if(OAMR_HSE_SOURCE)
     message(STATUS "HSE source: ${OAMR_HSE_SOURCE}")
 endif()
 
+# The micro-ROS UART of the image: empty or BENCH (USART3 through the ST-LINK VCP, the default) or ROBOT (UART9 on PD14
+# and PD15, wired to the reComputer UART header). Config/oamr_board_config.h, OAMR_MICROROS_UART.
+set(OAMR_MICROROS_UART "" CACHE STRING "micro-ROS UART: empty (default, BENCH) or ROBOT")
+set_property(CACHE OAMR_MICROROS_UART PROPERTY STRINGS "" BENCH ROBOT)
+if(OAMR_MICROROS_UART)
+    if(NOT OAMR_MICROROS_UART MATCHES "^(BENCH|ROBOT)$")
+        message(FATAL_ERROR "OAMR_MICROROS_UART must be empty, BENCH or ROBOT, not '${OAMR_MICROROS_UART}'")
+    endif()
+    add_compile_definitions(OAMR_MICROROS_UART=OAMR_MICROROS_UART_${OAMR_MICROROS_UART})
+    message(STATUS "micro-ROS UART: ${OAMR_MICROROS_UART}")
+endif()
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 

@@ -53,6 +53,7 @@ The upstream files the platform was derived from are Renode v1.17.1 (commit
 | dma1 | 0x40020000 | model | DMA1 0x40020000-0x400203FF (Table 7 p.137) | 0x40020000 | ok |
 | spi4 | 0x40013400 | model | SPI4 0x40013400-0x400137FF (Table 7 p.137) | 0x40013400 | ok |
 | usart6 | 0x40011400 | model | USART6 0x40011400-0x400117FF (Table 7 p.137) | 0x40011400 | ok |
+| uart9 | 0x40011800 | model | UART9 0x40011800-0x40011BFF (Table 7 p.137) | 0x40011800 | ok |
 | fdcan3 | 0x4000D400 | model | FDCAN3 0x4000D400-0x4000D7FF (Table 7 p.138) | 0x4000D400 | ok |
 | canMessageRAM | 0x4000AC00 | 0x2800 | CAN Message RAM 0x4000AC00-0x4000D3FF (Table 7 p.138) | no node | ok |
 | fdcan2 | 0x4000A400 | model | FDCAN2 0x4000A400-0x4000A7FF (Table 7 p.138) | 0x4000A400 | ok |
@@ -91,6 +92,7 @@ NVIC input numbers, RM0468 Table 140 (vector table; position 0 is the first inte
 | UART4 | uart4 | 52 | 52 | UART4 | 52 | ok |
 | UART5 | uart5 | 53 | 53 | UART5 | 53 | ok |
 | USART6 | usart6 | 71 | 71 | USART6 | 71 | ok |
+| UART9 | uart9 | 155 | 155 | UART9 | 155 | ok |
 | UART7 | uart7 | 82 | 82 | UART7 | 82 | ok |
 | UART8 | uart8 | 83 | 83 | UART8 | 83 | ok |
 | SPI4 | spi4 | 84 | 84 | SPI4 | 84 | ok |
@@ -101,7 +103,7 @@ test instrument (`pins` at 0xF0000000) is outside the memory map on purpose.
 
 ## Result: agreements
 
-All 40 address entries and all 23 interrupt rows agree with RM0468. Where Zephyr has a node at the same base, its
+All 41 address entries and all 24 interrupt rows agree with RM0468. Where Zephyr has a node at the same base, its
 interrupt numbers agree as well. No disagreement between the .repl and RM0468 is left.
 
 ## Disagreements found, and what was done

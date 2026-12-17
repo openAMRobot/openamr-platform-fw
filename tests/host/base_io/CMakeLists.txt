@@ -85,6 +85,24 @@ target_compile_definitions(test_ioc_contract PRIVATE
     OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
     OAMR_HAL_RCC_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.c"
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
+# The same two files again for the robot build (OAMR_MICROROS_UART=ROBOT, preset Release-Robot): the selected UART is UART9.
+foreach(robot_test test_board_config test_ioc_contract)
+    add_executable(${robot_test}_robot ${robot_test}.c)
+    target_include_directories(${robot_test}_robot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+    target_link_libraries(${robot_test}_robot PRIVATE oamr_base_io m)
+    target_compile_definitions(${robot_test}_robot PRIVATE OAMR_MICROROS_UART=OAMR_MICROROS_UART_ROBOT
+                               OAMR_TEST_EXPECT_ROBOT_UART)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${robot_test}_robot PRIVATE -Wall -Wextra -Werror -Wconversion -Wshadow
+                               -Wstrict-prototypes -Wpedantic)
+    endif()
+    add_test(NAME ${robot_test}_robot COMMAND ${robot_test}_robot)
+endforeach()
+target_compile_definitions(test_ioc_contract_robot PRIVATE
+    OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
+    OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
+    OAMR_HAL_RCC_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.c"
+    OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
 oamr_add_base_io_test(test_image_rules)
 target_compile_definitions(test_image_rules PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"

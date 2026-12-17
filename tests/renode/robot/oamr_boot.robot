@@ -16,6 +16,8 @@ Test Teardown     Test Teardown
 ${REPO}                  ${CURDIR}/../../..
 ${ELF}                   %{OAMR_ELF=${REPO}/boards/stm32/OpenAMRobot/build/Release/OpenAMRobot.elf}
 ${HSE_SOURCE}            %{OAMR_HSE_SOURCE=}
+# The CMake cache variable OAMR_MICROROS_UART of the build under test: empty or BENCH (USART3), ROBOT (UART9).
+${MICROROS_UART}         %{OAMR_MICROROS_UART=}
 ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
@@ -63,16 +65,17 @@ Prepare Board
     Setup
     File Should Exist    ${ELF}
     ${result}=    Run Process    python3    ${REPO}/tools/renode/gen_board_vars.py    --repo    ${REPO}
-    ...    --hse-source    ${HSE_SOURCE}    --elf    ${ELF}    --out    ${OUT}
+    ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --elf    ${ELF}    --out    ${OUT}
     Log    ${result.stdout}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     ${json}=    Get File    ${OUT}/board.json
     ${board}=    Evaluate    json.loads($json)    modules=json
     Set Suite Variable    ${BOARD}    ${board}
     ${sha}=    Evaluate    hashlib.sha256(open($ELF, 'rb').read()).hexdigest()    modules=hashlib
-    Log To Console    \nELF ${ELF}\nSHA-256 ${sha}\nHSE source ${board['hse_source']} (${board['hse_hz']} Hz)
+    Log To Console    \nELF ${ELF}\nSHA-256 ${sha}\nHSE source ${board['hse_source']} (${board['hse_hz']} Hz)\nmicro-ROS UART ${board['microros_instance']}
     Set Suite Metadata    ELF SHA-256    ${sha}
     Set Suite Metadata    HSE source    ${board['hse_source']}
+    Set Suite Metadata    micro-ROS UART    ${board['microros_instance']}
     Should Be Equal As Integers    ${board['symbols']['uart_rx']['size']}    ${RX_STRUCT_SIZE}
     ...    msg=oamr_uart_rx_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['rx_storage']['size']}    ${board['transport_rx_ring_bytes']}
@@ -164,14 +167,29 @@ Test Pattern
     ${bytes}=    Evaluate    [(i * 7 + 3) & 255 for i in range(${count})]
     RETURN    ${bytes}
 
-Feed USART3
-    [Documentation]    Writes the test pattern into the receive side of USART3 through the model's own input (the
-    ...    monitor command WriteChar, queued by the model and delivered at the baud rate the firmware set). The firmware has
-    ...    no hook for it.
+Uart Model Name
+    [Documentation]    The model of the UART the build selected (board.json microros_instance, from the firmware's own
+    ...    config header): usart3 on the bench, uart9 on the robot. The other one is Other Uart Model Name.
+    ${name}=    Evaluate    $BOARD['microros_instance'].lower()
+    RETURN    ${name}
+
+Other Uart Model Name
+    ${name}=    Evaluate    'uart9' if $BOARD['microros_instance'] == 'USART3' else 'usart3'
+    RETURN    ${name}
+
+Feed Uart
+    [Documentation]    Writes the test pattern into the receive side of a UART model through the model's own input (the
+    ...    monitor command WriteChar, queued by the model and delivered at the baud rate the firmware set). The firmware
+    ...    has no hook for it.
+    [Arguments]    ${model}    ${count}
+    ${lines}=    Evaluate    chr(10).join('sysbus.${model} WriteChar %d' % ((i * 7 + 3) & 255) for i in range(${count})) + chr(10)
+    Create File    ${OUT}/feed_${model}.resc    ${lines}
+    Execute Script    ${OUT}/feed_${model}.resc
+
+Feed Selected Uart
     [Arguments]    ${count}
-    ${lines}=    Evaluate    chr(10).join('sysbus.usart3 WriteChar %d' % ((i * 7 + 3) & 255) for i in range(${count})) + chr(10)
-    Create File    ${OUT}/feed_usart3.resc    ${lines}
-    Execute Script    ${OUT}/feed_usart3.resc
+    ${model}=    Uart Model Name
+    Feed Uart    ${model}    ${count}
 
 Sense Field
     [Arguments]    ${offset}
@@ -351,14 +369,14 @@ IMU INT1 Edges Are Counted By EXTI
     ${after}=    Read Word    ${edges}
     Should Be Equal As Integers    ${{ ${after} - ${before} }}    3    one count per edge: rising, falling, rising
 
-USART3 Bytes Reach The Receive Ring Buffer
-    [Documentation]    100 bytes written into USART3 arrive in the ring buffer through the RXNE interrupt: the count, the
+Bytes Written Into The Selected UART Reach The Receive Ring Buffer
+    [Documentation]    100 bytes written into the micro-ROS UART of the build (USART3 on the bench, UART9 on the robot) arrive in the ring buffer through the RXNE interrupt: the count, the
     ...    order and the content (read from the ring storage in the ELF), nothing counted as an overflow or an error. The
     ...    ring has no reader until micro-ROS exists (step 2.4), so the bytes stay where the interrupt put them.
     Run To Main Loop
     ${head0}=    Uart Rx Field    ${RX_HEAD_AT}
     Should Be Equal As Integers    ${head0}    0    the ring was not empty before the test wrote anything
-    Feed USART3    100
+    Feed Selected Uart    100
     Run For    0.05
     ${head}=    Uart Rx Field    ${RX_HEAD_AT}
     ${tail}=    Uart Rx Field    ${RX_TAIL_AT}
@@ -376,11 +394,34 @@ USART3 Bytes Reach The Receive Ring Buffer
     ${want}=    Test Pattern    100
     Should Be Equal    ${got}    ${want}    the bytes in the ring are not the bytes that were sent
 
+The Other UART Has No Receive Path In This Image
+    [Documentation]    Bytes written into the micro-ROS UART that this build did not select (UART9 in the bench image, USART3
+    ...    in the robot image) are not received by the firmware: both UARTs are initialised, only the selected one has the
+    ...    receive interrupt and the ring, so the ring stays empty and nothing is counted. Then the selected UART still
+    ...    delivers its bytes (the unselected one did not disturb it).
+    Run To Main Loop
+    ${other}=    Other Uart Model Name
+    Feed Uart    ${other}    50
+    Run For    0.05
+    ${head}=    Uart Rx Field    ${RX_HEAD_AT}
+    ${received}=    Uart Rx Field    ${RX_RECEIVED_AT}
+    ${overflow}=    Uart Rx Field    ${RX_OVERFLOW_AT}
+    Should Be Equal As Integers    ${head}    0    the unselected UART ${other} put bytes in the ring
+    Should Be Equal As Integers    ${received}    0
+    Should Be Equal As Integers    ${overflow}    0
+    Feed Selected Uart    20
+    Run For    0.02
+    ${received}=    Uart Rx Field    ${RX_RECEIVED_AT}
+    Should Be Equal As Integers    ${received}    20
+    ${got}=    Rx Ring Content    20
+    ${want}=    Test Pattern    20
+    Should Be Equal    ${got}    ${want}
+
 A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes
     [Documentation]    1500 bytes into a 1024-byte ring that nobody reads: the first 1024 are kept, in order and
     ...    unchanged; the other 476 are dropped and counted in the ring's overflow counter; no UART error is counted.
     Run To Main Loop
-    Feed USART3    1500
+    Feed Selected Uart    1500
     Run For    0.3
     ${head}=    Uart Rx Field    ${RX_HEAD_AT}
     ${tail}=    Uart Rx Field    ${RX_TAIL_AT}
