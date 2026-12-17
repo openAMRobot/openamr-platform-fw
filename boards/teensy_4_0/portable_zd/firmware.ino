@@ -46,6 +46,10 @@
   if (uxr_millis() - init > MS) { X; init = uxr_millis(); } \
 } while (0)
 
+/* PlatformIO inserts its generated prototypes before the first function. With the
+ * trace block below that is inside the block, which is inactive in a normal build. */
+void flashLED(int n_times);
+
 #ifdef OAMR_TEENSY_SETUP_TRACE
 /* Bench debug build only (bench test 17 Dec): prints setup progress on USB serial
  * and blinks the LED. Never for motion; not for merge. Absent by default, so the
