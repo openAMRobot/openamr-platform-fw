@@ -1,0 +1,169 @@
+/* SPDX-License-Identifier: MIT */
+#include "board_can3.h"
+
+#include "board_clock.h"
+#include "main.h"
+#include "oamr_lift_config.h"
+
+#include <string.h>
+
+extern FDCAN_HandleTypeDef hfdcan3;
+
+typedef struct
+{
+  oamr_co_frame_t frame;
+  uint64_t rx_us;
+} rx_slot_t;
+
+#define RX_MASK (OAMR_CAN3_RX_QUEUE_DEPTH - 1U)
+
+static rx_slot_t rxq[OAMR_CAN3_RX_QUEUE_DEPTH];
+static volatile uint32_t rx_head; /* written by the interrupt */
+static volatile uint32_t rx_tail; /* written by the main loop */
+
+board_can_stats_t can3_stats;
+
+bool board_can3_start(void)
+{
+  FDCAN_FilterTypeDef filter;
+
+  (void)memset(&filter, 0, sizeof(filter));
+  filter.IdType = FDCAN_STANDARD_ID;
+  filter.FilterIndex = 0U;
+  filter.FilterType = FDCAN_FILTER_MASK;
+  filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  filter.FilterID1 = OAMR_CAN3_FILTER_ID;
+  filter.FilterID2 = OAMR_CAN3_FILTER_MASK;
+  if (HAL_FDCAN_ConfigFilter(&hfdcan3, &filter) != HAL_OK)
+  {
+    return false;
+  }
+  /* Whatever the filter does not accept is rejected, remote frames too. */
+  if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK)
+  {
+    return false;
+  }
+  if (HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0U) != HAL_OK)
+  {
+    return false;
+  }
+  if (HAL_FDCAN_Start(&hfdcan3) != HAL_OK)
+  {
+    return false;
+  }
+  can3_stats.started = 1U;
+  return true;
+}
+
+void board_can3_rx_fifo0(void *handle, uint32_t rx_fifo0_its)
+{
+  FDCAN_HandleTypeDef *hfdcan = (FDCAN_HandleTypeDef *)handle;
+  FDCAN_RxHeaderTypeDef header;
+  uint8_t data[8];
+  uint64_t now_us = 0U;
+
+  if (hfdcan != &hfdcan3 || (rx_fifo0_its & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0U)
+  {
+    return;
+  }
+  (void)board_clock_now_us(&now_us); /* interrupt-safe: the update runs with interrupts masked */
+  while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U)
+  {
+    uint32_t next;
+
+    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &header, data) != HAL_OK)
+    {
+      break;
+    }
+    can3_stats.rx_frames++;
+    if (header.IdType != FDCAN_STANDARD_ID || header.RxFrameType != FDCAN_DATA_FRAME || header.DataLength > 8U)
+    {
+      can3_stats.rx_rejected++;
+      continue;
+    }
+    next = (rx_head + 1U) & RX_MASK;
+    if (next == rx_tail)
+    {
+      can3_stats.rx_dropped++;
+      continue;
+    }
+    (void)memset(&rxq[rx_head].frame, 0, sizeof(rxq[rx_head].frame));
+    rxq[rx_head].frame.id = header.Identifier;
+    rxq[rx_head].frame.dlc = (uint8_t)header.DataLength;
+    (void)memcpy(rxq[rx_head].frame.data, data, header.DataLength);
+    rxq[rx_head].rx_us = now_us;
+    __DMB();
+    rx_head = next;
+    can3_stats.rx_queued++;
+  }
+}
+
+bool board_can3_pop(oamr_co_frame_t *frame, uint64_t *rx_us)
+{
+  if (rx_tail == rx_head)
+  {
+    return false;
+  }
+  *frame = rxq[rx_tail].frame;
+  *rx_us = rxq[rx_tail].rx_us;
+  __DMB();
+  rx_tail = (rx_tail + 1U) & RX_MASK;
+  return true;
+}
+
+bool board_can3_send(void *ctx, const oamr_co_frame_t *frame)
+{
+  FDCAN_TxHeaderTypeDef header;
+  uint8_t data[8];
+
+  (void)ctx;
+  if (can3_stats.started == 0U || can3_stats.bus_off != 0U || frame == NULL || frame->extended || frame->dlc > 8U)
+  {
+    can3_stats.tx_error++;
+    return false;
+  }
+  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan3) == 0U)
+  {
+    can3_stats.tx_full++;
+    return false;
+  }
+  (void)memset(&header, 0, sizeof(header));
+  (void)memcpy(data, frame->data, sizeof(data));
+  header.Identifier = frame->id;
+  header.IdType = FDCAN_STANDARD_ID;
+  header.TxFrameType = FDCAN_DATA_FRAME;
+  header.DataLength = frame->dlc;
+  header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  header.BitRateSwitch = FDCAN_BRS_OFF;
+  header.FDFormat = FDCAN_CLASSIC_CAN;
+  header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+  header.MessageMarker = 0U;
+  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &header, data) != HAL_OK)
+  {
+    can3_stats.tx_error++;
+    return false;
+  }
+  can3_stats.tx_ok++;
+  return true;
+}
+
+void board_can3_poll_state(void)
+{
+  FDCAN_ProtocolStatusTypeDef status;
+  FDCAN_ErrorCountersTypeDef counters;
+
+  if (can3_stats.started == 0U)
+  {
+    return;
+  }
+  if (HAL_FDCAN_GetProtocolStatus(&hfdcan3, &status) == HAL_OK)
+  {
+    can3_stats.bus_off = (status.BusOff != 0U) ? 1U : 0U;
+    can3_stats.error_passive = (status.ErrorPassive != 0U) ? 1U : 0U;
+  }
+  if (HAL_FDCAN_GetErrorCounters(&hfdcan3, &counters) == HAL_OK)
+  {
+    can3_stats.tx_error_counter = counters.TxErrorCnt;
+    can3_stats.rx_error_counter = counters.RxErrorCnt;
+  }
+}

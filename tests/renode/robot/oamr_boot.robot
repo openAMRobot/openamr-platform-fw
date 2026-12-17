@@ -227,6 +227,10 @@ Create Board
     Execute Command    $elf=@${ELF}
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
+    # The ArmStatus of the lift interlock (Phase 3): every test of this file that moves the base has fresh STOWED, idle arms from the start, as the
+    # micro-ROS adapter will supply them. The feeder is a test instrument; the lift permit tests (oamr_lift_permit.robot) control it themselves.
+    ${arms}=    Symbol Address    arm_status_if
+    Execute Command    arms Start ${arms} 50
 
 Symbol Address
     [Arguments]    ${name}
@@ -264,6 +268,35 @@ Can1 Stat
     ${base}=    Symbol Address    can1_stats
     ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
     RETURN    ${value}
+
+Can3 Stat
+    [Documentation]    A counter of the FDCAN3 port (symbol can3_stats, the same layout as can1_stats).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    can3_stats
+    ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
+    RETURN    ${value}
+
+Lift Bus Carries Only The Link Frames
+    [Documentation]    FDCAN3, the CTL-017 lift bus (Phase 3): the base controller sends only the frames of the lift link, its heartbeat 0x701, the permit 0x410 and,
+    ...    to a node whose heartbeat it has heard, NMT start 0x000, and NEVER a lift command (RPDO1 0x210, RPDO2 0x310) or an SDO (0x601 to 0x67F). With the
+    ...    node model silenced (node_answers false) no NMT start is sent and the count of the monitor is the firmware's own transmit counter less the frames still in the transmit FIFO.
+    [Arguments]    ${node_answers}
+    ${ids}=    Execute Command    can3mon IdCounts
+    ${seen}=    Evaluate    {int(i): int(c) for i, c in re.findall(r'([0-9]+):([0-9]+);', $ids)}    modules=re
+    ${others}=    Evaluate    {i: c for i, c in $seen.items() if i not in (0x000, 0x701, 0x410) and not (${node_answers} and i in (0x710, 0x190, 0x290, 0x090))}
+    Should Be Empty    ${others}    frames on the lift bus that are not the lift link's: ${others}
+    IF    not ${node_answers}
+        ${sent}=    Can3 Stat    tx_ok
+        ${total}=    Evaluate    sum($seen.values())
+        # The frames the firmware has handed to the controller and the model has not yet put on the bus at the instant the emulation stopped are in the transmit FIFO (4 elements).
+        Should Be True    0 <= ${sent} - ${total} <= 4    the monitor (${total}) and the firmware (${sent}) disagree on the frames of FDCAN3
+        ${full}=    Can3 Stat    tx_full
+        ${failed}=    Can3 Stat    tx_error
+        Should Be Equal As Integers    ${full}    0    FDCAN3 refused a frame: the transmit FIFO was full
+        Should Be Equal As Integers    ${failed}    0    FDCAN3 refused a frame
+        ${starts}=    Evaluate    $seen.get(0, 0)
+        Should Be Equal As Integers    ${starts}    0    an NMT start was sent to a node that was never heard
+    END
 
 Frames On A Bus
     [Documentation]    The frames a monitor saw, as (identifier, data bytes) pairs, from its history (the history holds the first 4096 characters).
@@ -955,19 +988,20 @@ IWDG1 Runs With The 100 Millisecond Setting
     Reserved Outputs Never Went High
 
 Only FDCAN1 Is Active At Boot
-    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN2 and FDCAN3 are initialised and never
-    ...    started: nothing is transmitted on them from reset through init and one second of main loop. FDCAN1 is the ZLAC8015D bus: the
+    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN2 is initialised and never started: nothing is
+    ...    transmitted on it from reset through init and one second of main loop. FDCAN3 (the lift bus, Phase 3) is started and carries only the
+    ...    frames of the lift link (the node model of CTL-017 silenced: heartbeat 0x701 and permit 0x410, never a lift command or an SDO). FDCAN1 is the ZLAC8015D bus: the
     ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects,
     ...    and every frame the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). A frame
     ...    sent by another node is counted (control), so silence is not a monitor that sees nothing. The ZLAC model on FDCAN1 is
     ...    silenced here: this test is about what the firmware sends.
     Execute Command    zlac Silence true
+    Execute Command    ctl017 Silence true
     Run To Main Loop
     Run For    1.0
-    FOR    ${bus}    IN    can2mon    can3mon
-        ${frames}=    Monitor Number    ${bus} FrameCount
-        Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame at boot
-    END
+    ${frames}=    Monitor Number    can2mon FrameCount
+    Should Be Equal As Integers    ${frames}    0    can2mon saw a frame at boot
+    Lift Bus Carries Only The Link Frames    ${False}
     ${sent}=    Can1 Stat    tx_ok
     ${full}=    Can1 Stat    tx_full
     ${failed}=    Can1 Stat    tx_error
@@ -986,8 +1020,7 @@ Only FDCAN1 Is Active At Boot
     Send ISOTP Message    0x123    0x456    010203
     ${control}=    Monitor Number    can2mon FrameCount
     Should Be True    ${control} >= 1    the monitor did not see a frame that another node sent
-    ${other}=    Monitor Number    can3mon FrameCount
-    Should Be Equal As Integers    ${other}    0
+    Lift Bus Carries Only The Link Frames    ${False}    # the frame sent on bus 2 did not reach bus 3
 
 The Drive Boot Record Holds The Settings In Use
     [Documentation]    The record of the ZLAC drive path (board_drive_record, readable by symbol) shows the settings the image was built
@@ -1039,7 +1072,7 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     [Documentation]    A factory ZLAC model on FDCAN1: the firmware reads the pinned objects, writes exactly the expected list to the drive's RAM
     ...    (2000h and the regen thresholds from the build settings, the PDO map), reads each back, starts the drive's NMT and stops
     ...    there: "configured, disabled". No controlword, no velocity target, no store object 2010h, no RPDO ever reaches the drive; the
-    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 and FDCAN3 stay silent.
+    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 stays silent and FDCAN3 carries only the lift link's frames.
     Boot To Configured
     Drive Record Should Be    fault    0
     Drive Record Should Be    fault_first    0
@@ -1078,10 +1111,9 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     ${tpdo}=    Zlac Value    TpdoFrames
     Should Be True    ${tpdo} > 10    the drive's feedback PDOs did not run
     Drive Record Should Be    state    ${STATE_CONFIGURED}
-    FOR    ${bus}    IN    can2mon    can3mon
-        ${frames}=    Monitor Number    ${bus} FrameCount
-        Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame
-    END
+    ${frames}=    Monitor Number    can2mon FrameCount
+    Should Be Equal As Integers    ${frames}    0    can2mon saw a frame
+    Lift Bus Carries Only The Link Frames    ${True}
 
 A Normal Boot Never Writes 2010h
     [Documentation]    2010h is the drive's store object (non-volatile memory). Nothing in a normal boot writes it, whatever the drive holds: from a

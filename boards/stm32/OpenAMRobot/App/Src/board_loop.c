@@ -5,6 +5,7 @@
 #include "board_debug.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_lift.h"
 #include "board_sense.h"
 #include "board_transport.h"
 #include "board_watchdog.h"
@@ -23,6 +24,7 @@ void board_loop_init(void)
   board_io_init();
   board_transport_init();
   board_drive_init();
+  board_lift_init();
   last_epoch = board_clock_epoch();
 }
 
@@ -49,6 +51,7 @@ void board_loop_pass(void)
       last_epoch = board_clock_epoch();
       sense_taken = false;
       board_io_reset();
+      board_lift_clock_reset(now_us);
     }
     inputs_ok = board_io_poll(now_us);
     if (!sense_taken || (now_us - last_sense_us) >= ((uint64_t)OAMR_SENSE_PERIOD_MS * UINT64_C(1000)))
@@ -62,6 +65,11 @@ void board_loop_pass(void)
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
+  if (clock_ok)
+  {
+    /* The lift permit and the CTL-017 link (lane H): after the drive path poll, with the loop's own health. Not a loop-gate check. */
+    board_lift_poll(now_us, inputs_ok && sense_ok);
+  }
 
   /* Last step of the pass: thread mode only, and only after every check above. */
   if (oamr_loop_gate_may_refresh(&gate))

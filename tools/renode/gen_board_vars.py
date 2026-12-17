@@ -131,6 +131,15 @@ def board_repl(board, platform_path):
         "    nodeId: %d" % board["zlac_node_id"],
         "",
     ]
+    # The CTL-017 lift node of CAN3 (tests/renode/models/OamrCtl017Model.cs), on the node number of the firmware's header, and the ArmStatus feeder
+    # (tests/renode/models/OamrArmFeeder.cs); the resc attaches the node to the CAN3 hub.
+    lines += [
+        "ctl017: Miscellaneous.OamrCtl017Model @ sysbus",
+        "    nodeId: %d" % board["lift_node_id"],
+        "",
+        "arms: Miscellaneous.OamrArmFeeder @ sysbus",
+        "",
+    ]
     by_port = {}
     for index, out in enumerate(board["outputs"]):
         by_port.setdefault(out["port"], []).append((out["pin"], index))
@@ -193,7 +202,7 @@ def main(argv=None):
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
                                                                            "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback",
-                                                                           "board_host_if", "board_motion_record")}
+                                                                           "board_host_if", "board_motion_record", "board_lift_record", "arm_status_if", "can3_stats")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

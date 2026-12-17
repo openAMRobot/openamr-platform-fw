@@ -85,6 +85,30 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", defines=["not a define"])
 
+    def test_lift_settings_and_the_profiles_follow_the_build(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual((b["lift_node_id"], b["lift_permit_cob_id"], b["lift_permit_period_ms"], b["lift_permit_stale_ms"]), (16, 0x410, 50, 200))
+        self.assertEqual((b["lift_hb_consumer_ms"], b["lift_hb_producer_ms"], b["lift_status_timeout_ms"]), (300, 100, 300))
+        self.assertEqual((b["lift_stop_hold_ms"], b["lift_stop_wheel_mrpm"]), (500, 1000))
+        self.assertEqual((b["lift_bench_no_arms"], b["lift_deploy_profile"]), (0, 0))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_DEPLOY_PROFILE=1"]))
+        self.assertEqual((b["lift_bench_no_arms"], b["lift_deploy_profile"]), (0, 1))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BENCH_NO_ARMS=1"]))
+        self.assertEqual((b["lift_bench_no_arms"], b["lift_deploy_profile"]), (1, 0))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_LIFT_PERMIT_PERIOD_MS=40", "OAMR_LIFT_PERMIT_STALE_MS=160"]))
+        self.assertEqual((b["lift_permit_period_ms"], b["lift_permit_stale_ms"]), (40, 160))
+        # The bench profile is refused in a deploy build; a stale time under two periods is refused.
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_BENCH_NO_ARMS=1", "OAMR_DEPLOY_PROFILE=1"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_LIFT_PERMIT_STALE_MS=80"])
+
+    def test_the_board_platform_declares_the_lift_node_and_the_arm_feeder(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        repl = g.board_repl(b, "/x/stm32h723.repl")
+        self.assertIn("ctl017: Miscellaneous.OamrCtl017Model @ sysbus\n    nodeId: 16", repl)
+        self.assertIn("arms: Miscellaneous.OamrArmFeeder @ sysbus", repl)
+
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "X4")

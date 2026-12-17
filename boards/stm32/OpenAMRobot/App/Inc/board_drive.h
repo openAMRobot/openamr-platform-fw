@@ -2,6 +2,8 @@
 #ifndef BOARD_DRIVE_H
 #define BOARD_DRIVE_H
 
+#include "oamr/drive_backend.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -130,6 +132,12 @@ void board_drive_init(void);
 
 /* Once per main-loop pass with the loop's time: frames in, state, the backend poll, the record. */
 void board_drive_poll(uint64_t now_us);
+
+/*
+ * The wheel feedback of both wheels (valid, speed in rad/s robot-forward, age) as the backend holds it at now_us, for the lift permit (lane H,
+ * Phase 3): false before the drive path has started. A read only: it changes nothing.
+ */
+bool board_drive_wheel_feedback(uint64_t now_us, oamr_drive_wheel_feedback_t *left, oamr_drive_wheel_feedback_t *right);
 
 #ifdef __cplusplus
 }

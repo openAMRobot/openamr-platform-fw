@@ -330,3 +330,16 @@ void board_drive_poll(uint64_t now_us)
   }
   update_record(now_us);
 }
+
+bool board_drive_wheel_feedback(uint64_t now_us, oamr_drive_wheel_feedback_t *left, oamr_drive_wheel_feedback_t *right)
+{
+  oamr_drive_backend_state_t st;
+
+  if (!started || oamr_zlac_backend_ops.read_state(&zlac, now_us, &st) != OAMR_STATUS_OK)
+  {
+    return false;
+  }
+  *left = st.left;
+  *right = st.right;
+  return true;
+}

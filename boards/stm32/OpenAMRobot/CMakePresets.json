@@ -21,7 +21,8 @@
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_DEPLOY_PROFILE": "ON"
             }
         },
         {
@@ -43,6 +44,16 @@
             "inherits": "Release-Robot",
             "cacheVariables": {
                 "OAMR_MICROROS_UART_BAUD": "921600"
+            }
+        },
+        {
+            "name": "Bench-NoArms",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "OAMR_MICROROS_UART": "ROBOT",
+                "OAMR_DEPLOY_PROFILE": "OFF",
+                "OAMR_BENCH_NO_ARMS": "ON"
             }
         }
     ],
@@ -66,6 +77,10 @@
         {
             "name": "Release-Robot-921600",
             "configurePreset": "Release-Robot-921600"
+        },
+        {
+            "name": "Bench-NoArms",
+            "configurePreset": "Bench-NoArms"
         }
     ]
 }
