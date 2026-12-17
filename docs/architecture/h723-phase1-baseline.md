@@ -28,7 +28,7 @@ one value and one adapter. No file under `firmware/` names a board, pin, timer o
    MAKE first become inputs with the internal pull-down), then becomes a push-pull output.
 2. `HAL_Init()`, then **the watchdog starts** with the 500 ms boot period, before the clock tree,
    PWR, UART, ADC and FDCAN init. Nothing refreshes it during init.
-3. The generated init runs: clock tree, GPIO (outputs, EXTI inputs), DMA1, TIM13 (started),
+3. The generated init runs: clock tree, GPIO (outputs, EXTI inputs), TIM13 (started),
    FDCAN1/2/3 (configured, not started), SPI4, UARTs, USART3, Ethernet (kept in the .ioc, **not
    initialised**: `OAMR_ETH_ENABLE` is 0), ADC1 (initialised and calibrated). The generated
    `MX_IWDG1_Init` is a no-op, the watchdog is already running.
@@ -177,7 +177,7 @@ Source commit of the .ioc change: `fcdd88e`. "Copied" means byte-identical to th
 | `Core/Inc/stm32h7xx_it.h` | `5817bac5f5` | Copied; EXTI3 and EXTI15_10 handlers added |
 | `Core/Src/stm32h7xx_hal_msp.c` | `da05aab653` | Copied; ADC1 MSP added |
 | `Core/Src/main.c` | `ea346dffe3` | Derived: generated MX_* init kept, application calls and includes removed, comments corrected, board hooks added; ADC1 and the new pins added |
-| `Core/Src/stm32h7xx_it.c` | `2ca359b67d` | Derived from the #95 file plus the TIM13, DMA1 stream 0/1 and USART3 handlers; the fw6 fault-handler removal is **not** carried; EXTI handlers added |
+| `Core/Src/stm32h7xx_it.c` | `2ca359b67d` | Derived from the #95 file plus the TIM13 and USART3 handlers (the DMA1 stream 0/1 handlers were removed in step 2.1); the fw6 fault-handler removal is **not** carried; EXTI handlers added |
 | `STM32H723xG_flash.ld` | `b9dbedfa81` | Derived: D2 SRAM1/SRAM2 split and Ethernet descriptor asserts kept; `.sensor_dma` and `.fault_retained` (Backup SRAM) removed |
 | `tools/ci/check_fdcan_config.py` and test | `8abc31bda1`, `d3f61c931f` | Copied |
 | `tools/ci/check_stm32_memory.py` and test | `856e8b60e8`, `9d3cce63a0` | Copied; run with `--profile memory-init` |

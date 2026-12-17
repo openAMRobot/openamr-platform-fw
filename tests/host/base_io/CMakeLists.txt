@@ -86,3 +86,8 @@ target_compile_definitions(test_ioc_contract PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
     OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
+oamr_add_base_io_test(test_image_rules)
+target_compile_definitions(test_image_rules PRIVATE
+    OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
+    OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/"
+    OAMR_REPO_DIR="${REPO_ROOT}/")

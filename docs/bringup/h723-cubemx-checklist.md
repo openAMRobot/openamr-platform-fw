@@ -68,8 +68,23 @@ PD10, PG7 (USB), PA13, PA14, PA15, PB3, PB4 (debug).
 |---|---|
 | `EXTI3_IRQn` (PF3) | 5, 0 |
 | `EXTI15_10_IRQn` (PD14, PD15, PG12) | 5, 0 |
-| `TIM8_UP_TIM13_IRQn`, DMA1 streams 0 and 1, FDCAN1/2/3 IT0, UART4/5/7/8, USART2/3/6 | 5, 0 (unchanged) |
+| `TIM8_UP_TIM13_IRQn`, FDCAN1/2/3 IT0, UART4/5/7/8, USART2/3/6 | 5, 0 (unchanged) |
 | priority grouping | `NVIC_PRIORITYGROUP_4` |
+
+### No DMA (step 2.1)
+
+| Item | Expected |
+|---|---|
+| DMA1 / DMA2 / BDMA / MDMA | **not enabled** in the .ioc: no `DMA1.*` keys, no `Mcu.IP` entry for a DMA controller, no `NVIC.DMA1_Stream*` line, no `NVIC.ForceEnableDMAVector`, no `MX_DMA_Init` in `ProjectManager.functionlistsort` |
+| USART2 and USART6 receive | no `USART2_RX.*` / `USART6_RX.*` DMA request keys (they were DMA1 streams 0 and 1, circular, before step 2.1) |
+| generated code | no `hdma_usart2_rx`, `hdma_usart6_rx`, `MX_DMA_Init`, `DMA1_Stream0/1_IRQHandler`, `__HAL_LINKDMA` or `HAL_DMA_Init` for a UART |
+
+A UART receive path in this firmware is the RXNE (RXFNE) interrupt into a ring buffer, never DMA and never the
+IDLE flag. If a regeneration or a later edit in CubeMX offers or adds a DMA request for a UART ("Add" in
+the DMA Settings tab, or a stream shown under a USART), remove it. `test_image_rules` fails if the .ioc or
+the image sources contain a circular or double-buffer DMA mode, a half-transfer interrupt, a UART DMA call or
+any use of the UART IDLE flag or the receive-to-idle HAL calls. The HAL DMA driver files stay in the build
+(the UART handle type needs the DMA types).
 
 ### Timer and clocks
 
@@ -156,9 +171,9 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 
 ### Carried from fw6 in the generated style, without USER CODE markers
 
-`MX_TIM13_Init` (with `HAL_TIM_OC_Init` and `HAL_TIM_Base_Start`; prescaler 95), `MX_DMA_Init` and
+`MX_TIM13_Init` (with `HAL_TIM_OC_Init` and `HAL_TIM_Base_Start`; prescaler 95) and
 `MX_USART3_UART_Init`. A regeneration may rewrite them in CubeMX's own form; keep the behaviour (TIM13
-started at 1 MHz; the DMA1 stream 0 and 1 interrupts; USART3 115200 8N1 on PD8/PD9).
+started at 1 MHz; USART3 115200 8N1 on PD8/PD9).
 
 ### Other files
 

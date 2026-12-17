@@ -173,7 +173,7 @@ _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1
  *     each.
  *   - ADC1 init and calibration: LDO start-up 10 us, calibration 16,510 ADC
  *     cycles = 0.69 ms at 24 MHz (Table 80): about 1 ms in all.
- *   - DMA1, TIM13, SPI4, GPIO and EXTI setup: tens of microseconds.
+ *   - TIM13, SPI4, GPIO and EXTI setup: tens of microseconds.
  *   - Ethernet: skipped (OAMR_ETH_ENABLE = 0). With it, HAL_ETH_Init would add up
  *     to 500 ms of waiting for the PHY clock.
  * Total: about 5 ms, between 3 and 10 ms. By the 2 to 3 times rule that is 10 to
