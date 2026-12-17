@@ -100,9 +100,13 @@ typedef struct {
     bool start_drive_nmt; /* NMT start remote node after a full read-back MATCH */
     oamr_zlac_rulings_t rulings;
     /* Board-specific pinned entries, optional (NULL and 0 = the table as it is). An entry with the same index and
-     * sub-index as an entry of the pinned table REPLACES it (that is how a board rules a PENDING entry as COMPARE
-     * without a write: write = false; a mismatch then fails the sequence with NOT_WRITABLE); any other entry is
-     * APPENDED. At most OAMR_ZLAC_PINNED_MAX entries in all, else init returns INVALID. Added for the H723 board
+     * sub-index as a PENDING entry of the pinned table REPLACES it (that is how a board rules a PENDING entry as
+     * COMPARE without a write: write = false; a mismatch then fails the sequence with NOT_WRITABLE); any other entry
+     * is APPENDED. An entry with the key of a COMPARE entry of the pinned table, or of an earlier extra entry, is
+     * refused (INVALID): a board cannot weaken the table or list an object twice. Validation: a COMPARE entry has a
+     * size of 1, 2 or 4 and an expected value and mask that fit in it; a PENDING or REPORT entry holds no value
+     * (expected = 0, mask = 0, write = false, size 0 or 1, 2, 4). At most OAMR_ZLAC_PINNED_MAX entries in all, else
+     * init returns INVALID. Added for the H723 board
      * (objects that the vendor routine V1.07 table does not hold: the regen thresholds 2027h:03/:04 and the J3 / brake
      * function 2030h:07/:08). The pinned table itself, and every test of it, is unchanged. */
     const oamr_zlac_pin_t *extra_pins;

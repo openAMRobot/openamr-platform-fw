@@ -314,6 +314,7 @@ static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
     }
     if (cfg->n_extra_pins != 0u) {
         uint8_t k;
+        const uint8_t n_base = b->n_pins; /* entries of the pinned table: only these can be replaced */
 
         if (cfg->extra_pins == NULL) {
             return OAMR_STATUS_INVALID;
@@ -327,12 +328,22 @@ static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
                 e->kind != OAMR_ZLAC_PIN_REPORT) {
                 return OAMR_STATUS_INVALID;
             }
-            if (e->kind == OAMR_ZLAC_PIN_COMPARE && (!size_valid(e->size) || (e->expected & ~size_mask(e->size)) != 0u ||
-                                                      (e->mask & ~size_mask(e->size)) != 0u)) {
+            if (e->kind == OAMR_ZLAC_PIN_COMPARE) {
+                if (!size_valid(e->size) || (e->expected & ~size_mask(e->size)) != 0u ||
+                    (e->mask & ~size_mask(e->size)) != 0u) {
+                    return OAMR_STATUS_INVALID;
+                }
+            } else if ((e->size != 0u && !size_valid(e->size)) || e->expected != 0u || e->mask != 0u || e->write) {
+                /* PENDING and REPORT entries are read and reported, never compared or written: they hold no value. */
                 return OAMR_STATUS_INVALID;
             }
             for (j = 0u; j < b->n_pins; ++j) {
                 if (b->pin_table[j].index == e->index && b->pin_table[j].subindex == e->subindex) {
+                    /* Only a PENDING entry of the pinned table is a ruling slot; a pinned COMPARE entry, and an entry
+                     * that an earlier extra already set, cannot be replaced. */
+                    if (j >= n_base || b->pin_table[j].kind != OAMR_ZLAC_PIN_PENDING) {
+                        return OAMR_STATUS_INVALID;
+                    }
                     b->pin_table[j] = *e;
                     replaced = true;
                     break;

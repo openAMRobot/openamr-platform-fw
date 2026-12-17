@@ -265,6 +265,90 @@ static void test_bad_extra_lists_are_refused(void) {
   CHECK(oamr_zlac_backend_ops.init(&zb, &c, now) == OAMR_STATUS_INVALID);
 }
 
+static oamr_status_t init_with(const oamr_zlac_pin_t *list, uint8_t n) {
+  oamr_zlac_config_t c = zcfg();
+  c.extra_pins = list;
+  c.n_extra_pins = n;
+  return oamr_zlac_backend_ops.init(&zb, &c, now);
+}
+
+/* PENDING and REPORT entries hold no value: they are read and reported, never compared or written. Anything that looks like
+ * a value on them is refused, as is an entry that would weaken the pinned table or list an object twice. */
+static void test_values_on_pending_and_report_entries_are_refused(void) {
+  oamr_zlac_pin_t e;
+
+  reset();
+  e = extra[4]; /* a REPORT entry, size 0 */
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_OK);
+  e.size = 4u; /* a valid size is accepted */
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_OK);
+  e.size = 3u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e.size = 5u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e = extra[4];
+  e.expected = 1u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e = extra[4];
+  e.mask = 0xFFu;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e = extra[4];
+  e.write = true; /* no owner value can exist for an entry that is not compared */
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+
+  e = extra[3]; /* the same for a PENDING entry (a ruling still open), here appended on a new key */
+  e.kind = OAMR_ZLAC_PIN_PENDING;
+  e.write = false;
+  e.index = 0x2F00u;
+  e.expected = 0u;
+  e.mask = 0u;
+  e.size = 0u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_OK);
+  e.expected = 7u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e.expected = 0u;
+  e.size = 3u;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e.size = 0u;
+  e.write = true;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+  e.write = false;
+  e.kind = (oamr_zlac_pin_kind_t)99;
+  CHECK(init_with(&e, 1u) == OAMR_STATUS_INVALID);
+}
+
+static void test_an_extra_entry_cannot_weaken_the_table_or_repeat(void) {
+  oamr_zlac_pin_t list[2];
+
+  reset();
+  /* 6060h:00 is a COMPARE entry of the pinned table (profile velocity mode): an extra with its key, whatever its kind, is refused. */
+  list[0] = extra[0];
+  list[0].index = 0x6060u;
+  list[0].subindex = 0x00u;
+  list[0].size = 1u;
+  list[0].expected = 3u;
+  list[0].mask = 0xFFu;
+  list[0].kind = OAMR_ZLAC_PIN_COMPARE;
+  CHECK(init_with(list, 1u) == OAMR_STATUS_INVALID);
+  list[0].kind = OAMR_ZLAC_PIN_REPORT;
+  list[0].expected = 0u;
+  list[0].mask = 0u;
+  list[0].size = 0u;
+  list[0].write = false;
+  CHECK(init_with(list, 1u) == OAMR_STATUS_INVALID);
+  list[0].kind = OAMR_ZLAC_PIN_PENDING;
+  CHECK(init_with(list, 1u) == OAMR_STATUS_INVALID);
+  /* The same object twice in the list (a ruling slot, then again) and an appended object twice. */
+  list[0] = extra[0];
+  list[1] = extra[0];
+  CHECK(init_with(list, 2u) == OAMR_STATUS_INVALID);
+  list[0] = extra[7];
+  list[1] = extra[7];
+  CHECK(init_with(list, 2u) == OAMR_STATUS_INVALID);
+  list[1] = extra[8];
+  CHECK(init_with(list, 2u) == OAMR_STATUS_OK);
+}
+
 static void test_board_objects_are_written_to_ram_and_read_back(void) {
   oamr_zlac_config_t c = zcfg();
   unsigned t;
@@ -308,6 +392,8 @@ static void test_a_mismatch_on_a_read_only_board_entry_is_refused(void) {
 int main(void) {
   RUN(test_extra_entries_replace_and_append);
   RUN(test_bad_extra_lists_are_refused);
+  RUN(test_values_on_pending_and_report_entries_are_refused);
+  RUN(test_an_extra_entry_cannot_weaken_the_table_or_repeat);
   RUN(test_board_objects_are_written_to_ram_and_read_back);
   RUN(test_a_mismatch_on_a_read_only_board_entry_is_refused);
   return TEST_END();
