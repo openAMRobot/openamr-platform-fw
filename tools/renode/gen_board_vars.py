@@ -18,6 +18,7 @@ read through symbols).
 import argparse
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -37,8 +38,11 @@ INCLUDE_DIRS = (
 )
 
 
+DEFINE_PATTERN = re.compile(r"^OAMR_[A-Z0-9_]+=-?[0-9]+$")
+
+
 def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_baud="", zlac_comm_loss="", zlac_regen_3="",
-                       zlac_regen_4=""):
+                       zlac_regen_4="", defines=()):
     """Compile and run oamr_board_dump.c, return its stdout."""
     if hse_source not in HSE_SOURCES:
         raise ValueError("hse_source must be one of %r, not %r" % (HSE_SOURCES, hse_source))
@@ -49,6 +53,9 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
     for name, value in (("zlac_comm_loss", zlac_comm_loss), ("zlac_regen_3", zlac_regen_3), ("zlac_regen_4", zlac_regen_4)):
         if value and not value.isdigit():
             raise ValueError("%s must be a whole number, not %r" % (name, value))
+    for define in defines:
+        if not DEFINE_PATTERN.match(define):
+            raise ValueError("a setting is NAME=VALUE with a whole number, not %r" % (define,))
     cc = cc or os.environ.get("CC", "cc")
     src = os.path.join(repo, "tools", "renode", "oamr_board_dump.c")
     with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +74,11 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
                              ("OAMR_ZLAC_REGEN_4_DV_BUILD", zlac_regen_4)):
             if value:
                 cmd.append("-D%s=%s" % (macro, value))
+        # Any other whole-number CMake cache variable of Config/oamr_drive_config.h (the motion settings, OAMR_BRINGUP_TEST_VALUES,
+        # OAMR_ZLAC_RULINGS_APPROVED), given as NAME=VALUE: the header takes it as NAME_BUILD, as the firmware build does.
+        for define in defines:
+            name, _, value = define.partition("=")
+            cmd.append("-D%s_BUILD=%s" % (name, value))
         subprocess.run(cmd, check=True)
         return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
 
@@ -166,18 +178,22 @@ def main(argv=None):
     ap.add_argument("--zlac-comm-loss", default="", help="OAMR_ZLAC_COMM_LOSS_MS of the build under test (empty = default)")
     ap.add_argument("--zlac-regen-3", default="", help="OAMR_ZLAC_REGEN_3_DV of the build under test (empty = default)")
     ap.add_argument("--zlac-regen-4", default="", help="OAMR_ZLAC_REGEN_4_DV of the build under test (empty = default)")
+    ap.add_argument("--define", action="append", default=[], metavar="NAME=VALUE",
+                    help="a whole-number CMake cache variable of the build under test (repeatable), e.g. OAMR_BRINGUP_TEST_VALUES=1")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
     board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart,
                                                          microros_baud=args.microros_baud, zlac_comm_loss=args.zlac_comm_loss,
-                                                         zlac_regen_3=args.zlac_regen_3, zlac_regen_4=args.zlac_regen_4))
+                                                         zlac_regen_3=args.zlac_regen_3, zlac_regen_4=args.zlac_regen_4,
+                                                         defines=args.define))
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
-                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback")}
+                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback",
+                                                                           "board_host_if", "board_motion_record")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

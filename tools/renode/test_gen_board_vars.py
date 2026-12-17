@@ -65,6 +65,26 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", zlac_regen_4="28v")
 
+    def test_motion_settings_and_the_test_values_switch(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        # Defaults: no geometry, no counts, no angular or acceleration limit (unset), the owner's ceiling, deceleration and watchdogs.
+        self.assertEqual((b["bringup_test_values"], b["wheel_radius_um"], b["track_um"], b["encoder_counts_per_rev"]), (0, 0, 0, 0))
+        self.assertEqual((b["linear_accel_mmps2"], b["max_angular_mrps"], b["angular_accel_mrps2"], b["angular_decel_mrps2"]), (0, 0, 0, 0))
+        self.assertEqual((b["max_linear_mmps"], b["linear_decel_mmps2"]), (300, 1500))
+        self.assertEqual((b["cmd_vel_timeout_ms"], b["host_hb_timeout_ms"], b["y32_stop_budget_ms"]), (200, 500, 50))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BRINGUP_TEST_VALUES=1", "OAMR_ZLAC_RULINGS_APPROVED=1"]))
+        self.assertEqual((b["bringup_test_values"], b["zlac_rulings_approved"]), (1, 1))
+        self.assertEqual((b["wheel_radius_um"], b["track_um"], b["encoder_counts_per_rev"]), (100000, 460000, 4096))
+        # A setting given on its own wins over the test value.
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BRINGUP_TEST_VALUES=1", "OAMR_WHEEL_RADIUS_UM=80000"]))
+        self.assertEqual(b["wheel_radius_um"], 80000)
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_MAX_LINEAR_MMPS=501"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_ZLAC_RULINGS_APPROVED=2"])
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", defines=["not a define"])
+
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "X4")

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /*
- * The ZLAC8015D drive path on CAN1 (Phase 2, step 2.2 part A): every named parameter of the boot configuration.
+ * The ZLAC8015D drive path on CAN1 (Phase 2, step 2.2 parts A and B): the named parameters of the boot configuration (A) and of the motion (B, below).
  *
  * Facts (owner, 17 Dec; public IDs: platform-fw #68 decision D-24 for the pinned table, #95 for the drive core, H-06b for the
  * regen thresholds): CAN1 is the ZLAC8015D V4.2 only, CANopen, 500 kbit/s, node 1. Object 2000h (communication
@@ -21,6 +21,22 @@
  */
 
 #define OAMR_ZLAC_NODE_ID UINT8_C(1)
+
+/*
+ * OAMR_BRINGUP_TEST_VALUES (CMake cache variable of the same name, default 0): when 1, the settings that have NO default and no recorded value (the wheel
+ * radius and track, the encoder counts per revolution, the angular limits, the acceleration limits) take TEST values, so that the drive path can be
+ * built and run before they are measured (on a bench, in Renode). They are not measurements and not recommendations: each one is marked below. With 0
+ * (the default and the only value of a flashed image) those settings are unset, the drive-control configuration is invalid and the enable is refused.
+ * A setting given explicitly (its own CMake cache variable) always wins over the test value.
+ */
+#ifdef OAMR_BRINGUP_TEST_VALUES_BUILD
+#define OAMR_BRINGUP_TEST_VALUES OAMR_BRINGUP_TEST_VALUES_BUILD
+#else
+#define OAMR_BRINGUP_TEST_VALUES 0
+#endif
+#if OAMR_BRINGUP_TEST_VALUES != 0 && OAMR_BRINGUP_TEST_VALUES != 1
+#error "OAMR_BRINGUP_TEST_VALUES must be 0 or 1"
+#endif
 
 /* ---- Build settings (CMake cache variables, defaults here) ------------------------------------------------------- */
 
@@ -110,7 +126,14 @@
 #define OAMR_ZLAC_X0_FUNCTION_EXPECTED UINT32_C(0)
 #define OAMR_ZLAC_J3_FUNCTION_7_EXPECTED UINT32_C(0)
 #define OAMR_ZLAC_J3_FUNCTION_8_EXPECTED UINT32_C(0)
+#ifdef OAMR_ZLAC_RULINGS_APPROVED_BUILD
+#define OAMR_ZLAC_RULINGS_APPROVED OAMR_ZLAC_RULINGS_APPROVED_BUILD /* CMake cache variable OAMR_ZLAC_RULINGS_APPROVED: 1 only after the owner has ruled */
+#else
 #define OAMR_ZLAC_RULINGS_APPROVED 0
+#endif
+#if OAMR_ZLAC_RULINGS_APPROVED != 0 && OAMR_ZLAC_RULINGS_APPROVED != 1
+#error "OAMR_ZLAC_RULINGS_APPROVED must be 0 or 1"
+#endif
 /* 2026h:05, the given speed resolution: D-24 requires it to read 1 before any speed arithmetic. */
 #define OAMR_ZLAC_SPEED_RESOLUTION_EXPECTED UINT32_C(1)
 
@@ -138,6 +161,8 @@
 #define OAMR_WHEEL_RIGHT_SIGN ((int8_t)OAMR_WHEEL_RIGHT_SIGN_VALUE)
 #ifdef OAMR_ENCODER_COUNTS_PER_REV_BUILD
 #define OAMR_ENCODER_COUNTS_PER_REV_VALUE OAMR_ENCODER_COUNTS_PER_REV_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_ENCODER_COUNTS_PER_REV_VALUE 4096 /* a TEST value, not a measurement */
 #else
 #define OAMR_ENCODER_COUNTS_PER_REV_VALUE 0 /* unset: TODO(Evans), measured wheels up */
 #endif
@@ -145,6 +170,137 @@
 #error "OAMR_ENCODER_COUNTS_PER_REV must be 0 (unset) or 1 to 1048576"
 #endif
 #define OAMR_ENCODER_COUNTS_PER_REV ((uint32_t)OAMR_ENCODER_COUNTS_PER_REV_VALUE)
+
+/* ---- Motion: geometry, limits, watchdogs, timing (step 2.2 part B) ---------------------------------------------------- */
+
+/* Every setting below is a CMake cache variable of the same name (a whole number in the unit of its suffix), range-checked here (#error). */
+
+/* The wheels. No default and no recorded value (TODO(Evans), measured): 0 = unset. Micrometres. */
+#ifdef OAMR_WHEEL_RADIUS_UM_BUILD
+#define OAMR_WHEEL_RADIUS_UM_VALUE OAMR_WHEEL_RADIUS_UM_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_WHEEL_RADIUS_UM_VALUE 100000 /* TEST value: the 0.2 m wheel diameter of the Gate A unit of the Option B overlay, boards/teensy_4_0/linorobot2_overlay/config/lino_base_config.h; another robot */
+#else
+#define OAMR_WHEEL_RADIUS_UM_VALUE 0
+#endif
+#ifdef OAMR_TRACK_UM_BUILD
+#define OAMR_TRACK_UM_VALUE OAMR_TRACK_UM_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_TRACK_UM_VALUE 460000 /* TEST value: the 0.46 m wheel distance of the same Gate A unit; another robot */
+#else
+#define OAMR_TRACK_UM_VALUE 0
+#endif
+#if OAMR_WHEEL_RADIUS_UM_VALUE < 0 || OAMR_WHEEL_RADIUS_UM_VALUE > 1000000 || OAMR_TRACK_UM_VALUE < 0 || OAMR_TRACK_UM_VALUE > 5000000
+#error "OAMR_WHEEL_RADIUS_UM must be 0 (unset) or up to 1000000, OAMR_TRACK_UM 0 (unset) or up to 5000000"
+#endif
+
+/* The speed ceiling (owner: 0.3 m/s; 0.5 m/s is the design maximum once the brake resistor is proven, and is the constant of the drive core that a setting
+ * can lower but never raise) and the deceleration (owner: 1.5 m/s2, P-03 item 30 A6). The 1.0 m/s2 hold-and-move value (CARRY, STOWED only, OD-6) is not a
+ * setting of this firmware. mm/s and mm/s2. */
+#ifdef OAMR_MAX_LINEAR_MMPS_BUILD
+#define OAMR_MAX_LINEAR_MMPS_VALUE OAMR_MAX_LINEAR_MMPS_BUILD
+#else
+#define OAMR_MAX_LINEAR_MMPS_VALUE 300
+#endif
+#ifdef OAMR_LINEAR_DECEL_MMPS2_BUILD
+#define OAMR_LINEAR_DECEL_MMPS2_VALUE OAMR_LINEAR_DECEL_MMPS2_BUILD
+#else
+#define OAMR_LINEAR_DECEL_MMPS2_VALUE 1500
+#endif
+#if OAMR_MAX_LINEAR_MMPS_VALUE < 1 || OAMR_MAX_LINEAR_MMPS_VALUE > 500
+#error "OAMR_MAX_LINEAR_MMPS must be 1 to 500 (0.5 m/s is the ceiling of the drive core)"
+#endif
+#if OAMR_LINEAR_DECEL_MMPS2_VALUE < 1 || OAMR_LINEAR_DECEL_MMPS2_VALUE > 10000
+#error "OAMR_LINEAR_DECEL_MMPS2 must be 1 to 10000"
+#endif
+
+/* The acceleration and the angular limits: no recorded value (TODO(Evans)), 0 = unset. mm/s2, mrad/s and mrad/s2. */
+#ifdef OAMR_LINEAR_ACCEL_MMPS2_BUILD
+#define OAMR_LINEAR_ACCEL_MMPS2_VALUE OAMR_LINEAR_ACCEL_MMPS2_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_LINEAR_ACCEL_MMPS2_VALUE 500 /* TEST value */
+#else
+#define OAMR_LINEAR_ACCEL_MMPS2_VALUE 0
+#endif
+#ifdef OAMR_MAX_ANGULAR_MRPS_BUILD
+#define OAMR_MAX_ANGULAR_MRPS_VALUE OAMR_MAX_ANGULAR_MRPS_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_MAX_ANGULAR_MRPS_VALUE 1000 /* TEST value */
+#else
+#define OAMR_MAX_ANGULAR_MRPS_VALUE 0
+#endif
+#ifdef OAMR_ANGULAR_ACCEL_MRPS2_BUILD
+#define OAMR_ANGULAR_ACCEL_MRPS2_VALUE OAMR_ANGULAR_ACCEL_MRPS2_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_ANGULAR_ACCEL_MRPS2_VALUE 2000 /* TEST value */
+#else
+#define OAMR_ANGULAR_ACCEL_MRPS2_VALUE 0
+#endif
+#ifdef OAMR_ANGULAR_DECEL_MRPS2_BUILD
+#define OAMR_ANGULAR_DECEL_MRPS2_VALUE OAMR_ANGULAR_DECEL_MRPS2_BUILD
+#elif OAMR_BRINGUP_TEST_VALUES
+#define OAMR_ANGULAR_DECEL_MRPS2_VALUE 2000 /* TEST value */
+#else
+#define OAMR_ANGULAR_DECEL_MRPS2_VALUE 0
+#endif
+#if OAMR_LINEAR_ACCEL_MMPS2_VALUE < 0 || OAMR_LINEAR_ACCEL_MMPS2_VALUE > 10000 || OAMR_MAX_ANGULAR_MRPS_VALUE < 0 || OAMR_MAX_ANGULAR_MRPS_VALUE > 20000 || \
+    OAMR_ANGULAR_ACCEL_MRPS2_VALUE < 0 || OAMR_ANGULAR_ACCEL_MRPS2_VALUE > 100000 || OAMR_ANGULAR_DECEL_MRPS2_VALUE < 0 || OAMR_ANGULAR_DECEL_MRPS2_VALUE > 100000
+#error "OAMR_LINEAR_ACCEL_MMPS2, OAMR_MAX_ANGULAR_MRPS, OAMR_ANGULAR_ACCEL_MRPS2 or OAMR_ANGULAR_DECEL_MRPS2 is out of range (0 = unset)"
+#endif
+
+/* The watchdogs (owner): /cmd_vel is stale after 200 ms, the host heartbeat is lost after 500 ms; the ZLAC heartbeat after 3 missed periods (above). ms. */
+#ifdef OAMR_CMD_VEL_TIMEOUT_MS_BUILD
+#define OAMR_CMD_VEL_TIMEOUT_MS_VALUE OAMR_CMD_VEL_TIMEOUT_MS_BUILD
+#else
+#define OAMR_CMD_VEL_TIMEOUT_MS_VALUE 200
+#endif
+#ifdef OAMR_HOST_HB_TIMEOUT_MS_BUILD
+#define OAMR_HOST_HB_TIMEOUT_MS_VALUE OAMR_HOST_HB_TIMEOUT_MS_BUILD
+#else
+#define OAMR_HOST_HB_TIMEOUT_MS_VALUE 500
+#endif
+#if OAMR_CMD_VEL_TIMEOUT_MS_VALUE < 1 || OAMR_CMD_VEL_TIMEOUT_MS_VALUE > 5000 || OAMR_HOST_HB_TIMEOUT_MS_VALUE < 1 || OAMR_HOST_HB_TIMEOUT_MS_VALUE > 10000
+#error "OAMR_CMD_VEL_TIMEOUT_MS must be 1 to 5000 and OAMR_HOST_HB_TIMEOUT_MS 1 to 10000"
+#endif
+
+/* The drive-control tick (the velocity RPDO goes out once per tick): 20 ms, the period of the feedback event timers and of the bus-load analysis of D-24
+ * (platform-fw #49, 1.35 % at 20 ms). The supervisor runs every main-loop pass, not at this period. ms. */
+#ifdef OAMR_CONTROL_PERIOD_MS_BUILD
+#define OAMR_CONTROL_PERIOD_MS_VALUE OAMR_CONTROL_PERIOD_MS_BUILD
+#else
+#define OAMR_CONTROL_PERIOD_MS_VALUE 20
+#endif
+#if OAMR_CONTROL_PERIOD_MS_VALUE < 5 || OAMR_CONTROL_PERIOD_MS_VALUE > 100
+#error "OAMR_CONTROL_PERIOD_MS must be 5 to 100"
+#endif
+
+/* The supervisor's timers: each is TODO(Evans), a proposal and not a recorded value. ms.
+ *   OAMR_ENABLE_STEP_TIMEOUT_MS  after each controlword of the enable sequence the drive has this long to show the next CiA 402 state (its statusword
+ *                                comes in the feedback PDO, every 20 ms);
+ *   OAMR_RAMP_MAX_MS             a controlled stop waits at most this long for the targets to reach zero (0.3 m/s at 1.5 m/s2 takes 200 ms);
+ *   OAMR_DISABLE_RETRY_MS        the disable controlword is sent again after this long without the drive confirming "switch on disabled". */
+#ifdef OAMR_ENABLE_STEP_TIMEOUT_MS_BUILD
+#define OAMR_ENABLE_STEP_TIMEOUT_MS_VALUE OAMR_ENABLE_STEP_TIMEOUT_MS_BUILD
+#else
+#define OAMR_ENABLE_STEP_TIMEOUT_MS_VALUE 200
+#endif
+#ifdef OAMR_RAMP_MAX_MS_BUILD
+#define OAMR_RAMP_MAX_MS_VALUE OAMR_RAMP_MAX_MS_BUILD
+#else
+#define OAMR_RAMP_MAX_MS_VALUE 500
+#endif
+#ifdef OAMR_DISABLE_RETRY_MS_BUILD
+#define OAMR_DISABLE_RETRY_MS_VALUE OAMR_DISABLE_RETRY_MS_BUILD
+#else
+#define OAMR_DISABLE_RETRY_MS_VALUE 100
+#endif
+#if OAMR_ENABLE_STEP_TIMEOUT_MS_VALUE < 20 || OAMR_ENABLE_STEP_TIMEOUT_MS_VALUE > 5000 || OAMR_RAMP_MAX_MS_VALUE < 20 || OAMR_RAMP_MAX_MS_VALUE > 10000 || \
+    OAMR_DISABLE_RETRY_MS_VALUE < 10 || OAMR_DISABLE_RETRY_MS_VALUE > 5000
+#error "OAMR_ENABLE_STEP_TIMEOUT_MS, OAMR_RAMP_MAX_MS or OAMR_DISABLE_RETRY_MS is out of range"
+#endif
+
+/* The Y32 stop: from the change of PC8 to the first frame of the stop sequence on CAN1, debounce (OAMR_Y32_STABLE_US, 10 ms) included (owner). */
+#define OAMR_Y32_STOP_BUDGET_MS UINT32_C(50)
 
 /* ---- CAN1 port ------------------------------------------------------------------------------------------------------ */
 

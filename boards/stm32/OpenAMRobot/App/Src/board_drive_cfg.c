@@ -80,8 +80,31 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
   cfg->n_extra_pins = (uint8_t)(sizeof(extra) / sizeof(extra[0]));
 }
 
+bool board_drive_controlword_allowed(uint16_t controlword)
+{
+  return controlword == 0x0000u || controlword == 0x0006u || controlword == 0x0007u || controlword == 0x000Fu;
+}
+
+bool board_drive_controlword_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t controlword)
+{
+  if (frame == NULL || !board_drive_controlword_allowed(controlword))
+  {
+    return false;
+  }
+  (void)memset(frame, 0, sizeof(*frame));
+  frame->id = 0x600u + (uint32_t)node;
+  frame->dlc = 8u;
+  frame->data[0] = 0x2Bu; /* expedited download, two bytes */
+  frame->data[1] = 0x40u; /* 6040h */
+  frame->data[2] = 0x60u;
+  frame->data[3] = 0x00u;
+  frame->data[4] = (uint8_t)(controlword & 0xFFu);
+  frame->data[5] = (uint8_t)(controlword >> 8);
+  return true;
+}
+
 board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, const oamr_zlac_pin_t *pins, uint8_t n_pins,
-                                                  uint8_t node)
+                                                  uint8_t node, bool targets_permitted)
 {
   uint8_t i;
   uint16_t index;
@@ -96,6 +119,18 @@ board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, 
     return (frame->dlc == 2u && frame->data[1] == node && (frame->data[0] == 0x01u || frame->data[0] == 0x80u))
                ? BOARD_DRIVE_FRAME_ALLOWED
                : BOARD_DRIVE_FRAME_BLOCKED;
+  }
+  if (frame->id == (0x300u + (uint32_t)node) && frame->dlc == 8u)
+  {
+    /* The velocity RPDO: 60FFh:01 and :02, two 32-bit targets. Zero is always allowed (that is what a disabled drive path sends). */
+    uint8_t k;
+    bool zero = true;
+
+    for (k = 0u; k < 8u; ++k)
+    {
+      zero = zero && (frame->data[k] == 0u);
+    }
+    return (zero || targets_permitted) ? BOARD_DRIVE_FRAME_ALLOWED : BOARD_DRIVE_FRAME_BLOCKED;
   }
   if (frame->id != (0x600u + (uint32_t)node) || frame->dlc != 8u)
   {
@@ -234,19 +269,6 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
         return (*abort_code != 0u) ? BOARD_DRIVE_FAULT_SDO_ABORT : BOARD_DRIVE_FAULT_SDO_TIMEOUT;
       }
     }
-  }
-  /* A drive that has not been heard yet is not "lost": the unanswered requests above name that case. */
-  if (configured_once && b->hb.seen && b->hb_class == OAMR_CO_HB_LOST)
-  {
-    return BOARD_DRIVE_FAULT_HEARTBEAT_LOST;
-  }
-  /* After the configuration the read-back goes on: an object that now differs, or states another size, is a fault. */
-  if (configured_once && b->readback == OAMR_DRIVE_READBACK_MISMATCH && b->first_bad < b->n_pins)
-  {
-    *first_index = b->pins[b->first_bad].index;
-    *first_sub = b->pins[b->first_bad].subindex;
-    return (b->pin_reports[b->first_bad].result == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH) ? BOARD_DRIVE_FAULT_SIZE_MISMATCH
-                                                                                       : BOARD_DRIVE_FAULT_READBACK_MISMATCH;
   }
   /* A full read-back cycle is complete and an object could not be read: aborted by the drive, or no answer. */
   if (b->readback == OAMR_DRIVE_READBACK_UNVERIFIED && b->first_bad < b->n_pins)

@@ -58,24 +58,28 @@ jobs:
           python3 -m unittest discover -s tools/renode -p 'test_*.py'
           python3 tools/renode/check_h723_map.py
 
+      # The four images that run the motion tests are built with the bring-up TEST values of the settings that have no recorded value (wheel radius,
+      # track, counts per revolution, angular and acceleration limits) and with the owner's rulings marked approved (OAMR_BRINGUP_TEST_VALUES=1
+      # OAMR_ZLAC_RULINGS_APPROVED=1; Config/oamr_drive_config.h): they are test images, not flashable ones. Two more images below are built without
+      # them, to show that the enable is refused.
       - name: Build Release (default clock source, 8 MHz ST-LINK MCO)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release
+          cmake --preset Release -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
           cmake --build --preset Release
           arm-none-eabi-size build/Release/OpenAMRobot.elf
 
       - name: Build Release-X3 (25 MHz crystal)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release-X3
+          cmake --preset Release-X3 -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
           cmake --build --preset Release-X3
           arm-none-eabi-size build/Release-X3/OpenAMRobot.elf
 
       - name: Build Release-Robot (micro-ROS on UART9)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release-Robot
+          cmake --preset Release-Robot -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
           cmake --build --preset Release-Robot
           arm-none-eabi-size build/Release-Robot/OpenAMRobot.elf
 
@@ -85,13 +89,29 @@ jobs:
       - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud, non-default ZLAC settings)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release-Robot-921600 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295
+          cmake --preset Release-Robot-921600 -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295
           cmake --build --preset Release-Robot-921600
           arm-none-eabi-size build/Release-Robot-921600/OpenAMRobot.elf
 
+      # The images that must refuse the enable: the default build (no test values, rulings open: what a flashed image is today) and the same with the
+      # test values but the rulings still open (so that the refusal is for the rulings and nothing else).
+      - name: Build Release-Defaults (no test values, rulings open) and Release-Rulings-Open (test values, rulings open)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release -B build/Release-Defaults
+          cmake --build build/Release-Defaults
+          arm-none-eabi-size build/Release-Defaults/OpenAMRobot.elf
+          cmake --preset Release -B build/Release-Rulings-Open -DOAMR_BRINGUP_TEST_VALUES=1
+          cmake --build build/Release-Rulings-Open
+          arm-none-eabi-size build/Release-Rulings-Open/OpenAMRobot.elf
+
       - name: Hash the ELFs
         run: |
-          mkdir -p renode-artifacts/default renode-artifacts/x3 renode-artifacts/robot renode-artifacts/robot921600
+          mkdir -p renode-artifacts/default renode-artifacts/x3 renode-artifacts/robot renode-artifacts/robot921600 renode-artifacts/defaults renode-artifacts/rulings-open
+          cp boards/stm32/OpenAMRobot/build/Release-Defaults/OpenAMRobot.elf renode-artifacts/defaults/
+          cp boards/stm32/OpenAMRobot/build/Release-Rulings-Open/OpenAMRobot.elf renode-artifacts/rulings-open/
+          (cd renode-artifacts/defaults && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/rulings-open && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
           cp boards/stm32/OpenAMRobot/build/Release-Robot-921600/OpenAMRobot.elf renode-artifacts/robot921600/
           (cd renode-artifacts/robot921600 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
           cp boards/stm32/OpenAMRobot/build/Release/OpenAMRobot.elf renode-artifacts/default/
@@ -107,6 +127,8 @@ jobs:
             echo "Release-X3  $(cut -d' ' -f1 renode-artifacts/x3/OpenAMRobot.elf.sha256)"
             echo "Release-Robot $(cut -d' ' -f1 renode-artifacts/robot/OpenAMRobot.elf.sha256)"
             echo "Release-Robot-921600 $(cut -d' ' -f1 renode-artifacts/robot921600/OpenAMRobot.elf.sha256)"
+            echo "Release-Defaults $(cut -d' ' -f1 renode-artifacts/defaults/OpenAMRobot.elf.sha256)"
+            echo "Release-Rulings-Open $(cut -d' ' -f1 renode-artifacts/rulings-open/OpenAMRobot.elf.sha256)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -117,6 +139,7 @@ jobs:
             echo "OAMR_HSE_SOURCE="
             echo "OAMR_MICROROS_UART="
             echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/default/board"
           } >> "$GITHUB_ENV"
 
@@ -142,6 +165,7 @@ jobs:
             echo "OAMR_HSE_SOURCE=X3_25MHZ"
             echo "OAMR_MICROROS_UART="
             echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/x3/board"
           } >> "$GITHUB_ENV"
 
@@ -168,6 +192,7 @@ jobs:
             echo "OAMR_HSE_SOURCE="
             echo "OAMR_MICROROS_UART=ROBOT"
             echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot/board"
           } >> "$GITHUB_ENV"
 
@@ -197,6 +222,7 @@ jobs:
             echo "OAMR_ZLAC_COMM_LOSS_MS=200"
             echo "OAMR_ZLAC_REGEN_3_DV=300"
             echo "OAMR_ZLAC_REGEN_4_DV=295"
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/board"
           } >> "$GITHUB_ENV"
 
@@ -214,6 +240,60 @@ jobs:
           want=$(cut -d' ' -f1 renode-artifacts/robot921600/OpenAMRobot.elf.sha256)
           grep -q "$want" renode-artifacts/robot921600/robot/robot_output.xml
           echo "Robot ran ELF $want (Release-Robot-921600)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Release-Defaults ELF (no test values, rulings open)
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/defaults/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_MICROROS_UART="
+            echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_ZLAC_COMM_LOSS_MS="
+            echo "OAMR_ZLAC_REGEN_3_DV="
+            echo "OAMR_ZLAC_REGEN_4_DV="
+            echo "OAMR_BUILD_DEFS="
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/defaults/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, Release-Defaults
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/defaults/robot
+
+      - name: The Robot output names the ELF that was built (Release-Defaults)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/defaults/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/defaults/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-Defaults)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Release-Rulings-Open ELF (test values, rulings open)
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/rulings-open/OpenAMRobot.elf"
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/rulings-open/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, Release-Rulings-Open
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/rulings-open/robot
+
+      - name: The Robot output names the ELF that was built (Release-Rulings-Open)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/rulings-open/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/rulings-open/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-Rulings-Open)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

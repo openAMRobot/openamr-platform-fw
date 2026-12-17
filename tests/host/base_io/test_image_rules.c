@@ -224,6 +224,13 @@ static unsigned int store_object_violations(const char *text)
     return count_substr(text, "0x2010") - count_substr(text, "index == 0x2010u");
 }
 
+/* Every use of the index of the controlword 6040h that is not the guard's refusal: the controlword is built by one sender only (board_drive_controlword_frame, which writes the
+ * index as two bytes and sends four values), and nothing else in the image names the object. */
+static unsigned int controlword_object_violations(const char *text)
+{
+    return count_substr(text, "0x6040") - count_substr(text, "index == 0x6040u");
+}
+
 static const char *const adc_source_words[] = {
     "HAL_ADC_Start_DMA", "HAL_ADC_Start_IT", "HAL_ADCEx_MultiModeStart_DMA", "ADC_CONVERSIONDATA_DMA",
     "ADC_CONVERSIONDATA_DR_", "DMAContinuousRequests", "HAL_ADC_ConvCpltCallback", "HAL_ADCEx_InjectedStart",
@@ -464,6 +471,17 @@ static void test_no_image_source_can_write_the_store_object(void)
     CHECK(files >= 20u);
 }
 
+static void test_no_image_source_names_the_controlword_except_the_guard(void)
+{
+    unsigned int files = 0u;
+
+    CHECK(controlword_object_violations("if (index == 0x6040u) { return BLOCKED; }") == 0u);
+    CHECK(controlword_object_violations("encode_download_expedited(node, 0x6040u, 0x00u, v, 2u, &f);") == 1u);
+    CHECK(controlword_object_violations("uint16_t i = 0x6040;") == 1u);
+    CHECK(scan_image(controlword_object_violations, &files) == 0u);
+    CHECK(files >= 20u);
+}
+
 static void test_image_sources_never_use_the_uart_idle_flag(void)
 {
     unsigned int files = 0u;
@@ -477,6 +495,7 @@ int main(void)
 {
     RUN(test_rules_see_what_they_forbid);
     RUN(test_no_image_source_can_write_the_store_object);
+    RUN(test_no_image_source_names_the_controlword_except_the_guard);
     RUN(test_adc_rules_see_what_they_forbid);
     RUN(test_adc_is_a_software_started_polled_single_conversion_averaged_in_firmware);
     RUN(test_no_dma_stream_is_circular_or_double_buffered_in_the_ioc);
