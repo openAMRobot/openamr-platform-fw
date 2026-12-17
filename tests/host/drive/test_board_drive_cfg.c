@@ -85,7 +85,7 @@ static uint64_t last_heartbeat_us;
 /* The send path of the board: the guard, then the (simulated) CAN1 controller and drive. */
 static bool model_send(void *ctx, const oamr_co_frame_t *f) {
   (void)ctx;
-  if (board_drive_frame_class(f, zb.pins, zb.n_pins, NODE) != BOARD_DRIVE_FRAME_ALLOWED) {
+  if (board_drive_frame_class(f, zb.pins, zb.n_pins, NODE, false) != BOARD_DRIVE_FRAME_ALLOWED) {
     guard_blocked++;
     return false;
   }
@@ -285,6 +285,33 @@ static void test_the_board_list_replaces_every_pending_entry(void) {
   }
   CHECK(pending == 0u);
   CHECK(c.configure_drive && c.start_drive_nmt);
+}
+
+/* The contract of the core's poll that the board's glue must keep: the time handed to poll() is never earlier than a time that the board's own clock has
+ * already returned to the backend (submission_us). The NMT start is stamped with the live clock when it is sent; a poll in the same pass with the time of
+ * the start of the pass makes "now - submitted" wrap, and the wait for the confirmation of the start ends at once (START_TIMEOUT, fault 7). The drive
+ * control of #95 polls the backend again from its tick, so the board hands it the clock as it is then (board_drive_poll, part B). */
+static void test_a_poll_with_a_time_earlier_than_the_nmt_submission_ends_the_wait(void) {
+  unsigned t;
+
+  reset();
+  start();
+  for (t = 0; t < 20000u && zb.cfgseq.phase != OAMR_ZLAC_CFG_START_SUBMITTED; ++t) {
+    run_ms(1u);
+  }
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_SUBMITTED);
+  (void)oamr_zlac_backend_ops.poll(&zb, now - 50u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_TIMEOUT);
+  reset();
+  start();
+  for (t = 0; t < 20000u && zb.cfgseq.phase != OAMR_ZLAC_CFG_START_SUBMITTED; ++t) {
+    run_ms(1u);
+  }
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_SUBMITTED);
+  (void)oamr_zlac_backend_ops.poll(&zb, now); /* the same instant again: not earlier */
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_START_SUBMITTED);
+  run_until_done(2000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
 }
 
 static void test_the_boot_sequence_reaches_configured_and_never_enables(void) {
@@ -612,7 +639,7 @@ static void test_the_frame_guard(void) {
   reset();
   board_drive_cfg_fill(&c, model_send, NULL, submission, tx_ready);
   CHECK(oamr_zlac_backend_ops.init(&zb, &c, now) == OAMR_STATUS_OK);
-#define CLS(fr) board_drive_frame_class(&(fr), zb.pins, zb.n_pins, NODE)
+#define CLS(fr) board_drive_frame_class(&(fr), zb.pins, zb.n_pins, NODE, false)
   /* reads */
   f = sdo_down(0x2010u, 0u, 0x40u);
   CHECK(CLS(f) == BOARD_DRIVE_FRAME_ALLOWED);
@@ -666,8 +693,24 @@ static void test_the_frame_guard(void) {
   (void)memset(&f, 0, sizeof(f));
   f.id = 0x080u; /* SYNC */
   CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
-  f.id = 0x300u + NODE; /* RPDO1 */
+  /* The velocity RPDO (part B): zero targets always pass (a disabled drive path sends them), any other target only while the supervisor has granted motion. */
+  f.id = 0x300u + NODE;
   f.dlc = 8u;
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_ALLOWED);
+  f.data[3] = 1u;
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
+  CHECK(board_drive_frame_class(&f, zb.pins, zb.n_pins, NODE, true) == BOARD_DRIVE_FRAME_ALLOWED);
+  f.data[7] = 0x80u;
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
+  f.data[3] = 0u;
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
+  f.data[7] = 0u;
+  f.dlc = 4u;
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
+  f.dlc = 8u;
+  f.id = 0x300u + NODE + 1u; /* another node's RPDO */
+  CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
+  f.id = 0x400u + NODE; /* RPDO2 */
   CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
   f = sdo_down(0x2000u, 0u, 0x2Bu);
   f.extended = true;
@@ -675,8 +718,39 @@ static void test_the_frame_guard(void) {
   f.extended = false;
   f.dlc = 4u;
   CHECK(CLS(f) == BOARD_DRIVE_FRAME_BLOCKED);
-  CHECK(board_drive_frame_class(NULL, zb.pins, zb.n_pins, NODE) == BOARD_DRIVE_FRAME_BLOCKED);
+  CHECK(board_drive_frame_class(NULL, zb.pins, zb.n_pins, NODE, true) == BOARD_DRIVE_FRAME_BLOCKED);
 #undef CLS
+}
+
+static void test_the_controlword_sender_sends_four_values_only(void) {
+  oamr_co_frame_t f;
+  uint16_t cw;
+  uint16_t allowed = 0u;
+
+  for (cw = 0u; cw < 0x1000u; ++cw) {
+    if (board_drive_controlword_allowed(cw)) {
+      allowed++;
+      CHECK(cw == 0x0000u || cw == 0x0006u || cw == 0x0007u || cw == 0x000Fu);
+    }
+  }
+  CHECK(allowed == 4u);
+  CHECK(!board_drive_controlword_allowed(0x0080u)); /* fault reset */
+  CHECK(!board_drive_controlword_allowed(0x0002u)); /* quick stop */
+  CHECK(!board_drive_controlword_allowed(0xFFFFu));
+  CHECK(!board_drive_controlword_frame(&f, NODE, 0x0080u));
+  CHECK(!board_drive_controlword_frame(NULL, NODE, 0x0006u));
+  CHECK(board_drive_controlword_frame(&f, NODE, 0x000Fu));
+  CHECK(f.id == 0x600u + NODE && f.dlc == 8u && !f.extended);
+  CHECK(f.data[0] == 0x2Bu && f.data[1] == 0x40u && f.data[2] == 0x60u && f.data[3] == 0x00u);
+  CHECK(f.data[4] == 0x0Fu && f.data[5] == 0x00u && f.data[6] == 0u && f.data[7] == 0u);
+  /* The guard of the backend path still refuses the same frame: only the supervisor's own sender sends it. */
+  reset();
+  {
+    oamr_zlac_config_t c;
+    board_drive_cfg_fill(&c, model_send, NULL, submission, tx_ready);
+    CHECK(oamr_zlac_backend_ops.init(&zb, &c, now) == OAMR_STATUS_OK);
+  }
+  CHECK(board_drive_frame_class(&f, zb.pins, zb.n_pins, NODE, true) == BOARD_DRIVE_FRAME_BLOCKED_CONTROLWORD);
 }
 
 static void test_the_parameters_are_the_named_ones(void) {
@@ -710,6 +784,7 @@ static void test_the_parameters_are_the_named_ones(void) {
 int main(void) {
   RUN(test_the_board_list_replaces_every_pending_entry);
   RUN(test_the_boot_sequence_reaches_configured_and_never_enables);
+  RUN(test_a_poll_with_a_time_earlier_than_the_nmt_submission_ends_the_wait);
   RUN(test_a_wrong_read_only_object_keeps_it_disabled);
   RUN(test_an_abort_keeps_it_disabled);
   RUN(test_an_abort_of_a_write_is_named);
@@ -723,6 +798,7 @@ int main(void) {
   RUN(test_a_lost_reply_is_recovered_by_a_retry);
   RUN(test_three_lost_replies_are_a_fault);
   RUN(test_the_frame_guard);
+  RUN(test_the_controlword_sender_sends_four_values_only);
   RUN(test_the_parameters_are_the_named_ones);
   return TEST_END();
 }

@@ -2,6 +2,7 @@
 #ifndef BOARD_DRIVE_H
 #define BOARD_DRIVE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -53,7 +54,7 @@ typedef enum {
 #define BOARD_DRIVE_REFUSED_RULINGS_OPEN 0x01U /* expected values of 2026h:03, 2030h:02/:07/:08 are placeholders (TODO(Evans)) */
 #define BOARD_DRIVE_REFUSED_NOT_CONFIGURED 0x02U
 #define BOARD_DRIVE_REFUSED_FAULT 0x04U
-#define BOARD_DRIVE_REFUSED_NO_ENABLE_YET 0x08U /* the enable is part B */
+/* 0x08 was "the enable is part B": retired. The enable and the reasons it is refused are the motion supervisor's (board_motion.h, OAMR_REJECT_*). */
 
 typedef struct {
   uint32_t magic;
@@ -120,6 +121,9 @@ extern board_drive_readback_t board_drive_readback[BOARD_DRIVE_READBACK_MAX];
 extern uint32_t board_drive_readback_count;
 
 extern board_drive_record_t board_drive_record;
+
+/* The boot configuration is finished and the drive path has no fault: the drive is started and read back (what the supervisor asks before it enables). */
+bool board_drive_configured(void);
 
 /* After the clock and FDCAN1 init; starts the bus and the configuration. */
 void board_drive_init(void);

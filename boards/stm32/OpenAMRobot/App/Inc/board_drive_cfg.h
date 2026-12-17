@@ -32,8 +32,9 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
  *   - NMT start remote node and enter pre-operational for the drive node only (000h, 2 bytes);
  *   - SDO requests to the drive node (600h + node, 8 bytes): every upload, and an expedited download only to an entry of
  *     the pinned table that has an owner value (write = true);
- * and nothing else: never the store object 2010h (the drive's non-volatile memory), never the controlword 6040h (no CiA 402
- * enable), never 60FFh, never an RPDO, SYNC or any other NMT command, never an extended or longer frame.
+ * and the velocity RPDO (0x300 + node, 8 bytes): all targets zero always, any other value only while the supervisor has granted motion
+ * (targets_permitted). Nothing else: never the store object 2010h (the drive's non-volatile memory), never the controlword 6040h from this
+ * path (the supervisor has its own, see below), never 60FFh by SDO, SYNC or any other NMT command, never an extended or longer frame.
  */
 typedef enum {
   BOARD_DRIVE_FRAME_ALLOWED = 0,
@@ -43,7 +44,15 @@ typedef enum {
 } board_drive_frame_class_t;
 
 board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, const oamr_zlac_pin_t *pins, uint8_t n_pins,
-                                                  uint8_t node);
+                                                  uint8_t node, bool targets_permitted);
+
+/*
+ * The controlword is not the backend's: the motion supervisor writes it (6040h, SDO download of two bytes) and only these four values go out
+ * (CiA 402: 0x0000 disable voltage, 0x0006 shutdown, 0x0007 switch on, 0x000F enable operation). Not the fault reset 0x0080, not quick stop 0x0002.
+ * The guard above still refuses every 6040h from any other path.
+ */
+bool board_drive_controlword_allowed(uint16_t controlword);
+bool board_drive_controlword_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t controlword);
 
 /*
  * The named fault of the drive path now (BOARD_DRIVE_FAULT_NONE when there is none), from the backend and the board's own

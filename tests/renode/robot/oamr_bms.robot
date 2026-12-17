@@ -20,12 +20,10 @@ ${HSE_SOURCE}            %{OAMR_HSE_SOURCE=}
 ${MICROROS_UART}         %{OAMR_MICROROS_UART=}
 ${MICROROS_BAUD}         %{OAMR_MICROROS_UART_BAUD=}
 ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
-# The CMake cache variables of the build under test (empty = the defaults of Config/oamr_bms_config.h).
-${BMS_BOARD}             %{OAMR_BMS_BOARD_NUMBER=}
-${BMS_POLL_MS}           %{OAMR_BMS_POLL_PERIOD_MS=}
-${BMS_STALE_PERIODS}     %{OAMR_BMS_STALE_PERIODS=}
-${FW6_LOW_MV}            %{OAMR_FW6_LOW_BATTERY_MV=}
-${FW6_HYSTERESIS_MV}     %{OAMR_FW6_HYSTERESIS_MV=}
+# The whole-number CMake cache variables of the build under test, NAME=VALUE separated by spaces (here OAMR_BMS_BOARD_NUMBER,
+# OAMR_BMS_POLL_PERIOD_MS, OAMR_BMS_STALE_PERIODS, OAMR_FW6_LOW_BATTERY_MV, OAMR_FW6_HYSTERESIS_MV); empty = the defaults of
+# Config/oamr_bms_config.h. The same variable as in oamr_boot.robot.
+${BUILD_DEFS}            %{OAMR_BUILD_DEFS=}
 ${BOOT_LIMIT}            0.3
 # board_sense_t (App/Inc/board_sense.h), symbol latest: time_us (64 bit) at 8.
 ${SENSE_TIME_AT}         8
@@ -55,10 +53,10 @@ ${SLACK}                 0.06
 Prepare Board
     Setup
     File Should Exist    ${ELF}
+    ${define_args}=    Evaluate    [a for d in $BUILD_DEFS.split() for a in ('--define', d)]
     ${result}=    Run Process    python3    ${REPO}/tools/renode/gen_board_vars.py    --repo    ${REPO}
     ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --microros-baud    ${MICROROS_BAUD}
-    ...    --bms-board    ${BMS_BOARD}    --bms-poll-ms    ${BMS_POLL_MS}    --bms-stale-periods    ${BMS_STALE_PERIODS}
-    ...    --fw6-low-mv    ${FW6_LOW_MV}    --fw6-hysteresis-mv    ${FW6_HYSTERESIS_MV}    --elf    ${ELF}    --out    ${OUT}
+    ...    --elf    ${ELF}    --out    ${OUT}    @{define_args}
     Log    ${result.stdout}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     ${json}=    Get File    ${OUT}/board.json
@@ -229,20 +227,16 @@ The Record Holds The Settings In Use
     Should Be True    ${BOARD['fw6_low_battery_mv']} >= 22400    the FW-6 threshold of the image is below 22.4 V
     Should Be Equal As Integers    ${BOARD['bms_filter_id']}    ${{ (0x04 << 24) | (0x80 << 8) | ${BOARD['bms_board_number']} }}
     Should Be Equal As Integers    ${BOARD['bms_filter_mask']}    ${0x1F00FFFF}
-    IF    '${BMS_BOARD}' != ''
-        Bms Field Should Be    board_number    ${BMS_BOARD}
-    END
-    IF    '${BMS_POLL_MS}' != ''
-        Bms Field Should Be    poll_period_ms    ${BMS_POLL_MS}
-    END
-    IF    '${BMS_STALE_PERIODS}' != ''
-        Bms Field Should Be    stale_periods    ${BMS_STALE_PERIODS}
-    END
-    IF    '${FW6_LOW_MV}' != ''
-        Bms Field Should Be    fw6_low_battery_mv    ${FW6_LOW_MV}
-    END
-    IF    '${FW6_HYSTERESIS_MV}' != ''
-        Bms Field Should Be    fw6_hysteresis_mv    ${FW6_HYSTERESIS_MV}
+    ${defs}=    Evaluate    dict(d.split('=') for d in $BUILD_DEFS.split())
+    FOR    ${name}    ${field}    IN
+    ...    OAMR_BMS_BOARD_NUMBER    board_number
+    ...    OAMR_BMS_POLL_PERIOD_MS    poll_period_ms
+    ...    OAMR_BMS_STALE_PERIODS    stale_periods
+    ...    OAMR_FW6_LOW_BATTERY_MV    fw6_low_battery_mv
+    ...    OAMR_FW6_HYSTERESIS_MV    fw6_hysteresis_mv
+        IF    '${name}' in $defs
+            Bms Field Should Be    ${field}    ${defs}[${name}]
+        END
     END
     ${started2}=    Can Stat    can2_stats    started
     Should Be Equal As Integers    ${started2}    1

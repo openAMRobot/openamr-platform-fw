@@ -65,6 +65,26 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", zlac_regen_4="28v")
 
+    def test_motion_settings_and_the_test_values_switch(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        # Defaults: no geometry, no counts, no angular or acceleration limit (unset), the owner's ceiling, deceleration and watchdogs.
+        self.assertEqual((b["bringup_test_values"], b["wheel_radius_um"], b["track_um"], b["encoder_counts_per_rev"]), (0, 0, 0, 0))
+        self.assertEqual((b["linear_accel_mmps2"], b["max_angular_mrps"], b["angular_accel_mrps2"], b["angular_decel_mrps2"]), (0, 0, 0, 0))
+        self.assertEqual((b["max_linear_mmps"], b["linear_decel_mmps2"]), (300, 1500))
+        self.assertEqual((b["cmd_vel_timeout_ms"], b["host_hb_timeout_ms"], b["y32_stop_budget_ms"]), (200, 500, 50))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BRINGUP_TEST_VALUES=1", "OAMR_ZLAC_RULINGS_APPROVED=1"]))
+        self.assertEqual((b["bringup_test_values"], b["zlac_rulings_approved"]), (1, 1))
+        self.assertEqual((b["wheel_radius_um"], b["track_um"], b["encoder_counts_per_rev"]), (100000, 460000, 4096))
+        # A setting given on its own wins over the test value.
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BRINGUP_TEST_VALUES=1", "OAMR_WHEEL_RADIUS_UM=80000"]))
+        self.assertEqual(b["wheel_radius_um"], 80000)
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_MAX_LINEAR_MMPS=501"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_ZLAC_RULINGS_APPROVED=2"])
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", defines=["not a define"])
+
     def test_bms_settings_follow_the_build(self):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
         self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (1, 1000, 3, 1))
@@ -78,23 +98,25 @@ class BoardVars(unittest.TestCase):
         self.assertEqual(sorted(rec.values()), list(range(0, 4 * len(rec), 4)))
         for name in ("pack_dv", "fw6_faults", "fw6_inhibit", "progress_us_lo", "now_us_hi", "id0e", "fault_page2_4_6"):
             self.assertIn(name, rec)
-        b = g.parse_dump(g.build_and_run_dump(REPO, "", bms_board="2", bms_poll_ms="500", bms_stale_periods="4", fw6_low_mv="23000",
-                                              fw6_hysteresis_mv="600"))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BMS_BOARD_NUMBER=2", "OAMR_BMS_POLL_PERIOD_MS=500",
+                                                                  "OAMR_BMS_STALE_PERIODS=4", "OAMR_FW6_LOW_BATTERY_MV=23000",
+                                                                  "OAMR_FW6_HYSTERESIS_MV=600"]))
         self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"]), (2, 500, 4))
         self.assertEqual((b["fw6_low_battery_mv"], b["fw6_hysteresis_mv"]), (23000, 600))
         self.assertEqual(b["bms_filter_id"], 0x04008002)
         # Out of range: refused by the header (compile error), never below 22.4 V.
-        for kwargs in ({"fw6_low_mv": "22399"}, {"fw6_low_mv": "0"}, {"bms_board": "0"}, {"bms_board": "128"}, {"bms_poll_ms": "99"},
-                       {"bms_poll_ms": "10001"}, {"bms_stale_periods": "0"}, {"bms_stale_periods": "11"}, {"fw6_hysteresis_mv": "5001"},
-                       {"fw6_low_mv": "27600", "fw6_hysteresis_mv": "500"}):
-            with self.assertRaises(subprocess.CalledProcessError, msg=str(kwargs)):
-                g.build_and_run_dump(REPO, "", **kwargs)
+        for defines in (["OAMR_FW6_LOW_BATTERY_MV=22399"], ["OAMR_FW6_LOW_BATTERY_MV=0"], ["OAMR_BMS_BOARD_NUMBER=0"],
+                        ["OAMR_BMS_BOARD_NUMBER=128"], ["OAMR_BMS_POLL_PERIOD_MS=99"], ["OAMR_BMS_POLL_PERIOD_MS=10001"],
+                        ["OAMR_BMS_STALE_PERIODS=0"], ["OAMR_BMS_STALE_PERIODS=11"], ["OAMR_FW6_HYSTERESIS_MV=5001"],
+                        ["OAMR_FW6_LOW_BATTERY_MV=27600", "OAMR_FW6_HYSTERESIS_MV=500"]):
+            with self.assertRaises(subprocess.CalledProcessError, msg=str(defines)):
+                g.build_and_run_dump(REPO, "", defines=defines)
         with self.assertRaises(ValueError):
-            g.build_and_run_dump(REPO, "", bms_board="1v")
-        g.build_and_run_dump(REPO, "", fw6_low_mv="22400")  # the floor itself is accepted
+            g.build_and_run_dump(REPO, "", defines=["OAMR_BMS_BOARD_NUMBER=1v"])
+        g.build_and_run_dump(REPO, "", defines=["OAMR_FW6_LOW_BATTERY_MV=22400"])  # the floor itself is accepted
 
     def test_daly_is_declared_on_the_board_number(self):
-        b = g.parse_dump(g.build_and_run_dump(REPO, "", bms_board="5"))
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BMS_BOARD_NUMBER=5"]))
         text = g.board_repl(b, "/x/stm32h723.repl")
         self.assertIn("daly: Miscellaneous.OamrDalyModel @ sysbus", text)
         self.assertIn("boardNumber: 5", text)

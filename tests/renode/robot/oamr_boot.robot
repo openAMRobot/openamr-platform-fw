@@ -29,12 +29,9 @@ ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 ${ZLAC_COMM_LOSS}        %{OAMR_ZLAC_COMM_LOSS_MS=}
 ${ZLAC_REGEN_3}          %{OAMR_ZLAC_REGEN_3_DV=}
 ${ZLAC_REGEN_4}          %{OAMR_ZLAC_REGEN_4_DV=}
-# The CMake cache variables of the BMS and FW-6 settings of the build under test (empty = the defaults of Config/oamr_bms_config.h).
-${BMS_BOARD}             %{OAMR_BMS_BOARD_NUMBER=}
-${BMS_POLL_MS}           %{OAMR_BMS_POLL_PERIOD_MS=}
-${BMS_STALE_PERIODS}     %{OAMR_BMS_STALE_PERIODS=}
-${FW6_LOW_MV}            %{OAMR_FW6_LOW_BATTERY_MV=}
-${FW6_HYSTERESIS_MV}     %{OAMR_FW6_HYSTERESIS_MV=}
+# Any other whole-number CMake cache variable of the build under test, NAME=VALUE separated by spaces (the motion settings,
+# OAMR_BRINGUP_TEST_VALUES, OAMR_ZLAC_RULINGS_APPROVED); empty = defaults.
+${BUILD_DEFS}            %{OAMR_BUILD_DEFS=}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
 # Renode 1.17.1's RCC model (STM32H7_RCC.cs) computes PLL1 P from DIVM, DIVN and DIVP only: PLL1FRACEN and FRACN1 are
@@ -100,6 +97,44 @@ ${DRIVE_RECORD_SIZE}    160
 ...                     readback_cycles=144    fault_count=148
 # board_drive_readback_t (App/Inc/board_drive.h), 32 entries of six words: key, expected, value, size, result, abort code.
 ${READBACK_ENTRIES}     32
+# board_motion_record (App/Inc/board_motion.h): one 32-bit word per BOARD_MOTION_REC_* entry; the indexes are read from the header itself.
+${MOTION_RECORD_BYTES}  256
+# oamr_host_if_t (firmware/motion_safety/include/oamr/host_if.h) in the symbol board_host_if: linear_mps 0, angular_rps 4, cmd_seq 8, host_hb_seq 12, enable_seq 16.
+${HOST_IF_SIZE}         20
+${HOST_CMD_AT}          8
+${HOST_HB_AT}           12
+${HOST_ENABLE_AT}       16
+# oamr_motion_state_t, oamr_stop_cause_t and OAMR_REJECT_* (firmware/motion_safety/include/oamr/motion_supervisor.h).
+${SUP_DISABLED}         0
+${SUP_ENABLING}         1
+${SUP_ENABLED}          2
+${SUP_STOPPING}         3
+${SUP_DISABLING}        4
+${STOP_BOOT}            1
+${STOP_Y32}             2
+${STOP_ZLAC_HEARTBEAT}  3
+${STOP_HOST_HEARTBEAT}  4
+${STOP_CMD_VEL_STALE}   5
+${STOP_DRIVE_FAULT}     6
+${STOP_READBACK}        7
+${STOP_FEEDBACK}        8
+${STOP_BUS}             9
+${STOP_ENABLE_FAILED}   10
+${REJECT_Y32}           ${0x0001}
+${REJECT_RULINGS}       ${0x0002}
+${REJECT_READBACK}      ${0x0004}
+${REJECT_ZLAC_HEARTBEAT}    ${0x0008}
+${REJECT_FEEDBACK}      ${0x0010}
+${REJECT_HOST_HEARTBEAT}    ${0x0020}
+${REJECT_NO_COMMAND}    ${0x0040}
+${REJECT_DRIVE_STATE}   ${0x0080}
+${REJECT_CONFIG}        ${0x0100}
+${REJECT_NOT_CONFIGURED}    ${0x0200}
+${REJECT_BUS}           ${0x0400}
+${REJECT_STOP_UNCONFIRMED}    ${0x0800}
+${REJECT_NOT_DISABLED}  ${0x1000}
+# The step of the host in virtual seconds: the micro-ROS adapter of step 2.4 will publish /cmd_vel and its heartbeat at about this rate.
+${HOST_STEP}            0.02
 # board_can_stats_t (App/Inc/board_can.h) in the symbol can1_stats: started 0, rx_frames 4, rx_queued 8, rx_dropped 12, rx_rejected 16,
 # tx_ok 20, tx_full 24, tx_error 28, bus_off 32, error_passive 36, tx_error_counter 40, rx_error_counter 44; 48 bytes.
 ${CAN_STATS_SIZE}       48
@@ -127,11 +162,11 @@ ${SDO_UPLOAD}           ${0x40}
 Prepare Board
     Setup
     File Should Exist    ${ELF}
+    ${define_args}=    Evaluate    [a for d in $BUILD_DEFS.split() for a in ('--define', d)]
     ${result}=    Run Process    python3    ${REPO}/tools/renode/gen_board_vars.py    --repo    ${REPO}
     ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --microros-baud    ${MICROROS_BAUD}
-    ...    --zlac-comm-loss    ${ZLAC_COMM_LOSS}    --zlac-regen-3    ${ZLAC_REGEN_3}    --zlac-regen-4    ${ZLAC_REGEN_4}
-    ...    --bms-board    ${BMS_BOARD}    --bms-poll-ms    ${BMS_POLL_MS}    --bms-stale-periods    ${BMS_STALE_PERIODS}
-    ...    --fw6-low-mv    ${FW6_LOW_MV}    --fw6-hysteresis-mv    ${FW6_HYSTERESIS_MV}    --elf    ${ELF}    --out    ${OUT}
+    ...    --zlac-comm-loss    ${ZLAC_COMM_LOSS}    --zlac-regen-3    ${ZLAC_REGEN_3}    --zlac-regen-4    ${ZLAC_REGEN_4}    --elf    ${ELF}    --out    ${OUT}
+    ...    @{define_args}
     Log    ${result.stdout}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     ${json}=    Get File    ${OUT}/board.json
@@ -151,6 +186,13 @@ Prepare Board
     ...    msg=edge_count is not one 32-bit counter per input of the board table
     Should Be Equal As Integers    ${board['symbols']['board_drive_record']['size']}    ${DRIVE_RECORD_SIZE}
     ...    msg=board_drive_record_t has changed size: the tests read its fields by offset
+    Should Be Equal As Integers    ${board['symbols']['board_host_if']['size']}    ${HOST_IF_SIZE}
+    ...    msg=oamr_host_if_t has changed size: the tests write its fields by offset
+    Should Be Equal As Integers    ${board['symbols']['board_motion_record']['size']}    ${MOTION_RECORD_BYTES}
+    ...    msg=board_motion_record has changed size
+    ${header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_motion.h
+    ${indexes}=    Evaluate    {m[0].lower(): int(m[1]) for m in re.findall(r'BOARD_MOTION_REC_([A-Z0-9_]+) *= *([0-9]+)', $header)}    modules=re
+    Set Suite Variable    ${MOTION_IDX}    ${indexes}
     Should Be Equal As Integers    ${board['symbols']['can1_stats']['size']}    ${CAN_STATS_SIZE}
     ...    msg=board_can_stats_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
@@ -539,6 +581,301 @@ A Wrong Size Is Refused
     ${store}=    Zlac Value    Writes2010
     Should Be Equal As Integers    ${store}    0
 
+Motion Record
+    [Documentation]    A word of the motion record (the symbol board_motion_record); the field is the name of a BOARD_MOTION_REC_* entry of board_motion.h in lower case.
+    [Arguments]    ${field}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_motion_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 4 * $MOTION_IDX[$field] }}
+    RETURN    ${value}
+
+Motion Signed
+    [Arguments]    ${field}
+    ${raw}=    Motion Record    ${field}
+    ${value}=    Evaluate    ${raw} - (1 << 32) if ${raw} >= (1 << 31) else ${raw}
+    RETURN    ${value}
+
+Motion Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Motion Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_motion_record.${field}
+
+Host Write
+    [Documentation]    A word of the host interface (the symbol board_host_if), by offset: what the micro-ROS adapter of step 2.4 will do.
+    [Arguments]    ${offset}    ${value}
+    Execute Command    sysbus WriteDoubleWord ${{ ${BOARD['symbols']['board_host_if']['address']} + ${offset} }} ${value}
+
+Host Bump
+    [Arguments]    ${offset}
+    ${address}=    Evaluate    ${BOARD['symbols']['board_host_if']['address']} + ${offset}
+    ${value}=    Read Word    ${address}
+    Execute Command    sysbus WriteDoubleWord ${address} ${{ (${value} + 1) & 0xFFFFFFFF }}
+
+Host Set Twist
+    [Documentation]    The payload of /cmd_vel; the sequence counter is not touched (Host Run does that, once per step).
+    [Arguments]    ${linear}    ${angular}
+    ${words}=    Evaluate    list(struct.unpack('<II', struct.pack('<ff', ${linear}, ${angular})))    modules=struct
+    Host Write    0    ${words}[0]
+    Host Write    4    ${words}[1]
+
+Host Run
+    [Documentation]    Runs virtual time in steps of HOST_STEP; at each step the host bumps its heartbeat counter and the /cmd_vel counter (each only when asked to).
+    [Arguments]    ${seconds}    ${heartbeat}=${True}    ${command}=${True}
+    ${steps}=    Evaluate    int(round(${seconds} / ${HOST_STEP}))
+    FOR    ${step}    IN RANGE    ${steps}
+        IF    ${heartbeat}
+            Host Bump    ${HOST_HB_AT}
+        END
+        IF    ${command}
+            Host Bump    ${HOST_CMD_AT}
+        END
+        Run For    ${HOST_STEP}
+    END
+
+Host Run Until
+    [Documentation]    Host Run in single steps until a word of the motion record has the value; fails after the limit. Returns the virtual seconds used.
+    [Arguments]    ${field}    ${value}    ${limit}    ${heartbeat}=${True}    ${command}=${True}
+    ${steps}=    Evaluate    int(round(${limit} / ${HOST_STEP}))
+    FOR    ${step}    IN RANGE    ${steps}
+        ${now}=    Motion Record    ${field}
+        IF    ${now} == ${value}
+            RETURN    ${{ ${step} * ${HOST_STEP} }}
+        END
+        Host Run    ${HOST_STEP}    ${heartbeat}    ${command}
+    END
+    ${now}=    Motion Record    ${field}
+    Should Be Equal As Integers    ${now}    ${value}    board_motion_record.${field} did not reach the value within ${limit} s
+    RETURN    ${limit}
+
+Require Motion Image
+    Skip If    ${BOARD['zlac_rulings_approved']} == 0 or ${BOARD['bringup_test_values']} == 0    this image was not built with the motion test settings and the rulings approved
+
+Boot To Motion Ready
+    [Documentation]    Boot, drive configured and disabled, Y32 closed and settled, the host alive (heartbeat and a zero /cmd_vel), no enable request yet.
+    Require Motion Image
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Host Set Twist    0.0    0.0
+    Host Run    0.1
+
+Enable The Drive
+    [Documentation]    Boot To Motion Ready, one enable request, then until the supervisor is enabled. Returns the virtual seconds the enable took.
+    Boot To Motion Ready
+    Host Bump    ${HOST_ENABLE_AT}
+    ${used}=    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+    RETURN    ${used}
+
+Master Frames
+    [Documentation]    The frames the master sent, from the model's log: (virtual microseconds of the receipt, identifier, data in hex), the SDO read requests of the poll left out.
+    ${log}=    Execute Command    zlac MasterLog
+    ${frames}=    Evaluate    [(int(t), int(i, 16), d) for t, i, d in re.findall(r'([0-9]+):([0-9A-F]+):([0-9A-F]*);', $log)]    modules=re
+    RETURN    ${frames}
+
+Controlwords Sent
+    [Documentation]    The controlwords of the master frames, in order (SDO download of 6040h, identifier 0x601).
+    [Arguments]    ${frames}
+    ${words}=    Evaluate    [int(d[10:12] + d[8:10], 16) for t, i, d in $frames if i == 0x601 and d[:8] == '2B406000']
+    RETURN    ${words}
+
+Wheel Rpm For
+    [Documentation]    The velocity targets (r/min, the sign of each wheel's mounting included) that a body twist gives: v +- w * track / 2 at the wheel rim, / radius, x 60 / 2 pi.
+    [Arguments]    ${linear}    ${angular}
+    ${radius}=    Evaluate    ${BOARD['wheel_radius_um']} * 1e-6
+    ${track}=    Evaluate    ${BOARD['track_um']} * 1e-6
+    ${left}=    Evaluate    (${linear} - ${angular} * ${track} / 2) / ${radius} * 60 / (2 * math.pi) * ${BOARD['wheel_left_sign']}    modules=math
+    ${right}=    Evaluate    (${linear} + ${angular} * ${track} / 2) / ${radius} * 60 / (2 * math.pi) * ${BOARD['wheel_right_sign']}    modules=math
+    RETURN    ${left}    ${right}
+
+Body Speed From Targets
+    [Documentation]    The forward speed (m/s) of the body that the velocity targets in the model stand for (the mounting signs undone).
+    ${left}=    Zlac Signed Speed    TargetLeft
+    ${right}=    Zlac Signed Speed    TargetRight
+    ${radius}=    Evaluate    ${BOARD['wheel_radius_um']} * 1e-6
+    ${v}=    Evaluate    (${left} * ${BOARD['wheel_left_sign']} + ${right} * ${BOARD['wheel_right_sign']}) / 2 * 2 * math.pi / 60 * ${radius}    modules=math
+    RETURN    ${v}
+
+Apply Stop Trigger
+    [Documentation]    The cause of a stop, by name (the host triggers are the absence of a counter and are made by Host Run).
+    [Arguments]    ${trigger}
+    IF    '${trigger}' == 'y32'
+        Drive Y32 Contacts    open
+    ELSE IF    '${trigger}' == 'zlac_heartbeat'
+        Execute Command    zlac HeartbeatOff true
+    ELSE IF    '${trigger}' == 'drive_fault'
+        Execute Command    zlac InjectFault 0x4
+    ELSE IF    '${trigger}' == 'readback'
+        Execute Command    zlac SetObject 0x2030 7 5
+    ELSE IF    '${trigger}' == 'power_loss'
+        Execute Command    zlac PowerCycle
+    END
+
+Remove Stop Trigger
+    [Arguments]    ${trigger}
+    IF    '${trigger}' == 'y32'
+        Drive Y32 Contacts    closed
+    ELSE IF    '${trigger}' == 'zlac_heartbeat'
+        Execute Command    zlac HeartbeatOff false
+    ELSE IF    '${trigger}' == 'readback'
+        Execute Command    zlac SetObject 0x2030 7 0
+    END
+
+A Stop Stays A Stop
+    [Documentation]    The whole life of one stop: the drive is enabled and moving at 0.2 m/s; the cause happens; the supervisor ends disabled with that cause, the drive is no longer in operation
+    ...    enabled and the brake output is off, and no non-zero velocity frame follows the first frame of an immediate stop. Then the cause is removed and the host goes on
+    ...    (heartbeat, fresh commands, the same enable counter) for a second: nothing re-enables. A NEW enable request then enables again, or is refused with the reason.
+    [Arguments]    ${trigger}    ${cause}    ${kind}    ${enables_again}    ${reject_bit}    ${max_ms}
+    Create Board
+    Log To Console    stop test: ${trigger}
+    ${used}=    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.0
+    ${state}=    Zlac Value    Cia402State
+    Should Be Equal As Integers    ${state}    4
+    Zlac Value Should Be    BrakeReleased    1
+    Execute Command    zlac ClearMasterLog
+    ${t0}=    Zlac Value    NowUs
+    Apply Stop Trigger    ${trigger}
+    IF    '${kind}' == 'controlled'
+        ${hb}=    Evaluate    '${trigger}' != 'host_heartbeat'
+        ${cmd}=    Evaluate    '${trigger}' != 'cmd_vel_stale'
+        ${seen}=    Host Run Until    sup_state    ${SUP_STOPPING}    1.5    heartbeat=${hb}    command=${cmd}
+        Log To Console    ${trigger}: stopping seen ${seen} s after the cause
+        ${speed}=    Body Speed From Targets
+        Should Be True    ${speed} > 0.05    the targets were not ramped, the drive stopped at once (${speed} m/s)
+        ${ramp}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0    heartbeat=${hb}    command=${cmd}
+        Log To Console    ${trigger}: disabled ${ramp} s later
+    ELSE IF    '${kind}' == 'unconfirmed'
+        Host Run    1.5
+    ELSE
+        ${seen}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
+    END
+    Motion Record Should Be    stop_cause    ${cause}
+    Motion Record Should Be    stop_first_cause    ${cause}
+    IF    '${kind}' == 'unconfirmed'
+        Unconfirmed Stop Stays Disabling    ${reject_bit}
+        RETURN
+    END
+    ${state}=    Zlac Value    Cia402State
+    Should Be True    ${state} != 4    the drive is still in operation enabled
+    Zlac Value Should Be    BrakeReleased    0
+    ${frames}=    Master Frames
+    ${first}=    Evaluate    next((f for f in $frames if f[1] == 0x601 and f[2] == '2B40600000000000'), None)
+    Should Not Be Equal    ${first}    ${None}    no disable controlword was sent
+    ${latency}=    Evaluate    (${first}[0] - ${t0}) / 1000.0
+    Log To Console    ${trigger}: the first frame of the stop (disable voltage) ${latency} ms after the cause (limit of this test ${max_ms} ms)
+    Should Be True    ${latency} <= ${max_ms}    the first frame of the stop came ${latency} ms after the cause
+    IF    '${kind}' == 'immediate'
+        ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
+        Should Be Empty    ${late}    a velocity target followed the first frame of the stop
+    END
+    ${nonzero}=    Zlac Value    RpdoNonZeroFrames
+    ${writes}=    Zlac Value    ControlwordWrites
+    ${accepted}=    Motion Record    enables_accepted
+    Remove Stop Trigger    ${trigger}
+    Host Set Twist    0.2    0.0
+    Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    ${accepted}
+    Zlac Value Should Be    RpdoNonZeroFrames    ${nonzero}
+    ${state}=    Zlac Value    Cia402State
+    Should Be True    ${state} != 4    the drive was enabled again without a request
+    ${rejected}=    Motion Record    enables_rejected
+    Host Bump    ${HOST_ENABLE_AT}
+    IF    ${enables_again}
+        Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        Motion Record Should Be    enables_accepted    ${{ ${accepted} + 1 }}
+        Zlac Value Should Be    BrakeReleased    1
+    ELSE
+        Host Run    0.3
+        Motion Record Should Be    sup_state    ${SUP_DISABLED}
+        Motion Record Should Be    enables_rejected    ${{ ${rejected} + 1 }}
+        ${reject}=    Motion Record    last_reject
+        Should Be True    (${reject} & ${reject_bit}) == ${reject_bit}    the request was refused for ${reject}, not for ${reject_bit}
+        ${state}=    Zlac Value    Cia402State
+        Should Be True    ${state} != 4
+    END
+
+Unconfirmed Stop Stays Disabling
+    [Documentation]    A drive that has gone away cannot confirm the disable by its statusword: the supervisor stays in "disabling", repeats the disable controlword, sends no
+    ...    target, and refuses a new request (the last disable is not confirmed, the drive path is not configured).
+    [Arguments]    ${reject_bit}
+    Motion Record Should Be    sup_state    ${SUP_DISABLING}
+    ${repeated}=    Motion Record    disables_repeated
+    Should Be True    ${repeated} >= 5    the disable was not repeated (${repeated})
+    Zlac Value Should Be    BrakeReleased    0
+    ${before}=    Zlac Value    RpdoNonZeroFrames
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.5
+    Motion Record Should Be    sup_state    ${SUP_DISABLING}
+    Motion Record Should Be    enables_accepted    1
+    ${reject}=    Motion Record    last_reject
+    Should Be Equal As Integers    ${reject}    ${reject_bit}
+    Zlac Value Should Be    RpdoNonZeroFrames    ${before}
+
+Zlac Value Should Be
+    [Arguments]    ${name}    ${expected}
+    ${value}=    Zlac Value    ${name}
+    Should Be Equal As Integers    ${value}    ${expected}    zlac ${name}
+
+A Missing Condition Refuses The Enable
+    [Documentation]    Everything is true but one thing: the enable request is refused with that reason in the record, nothing is sent to the drive, and when the missing
+    ...    thing comes back the request does not wait: the drive stays disabled until a new request.
+    [Arguments]    ${missing}    ${reject_bit}
+    Create Board
+    Boot To Motion Ready
+    ${hb}=    Evaluate    '${missing}' != 'host_heartbeat'
+    ${cmd}=    Evaluate    '${missing}' != 'command'
+    IF    '${missing}' == 'host_heartbeat'
+        Host Run    0.7    heartbeat=${False}
+    ELSE IF    '${missing}' == 'command'
+        Host Run    0.4    command=${False}
+    ELSE IF    '${missing}' == 'y32'
+        Drive Y32 Contacts    open
+        Host Run    0.1
+    END
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.2    heartbeat=${hb}    command=${cmd}
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_rejected    1
+    Motion Record Should Be    enables_accepted    0
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${reject_bit}) == ${reject_bit}    refused for ${reject}, not for ${reject_bit}
+    Motion Record Should Be    controlwords_sent    0
+    Zlac Value Should Be    ControlwordWrites    0
+    IF    '${missing}' == 'y32'
+        Drive Y32 Contacts    closed
+    END
+    Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    0
+    Zlac Value Should Be    ControlwordWrites    0
+    Zlac Value Should Be    RpdoNonZeroFrames    0
+
+Expected Rpm Should Be Sent
+    [Arguments]    ${linear}    ${angular}
+    ${left}    ${right}=    Wheel Rpm For    ${linear}    ${angular}
+    ${got_left}=    Zlac Signed Speed    TargetLeft
+    ${got_right}=    Zlac Signed Speed    TargetRight
+    Should Be True    abs(${got_left} - ${left}) <= 1.0    left: the drive got ${got_left} r/min, expected ${left}
+    Should Be True    abs(${got_right} - ${right}) <= 1.0    right: the drive got ${got_right} r/min, expected ${right}
+
+Odometry From The Drive Counts
+    [Documentation]    The pose that the firmware reports against the pose that the position counters of the model give (6064h, the mounting signs undone), with the wheel
+    ...    radius, the track and the counts per revolution of the build. Both are read when the drive has stopped, so the sample age does not matter.
+    ${radius}=    Evaluate    ${BOARD['wheel_radius_um']} * 1e-6
+    ${track}=    Evaluate    ${BOARD['track_um']} * 1e-6
+    ${counts}=    Set Variable    ${BOARD['encoder_counts_per_rev']}
+    ${l}=    Zlac Signed Object    0x6064    1
+    ${r}=    Zlac Signed Object    0x6064    2
+    ${dl}=    Evaluate    ${l} * ${BOARD['wheel_left_sign']} * 2 * math.pi * ${radius} / ${counts}    modules=math
+    ${dr}=    Evaluate    ${r} * ${BOARD['wheel_right_sign']} * 2 * math.pi * ${radius} / ${counts}    modules=math
+    RETURN    ${dl}    ${dr}
+
+Zlac Signed Object
+    [Arguments]    ${index}    ${sub}
+    ${raw}=    Zlac Object    ${index}    ${sub}
+    ${value}=    Evaluate    ${raw} - (1 << 32) if ${raw} >= (1 << 31) else ${raw}
+    RETURN    ${value}
+
 *** Test Cases ***
 Release Image Reaches The Main Loop At The Right Clock
     [Documentation]    Reset vector, init, and the first pass of board_loop_pass (found by its symbol in the ELF),
@@ -706,8 +1043,8 @@ The Drive Boot Record Holds The Settings In Use
 A Drive That Does Not Answer Is Named And Never Enabled
     [Documentation]    No drive on CAN1: the boot read of the pinned objects times out, the record names the fault (SDO timeout, the first
     ...    object that was not answered) and the drive stays disabled: nothing was written to it (no download, no NMT command), no
-    ...    controlword and no store (2010h) was ever attempted, and the enable is refused for four reasons (rulings open, not
-    ...    configured, a fault, and part B's enable not built). The ZLAC model is silenced (a drive that is off).
+    ...    controlword and no store (2010h) was ever attempted, and the enable is refused for the reasons of the record (rulings
+    ...    open in an image built without them approved, not configured, a fault). The ZLAC model is silenced (a drive that is off).
     Execute Command    zlac Silence true
     Run To Main Loop
     Run Until Drive State    ${STATE_FAULT}    10.0
@@ -715,7 +1052,7 @@ A Drive That Does Not Answer Is Named And Never Enabled
     Drive Record Should Be    fault_first    ${FAULT_SDO_TIMEOUT}
     ${bad}=    Drive Record    first_bad
     Should Be True    ${bad} != 0    the fault names no object
-    Drive Record Should Be    enable_refused    ${0x0F}
+    Drive Record Should Be    enable_refused    ${{ (0 if ${BOARD['zlac_rulings_approved']} else 1) | 0x06 }}
     FOR    ${field}    IN    downloads_sent    downloads_ok    verify_ok    nmt_start_sent    nmt_preop_sent    tx_blocked    tx_store_2010h    tx_controlword
         Drive Record Should Be    ${field}    0
     END
@@ -739,8 +1076,8 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     Drive Record Should Be    tx_blocked    0
     Drive Record Should Be    tx_store_2010h    0
     Drive Record Should Be    tx_controlword    0
-    # Configured and no fault: the enable is still refused, because the rulings are open (bit 0) and the enable is part B (bit 3).
-    Drive Record Should Be    enable_refused    9
+    # Configured and no fault: the only reason left is that the rulings are open (bit 0), in an image that was not built with them approved.
+    Drive Record Should Be    enable_refused    ${{ 0 if ${BOARD['zlac_rulings_approved']} else 1 }}
     ${expected}=    The Expected Boot Writes
     ${writes}=    Zlac Writes
     Should Be Equal    ${writes}    ${expected}
@@ -754,7 +1091,7 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     Should Be Equal As Integers    ${r3}    ${BOARD['zlac_regen_3_dv']}
     Should Be Equal As Integers    ${r4}    ${BOARD['zlac_regen_4_dv']}
     Run For    1.0
-    FOR    ${counter}    IN    Writes2010    ControlwordWrites    Rpdo1Frames    SdoAborts
+    FOR    ${counter}    IN    Writes2010    ControlwordWrites    RpdoNonZeroFrames    SdoAborts
         ${value}=    Zlac Value    ${counter}
         Should Be Equal As Integers    ${value}    0    ${counter}
     END
@@ -1066,12 +1403,51 @@ The Read-Back Poll Is Paced
     Drive Record Should Be    fault    0
     Drive Record Should Be    readback    2
 
+The Bus Load Of The Whole Drive Path Is Counted
+    [Documentation]    Every frame on CAN1 in two seconds of virtual time after the boot, by kind: the read-back requests and their answers (paced at 10 ms), the velocity frame of the drive
+    ...    control (zero targets here, every 20 ms), the three feedback PDOs and the heartbeat. The load is computed with the length of each frame at 500 kbit/s without stuffing (47 + 8n bits) and
+    ...    with the worst-case stuffing (47 + 8n + floor((34 + 8n - 1) / 4), Davis et al., Real-Time Systems 35, 2007); the monitor's own count must equal the sum of the kinds.
+    Boot To Configured
+    Run For    0.5
+    ${reads0}=    Zlac Value    SdoReads
+    ${writes0}=    Zlac Value    SdoWrites
+    ${recv0}=    Zlac Value    FramesReceived
+    ${tpdo0}=    Zlac Value    TpdoFrames
+    ${hb0}=    Zlac Value    HeartbeatsSent
+    ${sent0}=    Zlac Value    FramesSent
+    ${mon0}=    Monitor Number    can1mon FrameCount
+    Run For    2.0
+    ${reads}=    Zlac Value    SdoReads
+    ${writes}=    Zlac Value    SdoWrites
+    ${recv}=    Zlac Value    FramesReceived
+    ${tpdo}=    Zlac Value    TpdoFrames
+    ${hb}=    Zlac Value    HeartbeatsSent
+    ${sent}=    Zlac Value    FramesSent
+    ${mon}=    Monitor Number    can1mon FrameCount
+    ${n_read}=    Evaluate    ${reads} - ${reads0}
+    ${n_write}=    Evaluate    ${writes} - ${writes0}
+    ${n_rpdo}=    Evaluate    (${recv} - ${recv0}) - ${n_read} - ${n_write}
+    ${n_tpdo}=    Evaluate    ${tpdo} - ${tpdo0}
+    ${n_hb}=    Evaluate    ${hb} - ${hb0}
+    ${n_all}=    Evaluate    ${mon} - ${mon0}
+    ${lo}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 111 + ${n_tpdo} * (111 * 2 + 63) / 3 + ${n_hb} * 55
+    ${hi}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 135 + ${n_tpdo} * (135 * 2 + 75) / 3 + ${n_hb} * 65
+    ${lo_pct}=    Evaluate    ${lo} / 2.0 / 500000 * 100
+    ${hi_pct}=    Evaluate    ${hi} / 2.0 / 500000 * 100
+    Log To Console    CAN1 in 2 s: ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
+    Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
+    Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
+    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
+
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
     ...    (shutdown 06h, switch on 07h, enable operation 0Fh) give "ready to switch on", "switched on" and "operation enabled" (statusword 0x37); the velocity RPDO
     ...    (0x301, left 100 and right -100 r/min, as mapped by the boot) ramps the feedback to the target at the model's ramp; quick stop brings it to 0; a drive fault
-    ...    stops it and only a fault reset (80h) clears it. Nothing here is the firmware's doing: the firmware has no enable in part A.
+    ...    stops it and only a fault reset (80h) clears it. Nothing here is the firmware's doing: the velocity frames that the firmware sends (zero targets, every
+    ...    20 ms) are not applied by the model in this test, and the controlwords are written to it directly; the firmware's supervisor is not enabled (no host).
     Boot To Configured
+    Execute Command    zlac IgnoreMasterRpdo true
+    ${rpdo_before}=    Zlac Value    Rpdo1Frames
     Execute Command    zlac WriteObject 0x6040 0 0x06
     Zlac Cia402 State Should Be    2
     Execute Command    zlac WriteObject 0x6040 0 0x07
@@ -1087,7 +1463,7 @@ The ZLAC Model Follows CiA 402 And The Velocity PDO
     Should Be Equal As Integers    ${left}    1000
     Should Be Equal As Integers    ${right}    -1000
     ${rpdo}=    Zlac Value    Rpdo1Frames
-    Should Be Equal As Integers    ${rpdo}    1
+    Should Be Equal As Integers    ${rpdo}    ${{ ${rpdo_before} + 1 }}    only the frame of the test is applied
     Execute Command    zlac WriteObject 0x6040 0 0x02
     Run For    0.1
     Zlac Cia402 State Should Be    5
@@ -1361,3 +1737,255 @@ PLL1 Fractional Divider Is Programmed In The RM0468 Order
     Should Be Equal As Integers    ${fracr}    ${{ ${BOARD['pll1']['fracn']} * 8 }}    FRACN1 is bits 15:3 of RCC_PLL1FRACR
     Should Be Equal As Integers    ${fracen_after_fracr}    2    PLL1FRACEN was not set after FRACN was written
     Should Be Equal As Integers    ${pll_on_after_both}    3    PLL1ON was set before PLL1FRACEN
+
+The Motion Supervisor Starts Disabled And A Live Host Does Not Enable It
+    [Documentation]    From boot the drive is disabled: no controlword (6040h) of any kind reaches the model, no non-zero velocity target, the brake output of the
+    ...    drive (J3) is off, the CiA 402 state is "switch on disabled", the supervisor's cause is "boot". A host that is fully alive (heartbeat, fresh /cmd_vel,
+    ...    Y32 closed) for two seconds changes nothing: the enable is an edge of the request counter, never a level.
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Host Set Twist    0.2    0.0
+    Host Run    2.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    stop_cause    ${STOP_BOOT}
+    Motion Record Should Be    controlwords_sent    0
+    Motion Record Should Be    enables_accepted    0
+    Motion Record Should Be    enables_rejected    0
+    Motion Record Should Be    permit    0
+    Zlac Value Should Be    ControlwordWrites    0
+    Zlac Value Should Be    RpdoNonZeroFrames    0
+    Zlac Value Should Be    BrakeReleased    0
+    Zlac Value Should Be    Cia402State    1
+    ${frames}=    Master Frames
+    ${words}=    Controlwords Sent    ${frames}
+    Should Be Empty    ${words}
+    ${zero_rpdo}=    Evaluate    len([f for f in $frames if f[1] == 0x301])
+    Should Be True    ${zero_rpdo} > 50    the zero-target frames of the disabled drive path did not flow (${zero_rpdo})
+
+The Enable Request Runs The CiA 402 Sequence
+    [Documentation]    One request, all conditions true: the controlwords 0x06, 0x07 and 0x0F go out one after the other, each when the drive's statusword shows the state
+    ...    the previous one gave (the model goes ready to switch on, switched on, operation enabled: statusword 0x37), the brake output of the drive is released
+    ...    only then, and the first non-zero velocity frame comes after the last controlword. Nothing else is written to 6040h.
+    Boot To Motion Ready
+    Host Set Twist    0.1    0.0
+    Execute Command    zlac ClearMasterLog
+    Host Bump    ${HOST_ENABLE_AT}
+    ${used}=    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+    Log To Console    enabled ${used} s after the request
+    Host Run    0.5
+    Motion Record Should Be    enables_accepted    1
+    Motion Record Should Be    enables_rejected    0
+    Motion Record Should Be    stop_cause    0
+    Zlac Value Should Be    Cia402State    4
+    Zlac Value Should Be    Statusword    ${0x37}
+    Zlac Value Should Be    BrakeReleased    1
+    ${frames}=    Master Frames
+    ${words}=    Controlwords Sent    ${frames}
+    Should Be Equal    ${words}    ${{ [0x06, 0x07, 0x0F] }}
+    ${last}=    Evaluate    max(n for n, f in enumerate($frames) if f[1] == 0x601 and f[2][:8] == '2B406000')
+    ${moving}=    Evaluate    [n for n, f in enumerate($frames) if f[1] == 0x301 and f[2] != '0000000000000000']
+    Should Not Be Empty    ${moving}    no velocity target was sent
+    Should Be True    min(${moving}) > ${last}    a non-zero velocity frame came before the enable sequence was complete
+    Expected Rpm Should Be Sent    0.1    0.0
+
+A Command Gives The Velocity Frame And Is Clamped At The Ceiling
+    [Documentation]    The velocity targets that the drive receives (60FFh:01 and :02, r/min) are the ones of the body twist with the build's wheel radius, track and mounting signs: straight,
+    ...    a turn on the spot, and both together. A command above the speed ceiling (the setting, 0.3 m/s; the core's own constant is 0.5) gives the ceiling, and the record counts the clamp.
+    ${used}=    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.5
+    Expected Rpm Should Be Sent    0.2    0.0
+    Host Set Twist    0.0    0.5
+    Host Run    1.5
+    Expected Rpm Should Be Sent    0.0    0.5
+    Host Set Twist    0.15    0.3
+    Host Run    1.5
+    Expected Rpm Should Be Sent    0.15    0.3
+    ${clamped}=    Motion Record    clamped
+    Host Set Twist    0.5    0.0
+    Host Run    2.0
+    ${ceiling}=    Evaluate    ${BOARD['max_linear_mmps']} / 1000.0
+    Expected Rpm Should Be Sent    ${ceiling}    0.0
+    ${after}=    Motion Record    clamped
+    Should Be True    ${after} > ${clamped}    the clamp was not counted
+
+The Deceleration Ramp Respects The Limit
+    [Documentation]    From the ceiling to a stop at the deceleration setting (1.5 m/s2): the targets that the drive receives (r/min, so within the quantisation of one r/min per wheel)
+    ...    fall by no more than the limit over any 0.1 s, and the ramp from 0.3 m/s takes about 0.2 s, never less. The speed is read from the model's targets every 20 ms.
+    ${used}=    Enable The Drive
+    ${ceiling}=    Evaluate    ${BOARD['max_linear_mmps']} / 1000.0
+    ${decel}=    Evaluate    ${BOARD['linear_decel_mmps2']} / 1000.0
+    Host Set Twist    ${ceiling}    0.0
+    Host Run    2.0
+    ${v0}=    Body Speed From Targets
+    Should Be True    abs(${v0} - ${ceiling}) < 0.012    the drive is not at the ceiling: ${v0} m/s
+    Host Set Twist    0.0    0.0
+    ${speeds}=    Create List    ${v0}
+    FOR    ${step}    IN RANGE    40
+        Host Run    ${HOST_STEP}
+        ${v}=    Body Speed From Targets
+        Append To List    ${speeds}    ${v}
+    END
+    ${quantum}=    Evaluate    2 * 2 * math.pi / 60 * ${BOARD['wheel_radius_um']} * 1e-6    modules=math
+    ${worst}=    Evaluate    (lambda sp, dt: max((sp[k] - sp[k + 5]) / (5 * dt) for k in range(len(sp) - 5)))($speeds, ${HOST_STEP})
+    ${allowed}=    Evaluate    ${decel} * (5 * ${HOST_STEP} + ${HOST_STEP}) / (5 * ${HOST_STEP}) + ${quantum} / (5 * ${HOST_STEP})
+    Log To Console    deceleration: worst 0.1 s window ${worst} m/s2, allowed ${allowed} (limit ${decel}, quantisation ${quantum} m/s)
+    Should Be True    ${worst} <= ${allowed}    the targets fell faster than the limit: ${worst} m/s2
+    ${stopped}=    Evaluate    (lambda sp, q, dt: min(k for k, v in enumerate(sp) if abs(v) < q) * dt)($speeds, ${quantum}, ${HOST_STEP})
+    ${minimum}=    Evaluate    (${v0} - ${quantum}) / ${decel} - ${HOST_STEP}
+    Log To Console    ramp from ${v0} m/s to a stop: ${stopped} s (at least ${minimum} s by the limit)
+    Should Be True    ${stopped} >= ${minimum}    the ramp was shorter than the limit allows
+    Should Be True    ${stopped} <= ${minimum} + 0.2    the ramp is much longer than the limit
+    Motion Record Should Be    sup_state    ${SUP_ENABLED}
+
+Straight Odometry Follows The Drive Feedback
+    [Documentation]    The drive drives straight at 0.2 m/s for 2 s and stops: the pose of the firmware (x, y, yaw, distance, from the velocity and position feedback of the drive with the build's wheel
+    ...    radius, track and counts per revolution) is the pose that the position counters of the model give, within two counts, and the distance is what the speed and the time say.
+    ${used}=    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    2.0
+    Host Set Twist    0.0    0.0
+    Host Run    1.0
+    ${dl}    ${dr}=    Odometry From The Drive Counts
+    ${count_m}=    Evaluate    2 * math.pi * ${BOARD['wheel_radius_um']} * 1e-6 / ${BOARD['encoder_counts_per_rev']}    modules=math
+    ${x}=    Motion Signed    pose_x_um
+    ${y}=    Motion Signed    pose_y_um
+    ${yaw}=    Motion Signed    pose_yaw_urad
+    ${dist}=    Motion Signed    distance_um
+    Motion Record Should Be    odom_valid    1
+    ${want_x}=    Evaluate    (${dl} + ${dr}) / 2 * 1e6
+    Log To Console    straight: pose x ${x} um, y ${y} um, yaw ${yaw} urad, distance ${dist} um; counts give x ${want_x} um
+    Should Be True    abs(${x} - ${want_x}) <= 2 * ${count_m} * 1e6    x differs from the counts by more than two counts
+    Should Be True    abs(${y}) <= 2 * ${count_m} * 1e6
+    Should Be True    abs(${yaw}) <= 3 * ${count_m} / (${BOARD['track_um']} * 1e-6) * 1e6
+    Should Be True    abs(${dist} - ${x}) <= 2 * ${count_m} * 1e6
+    ${plausible}=    Evaluate    0.2 * 2.0 * 1e6
+    Should Be True    0.8 * ${plausible} < ${x} < 1.2 * ${plausible}    the distance (${x} um) is not what 0.2 m/s for 2 s gives
+
+Turning Odometry Follows The Drive Feedback
+    [Documentation]    A turn on the spot at 0.5 rad/s for 2 s: the yaw of the firmware is the yaw that the position counters of the model give ((right - left) / track), within three counts of the track
+    ...    radius, and the position does not move.
+    ${used}=    Enable The Drive
+    Host Set Twist    0.0    0.5
+    Host Run    2.0
+    Host Set Twist    0.0    0.0
+    Host Run    1.0
+    ${dl}    ${dr}=    Odometry From The Drive Counts
+    ${track}=    Evaluate    ${BOARD['track_um']} * 1e-6
+    ${count_m}=    Evaluate    2 * math.pi * ${BOARD['wheel_radius_um']} * 1e-6 / ${BOARD['encoder_counts_per_rev']}    modules=math
+    ${x}=    Motion Signed    pose_x_um
+    ${y}=    Motion Signed    pose_y_um
+    ${yaw}=    Motion Signed    pose_yaw_urad
+    ${want_yaw}=    Evaluate    (${dr} - ${dl}) / ${track} * 1e6
+    Log To Console    turn: yaw ${yaw} urad, counts give ${want_yaw} urad, position ${x}, ${y} um
+    Should Be True    abs(${yaw} - ${want_yaw}) <= 3 * ${count_m} / ${track} * 1e6    the yaw differs from the counts
+    Should Be True    0.8 * 1.0e6 < ${yaw} < 1.2 * 1.0e6    the yaw (${yaw} urad) is not what 0.5 rad/s for 2 s gives
+    Should Be True    abs(${x}) <= 3 * ${count_m} * 1e6
+    Should Be True    abs(${y}) <= 3 * ${count_m} * 1e6
+
+Every Cause Of A Stop Stops The Drive And Nothing Re-Enables It
+    [Documentation]    Y32, the ZLAC heartbeat, a drive fault, a read-back failure and a drive power loss stop at once (the disable controlword is the first frame, no non-zero target follows);
+    ...    a stale /cmd_vel (200 ms) and a lost host heartbeat (500 ms) stop in a controlled way (the targets ramp down, then the disable). After every one the drive stays disabled while the
+    ...    host goes on, whatever the counters do; a new request enables again where the cause has gone, and is refused with its reason where it has not.
+    [Template]    A Stop Stays A Stop
+    y32               ${STOP_Y32}               immediate     ${True}     ${REJECT_Y32}    50
+    zlac_heartbeat    ${STOP_ZLAC_HEARTBEAT}    immediate     ${True}     ${REJECT_ZLAC_HEARTBEAT}    330
+    drive_fault       ${STOP_DRIVE_FAULT}       immediate     ${False}    ${REJECT_DRIVE_STATE}    60
+    readback          ${STOP_READBACK}          immediate     ${True}     ${REJECT_READBACK}    800
+    power_loss        ${STOP_ZLAC_HEARTBEAT}    unconfirmed   ${False}    ${REJECT_STOP_UNCONFIRMED}    400
+    cmd_vel_stale     ${STOP_CMD_VEL_STALE}     controlled    ${True}     ${REJECT_NO_COMMAND}    500
+    host_heartbeat    ${STOP_HOST_HEARTBEAT}    controlled    ${True}     ${REJECT_HOST_HEARTBEAT}    800
+
+An Enable Request Without Its Conditions Is Refused And Consumed
+    [Template]    A Missing Condition Refuses The Enable
+    host_heartbeat    ${REJECT_HOST_HEARTBEAT}
+    command           ${REJECT_NO_COMMAND}
+    y32               ${REJECT_Y32}
+
+Y32 Open Gives The First Stop Frame Within The Budget
+    [Documentation]    The measured time from the change of PC8 to the first frame of the stop sequence on CAN1, in the virtual time of the machine, debounce included (the debounce time
+    ...    itself is 10 ms): the disable controlword (6040h = 0x0000 as an SDO download) as the model receives it, against the 50 ms of the owner. The drive is enabled and moving at
+    ...    0.2 m/s. The change of PC8 is repeated at ten different instants, 1 ms apart, so that every phase of the main-loop pass against the change is covered: the figures are the best and the
+    ...    worst of the ten. The CPU of the model runs 20 million instructions a second (stm32h723.resc); the real CPU executes the same code much faster, so the part of the time that is
+    ...    the loop is conservative here (docs/bringup/h723-phase2-2b-evidence.md has the numbers). No velocity target follows the first frame.
+    ${used}=    Enable The Drive
+    ${stable_ms}=    Evaluate    ${BOARD['y32_stable_us']} / 1000.0
+    @{latencies}=    Create List
+    FOR    ${offset_ms}    IN    0    1    2    3    4    5    6    7    8    9
+        IF    ${offset_ms} > 0
+            Drive Y32 Contacts    closed
+            Host Run    0.1
+            Host Bump    ${HOST_ENABLE_AT}
+            Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        END
+        Host Set Twist    0.2    0.0
+        Host Run    0.5
+        Execute Command    zlac ClearMasterLog
+        Run For    ${{ ${offset_ms} / 1000.0 }}
+        Drive Y32 Contacts    open
+        ${t0}=    Zlac Value    NowUs
+        Host Run Until    sup_state    ${SUP_DISABLED}    1.0
+        Motion Record Should Be    stop_cause    ${STOP_Y32}
+        ${frames}=    Master Frames
+        ${first}=    Evaluate    (lambda fr, t: next((f for f in fr if f[0] >= t and f[1] == 0x601 and f[2] == '2B40600000000000'), None))($frames, $t0)
+        Should Not Be Equal    ${first}    ${None}    no disable controlword followed the change of PC8
+        ${latency_ms}=    Evaluate    (${first}[0] - ${t0}) / 1000.0
+        Append To List    ${latencies}    ${latency_ms}
+        ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
+        Should Be Empty    ${late}    a velocity target followed the first frame of the stop
+        ${state}=    Zlac Value    Cia402State
+        Should Be True    ${state} != 4
+    END
+    ${best}=    Evaluate    min(${latencies})
+    ${worst}=    Evaluate    max(${latencies})
+    Log To Console    Y32 open: first stop frame ${best} ms to ${worst} ms after the change of PC8 over ten phases (debounce ${stable_ms} ms, budget ${BOARD['y32_stop_budget_ms']} ms): ${latencies}
+    Should Be True    ${best} >= ${stable_ms}    the stop came before the debounce time: it is not debounced
+    Should Be True    ${worst} <= ${BOARD['y32_stop_budget_ms']}    the first stop frame came ${worst} ms after the change of PC8
+
+A Y32 That Closes Again Does Not Enable The Drive
+    [Documentation]    After a Y32 stop the contacts close again and stay closed with a live host: the drive stays disabled. Only a new request enables.
+    ${used}=    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    0.5
+    Drive Y32 Contacts    open
+    Host Run Until    sup_state    ${SUP_DISABLED}    1.0
+    Drive Y32 Contacts    closed
+    Host Run    2.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    1
+    Zlac Value Should Be    Cia402State    1
+
+An Open Y32 During The Enable Sequence Ends Disabled
+    [Documentation]    Y32 opens in the middle of the enable (before the supervisor is enabled): the request is not completed, the supervisor ends disabled with the cause Y32.
+    Boot To Motion Ready
+    Host Set Twist    0.1    0.0
+    Drive Y32 Contacts    open
+    Host Run    0.02
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.1
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    0
+    Zlac Value Should Be    ControlwordWrites    0
+
+Rulings Not Approved Keep The Enable Refused
+    [Documentation]    An image without the owner's rulings (OAMR_ZLAC_RULINGS_APPROVED is 0, the default): with everything else true the enable request is refused, for the rulings and nothing else when the
+    ...    test settings are in the image (the build with the settings but without the rulings), or for the rulings and the unset settings in the default build; nothing is sent to the drive.
+    Skip If    ${BOARD['zlac_rulings_approved']} != 0    this image was built with the rulings approved
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Host Set Twist    0.2    0.0
+    Host Run    0.2
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.5
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_rejected    1
+    Motion Record Should Be    enables_accepted    0
+    ${reject}=    Motion Record    last_reject
+    ${expect}=    Evaluate    ${REJECT_RULINGS} | (0 if ${BOARD['bringup_test_values']} else ${REJECT_CONFIG})
+    Should Be Equal As Integers    ${reject}    ${expect}    the request was refused for ${reject}
+    Motion Record Should Be    controlwords_sent    0
+    Zlac Value Should Be    ControlwordWrites    0
+    Zlac Value Should Be    RpdoNonZeroFrames    0
+    Zlac Value Should Be    BrakeReleased    0
+    Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}

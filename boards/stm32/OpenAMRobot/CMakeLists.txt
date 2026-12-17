@@ -105,6 +105,23 @@ endfunction()
 oamr_optional_setting(OAMR_WHEEL_LEFT_SIGN "Mounting sign of the left wheel, 1 or -1 (bench, TODO(Evans))")
 oamr_optional_setting(OAMR_WHEEL_RIGHT_SIGN "Mounting sign of the right wheel, 1 or -1 (bench, TODO(Evans))")
 oamr_optional_setting(OAMR_ENCODER_COUNTS_PER_REV "Counts of 6064h per wheel revolution (no default: measured wheels up, TODO(Evans))")
+# Step 2.2 part B: the motion settings (Config/oamr_drive_config.h has the units, the defaults and the ranges).
+oamr_optional_setting(OAMR_WHEEL_RADIUS_UM "Wheel radius in micrometres (no default, measured, TODO(Evans))")
+oamr_optional_setting(OAMR_TRACK_UM "Distance between the wheels in micrometres (no default, measured, TODO(Evans))")
+oamr_optional_setting(OAMR_MAX_LINEAR_MMPS "Speed ceiling in mm/s (default 300; 500 is the ceiling of the drive core)")
+oamr_optional_setting(OAMR_LINEAR_DECEL_MMPS2 "Deceleration limit in mm/s2 (default 1500)")
+oamr_optional_setting(OAMR_LINEAR_ACCEL_MMPS2 "Acceleration limit in mm/s2 (no default, TODO(Evans))")
+oamr_optional_setting(OAMR_MAX_ANGULAR_MRPS "Angular speed limit in mrad/s (no default, TODO(Evans))")
+oamr_optional_setting(OAMR_ANGULAR_ACCEL_MRPS2 "Angular acceleration limit in mrad/s2 (no default, TODO(Evans))")
+oamr_optional_setting(OAMR_ANGULAR_DECEL_MRPS2 "Angular deceleration limit in mrad/s2 (no default, TODO(Evans))")
+oamr_optional_setting(OAMR_CMD_VEL_TIMEOUT_MS "The command is stale after this many ms (default 200)")
+oamr_optional_setting(OAMR_HOST_HB_TIMEOUT_MS "The host heartbeat is lost after this many ms (default 500)")
+oamr_optional_setting(OAMR_CONTROL_PERIOD_MS "Period of the drive-control tick in ms (default 20)")
+oamr_optional_setting(OAMR_ENABLE_STEP_TIMEOUT_MS "Time the drive has per step of the enable sequence, ms (default 200, TODO(Evans))")
+oamr_optional_setting(OAMR_RAMP_MAX_MS "Longest controlled stop before the drive is disabled, ms (default 500, TODO(Evans))")
+oamr_optional_setting(OAMR_DISABLE_RETRY_MS "The disable controlword is repeated after this many ms (default 100, TODO(Evans))")
+oamr_optional_setting(OAMR_ZLAC_RULINGS_APPROVED "1 only after the owner has ruled on 2026h:03, 2030h:02, 2030h:07 and 2030h:08 (default 0: the enable is refused)")
+oamr_optional_setting(OAMR_BRINGUP_TEST_VALUES "1: settings without a recorded value take TEST values (bench and Renode only; default 0)")
 
 # Settings of the Daly BMS on FDCAN2 and of FW-6 (Config/oamr_bms_config.h, step 2.3): empty = the default of the header, otherwise the value is
 # passed to the compiler as NAME_BUILD and range-checked there (#error) as well. The FW-6 threshold is 22400 mV (22.4 V) or higher.
@@ -146,8 +163,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_debug.c
     App/Src/board_drive.c
     App/Src/board_drive_cfg.c
+    App/Src/board_host_if.c
     App/Src/board_io.c
     App/Src/board_loop.c
+    App/Src/board_motion.c
     App/Src/board_sense.c
     App/Src/board_transport.c
     App/Src/board_watchdog.c
@@ -175,13 +194,20 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_pinned_table.c
     ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_telemetry.c
     ${OAMR_REPO_ROOT}/firmware/drive_core/src/drive_units.c
+    # Step 2.2 part B: the drive control of #95 (limits, wheel targets, odometry) and the motion supervisor with the host interface
+    ${OAMR_REPO_ROOT}/firmware/drive_core/src/diff_drive.c
+    ${OAMR_REPO_ROOT}/firmware/drive_core/src/diff_odometry.c
+    ${OAMR_REPO_ROOT}/firmware/drive_core/src/motion_limits.c
+    ${OAMR_REPO_ROOT}/firmware/drive_core/src/drive_control.c
+    ${OAMR_REPO_ROOT}/firmware/motion_safety/src/host_if.c
+    ${OAMR_REPO_ROOT}/firmware/motion_safety/src/motion_supervisor.c
 )
 
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
     App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
-    App/Src/board_drive_cfg.c App/Src/board_io.c App/Src/board_loop.c
+    App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_loop.c App/Src/board_motion.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
@@ -200,6 +226,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive/include
     ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/include
     ${OAMR_REPO_ROOT}/firmware/drive_core/include
+    ${OAMR_REPO_ROOT}/firmware/motion_safety/include
 )
 
 # Add project symbols (macros)

@@ -49,7 +49,11 @@
 //   zlac WriteObject 0x6040 0 0x0F       a write as an SDO download does it, without a frame (drives the CiA 402 state machine)
 //   zlac SendFrame 0x301 "64 00 00 00 9C FF FF FF"   a frame as if the master had sent it (the velocity RPDO: left 100, right -100 r/min)
 //   zlac SdoLog  /  ClearSdoLog          "R2000.0;W2000.0=FA;" in the order of the accesses (first 8192 characters)
-//   counters:    SdoReads SdoWrites SdoAborts Writes2010 ControlwordWrites Rpdo1Frames NmtStarts NmtPreOps HeartbeatsSent
+//   zlac MasterLog / ClearMasterLog      "t_us:id:hex;" for every frame the master sent (the SDO read requests of the poll excluded), t_us the virtual time
+//                                        of the model's machine at the receipt of the frame; the last 512 frames. NowUs is the same clock.
+//   zlac BrakeReleased                   1 while the model is in operation enabled (an assumption of the model about J3, see the getter)
+//   zlac IgnoreMasterRpdo true           velocity RPDOs from the master are not applied (the ones of SendFrame are)
+//   counters:    RpdoNonZeroFrames (velocity RPDOs with a non-zero target), SdoReads SdoWrites SdoAborts Writes2010 ControlwordWrites Rpdo1Frames NmtStarts NmtPreOps HeartbeatsSent
 //                TpdoFrames FramesReceived FramesSent LastControlword NmtState Cia402State Statusword TargetLeft TargetRight
 //                SpeedLeftTenth SpeedRightTenth LastHeartbeatMs NowMs
 //   zlac GetObject 0x2000 0              the value of an object as the drive holds it
@@ -105,6 +109,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         {
             lock(sync)
             {
+                if(!message.ExtendedFormat && !message.RemoteFrame)
+                {
+                    LogMaster(message);
+                }
                 if(silenced || message.ExtendedFormat || message.RemoteFrame)
                 {
                     return;
@@ -129,6 +137,18 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if(id == 0x300u + nodeId)
                 {
                     lastMasterFrameMs = nowMs;
+                    foreach(var b in data)
+                    {
+                        if(b != 0)
+                        {
+                            rpdoNonZero++;
+                            break;
+                        }
+                    }
+                    if(ignoreMasterRpdo && !injecting)
+                    {
+                        return;
+                    }
                     Rpdo(data);
                     return;
                 }
@@ -138,6 +158,39 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 }
             }
         }
+
+        // What the master put on the bus, with the virtual time at which the model received it, in microseconds: "t_us:id:hex;" per frame,
+        // the last 512 frames. The read requests of the read-back poll (SDO upload requests) are not logged: they come about every 10 ms and
+        // carry no decision of the controller. A frame is logged when it arrives at the model, in the virtual time of the machine.
+        private void LogMaster(CANMessageFrame message)
+        {
+            var data = message.Data;
+            if(message.Id == 0x600u + nodeId && data.Length > 0 && data[0] == 0x40)
+            {
+                return;
+            }
+            var hex = new StringBuilder();
+            foreach(var b in data)
+            {
+                hex.Append(b.ToString("X2"));
+            }
+            masterLog.Enqueue(string.Format("{0}:{1:X}:{2};", NowUs, message.Id, hex));
+            while(masterLog.Count > 512)
+            {
+                masterLog.Dequeue();
+            }
+        }
+
+        public ulong NowUs { get { return (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; } }
+        public string MasterLog { get { lock(sync) { return string.Concat(masterLog); } } }
+        public void ClearMasterLog()
+        {
+            lock(sync)
+            {
+                masterLog.Clear();
+            }
+        }
+        public uint RpdoNonZeroFrames { get { lock(sync) { return rpdoNonZero; } } }
 
         // ---- the objects -------------------------------------------------------------------------------------------------------
 
@@ -348,7 +401,25 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 bytes.Add(Convert.ToByte(token, 16));
             }
-            OnFrameReceived(new CANMessageFrame(id, bytes.ToArray()));
+            injecting = true;
+            try
+            {
+                OnFrameReceived(new CANMessageFrame(id, bytes.ToArray()));
+            }
+            finally
+            {
+                injecting = false;
+            }
+        }
+
+        // The velocity RPDOs that the master (the firmware) sends are counted and logged but not applied; the ones injected with SendFrame are.
+        // For checks of the model itself while the firmware's zero-target frames go on every 20 ms.
+        public void IgnoreMasterRpdo(bool on)
+        {
+            lock(sync)
+            {
+                ignoreMasterRpdo = on;
+            }
         }
 
         public void ClearSdoLog()
@@ -377,6 +448,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public uint FramesSent { get { lock(sync) { return framesSent; } } }
         public uint LastControlword { get { lock(sync) { return lastControlword; } } }
         public uint NmtState { get { lock(sync) { return nmt; } } }
+        // The brake output J3 of the drive (2030h:07 and :08 configure it; the placeholders of the firmware leave it unconfigured). The model
+        // assumes the usual meaning of a brake-release output: released while the drive is in operation enabled and nothing else. What the real
+        // output does is a bench item; the tests use this only to show that a stopped drive is not in the state that releases the brakes.
+        public uint BrakeReleased { get { lock(sync) { return (cia == Cia.OperationEnabled && !quickStop && faults == 0) ? 1u : 0u; } } }
         public uint Cia402State { get { lock(sync) { return (uint)cia; } } }
         public uint Statusword { get { lock(sync) { return Status(); } } }
         public int TargetLeft { get { lock(sync) { return targetLeft; } } }
@@ -1095,6 +1170,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly Queue<SdoRequest> sdoQueue = new Queue<SdoRequest>();
         private readonly Dictionary<ulong, LoseRule> loseReplies = new Dictionary<ulong, LoseRule>();
         private bool dropReply;
+        private readonly Queue<string> masterLog = new Queue<string>();
+        private uint rpdoNonZero;
+        private bool ignoreMasterRpdo;
+        private bool injecting;
         private readonly Queue<CANMessageFrame> outQueue = new Queue<CANMessageFrame>();
         private readonly StringBuilder sdoLog = new StringBuilder();
         private readonly double[] speed = new double[2];
