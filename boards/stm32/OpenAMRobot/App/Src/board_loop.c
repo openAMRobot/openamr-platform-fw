@@ -26,13 +26,13 @@ void board_loop_init(void)
   board_io_init();
   board_transport_init();
   board_drive_init();
-  board_lift_init();
   {
     uint64_t t = 0U;
 
     (void)board_clock_now_us(&t);
     board_base_status_init(t);
   }
+  board_lift_init(); /* after board_base_status_init(): the permit frame carries the low 16 bits of its boot_id */
   board_uros_init();
   last_epoch = board_clock_epoch();
 }
