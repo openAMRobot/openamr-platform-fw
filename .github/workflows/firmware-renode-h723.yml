@@ -339,7 +339,8 @@ jobs:
           set -e
           cat bench-refused.log
           test "$status" -ne 0
-          grep -q "refused in the deploy / release profile" bench-refused.log
+          # CMake wraps the text of its message: compare with the white space collapsed
+          tr -s " \n" " " < bench-refused.log | grep -q "refused in the deploy / release profile"
           echo "- the bench profile is refused by CMake in a deploy build (the compiler refuses it too: the host test config_bench_profile_in_deploy_is_refused)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Bench-NoArms (the bench profile, with the bring-up test values)
