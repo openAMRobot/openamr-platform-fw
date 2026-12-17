@@ -52,8 +52,11 @@ rm "$BASE/firmware/lib/oamr_zd_pwm_encoder/src/zd_test_provider.c"
 mkdir -p "$BASE/firmware/lib/oamr_drive/src"
 cp -a "$ROOT/firmware/drive/include" "$BASE/firmware/lib/oamr_drive/"
 cp -a "$ROOT/firmware/drive/src/." "$BASE/firmware/lib/oamr_drive/src/"
+# Optional extra compiler flags appended to build_flags (default empty: unchanged build).
+export EXTRA_BUILD_FLAGS=${EXTRA_BUILD_FLAGS:-}
 python3 - "$BASE/firmware/platformio.ini" <<'PY'
 from pathlib import Path
+import os
 import sys
 p = Path(sys.argv[1])
 s = p.read_text()
@@ -61,6 +64,9 @@ old = "build_flags = -I ../config"
 new = ("build_flags = -I ../config -I lib/oamr_common/include "
        "-I lib/oamr_drive_core/include -I lib/oamr_drive/include "
        "-I lib/oamr_zd_pwm_encoder/include -D OAMR_ZD_BOARD_TEENSY=1")
+extra = os.environ.get("EXTRA_BUILD_FLAGS", "").strip()
+if extra:
+    new += " " + extra
 if old not in s:
     raise SystemExit("Cannot locate the PlatformIO build_flags line")
 p.write_text(s.replace(old, new))

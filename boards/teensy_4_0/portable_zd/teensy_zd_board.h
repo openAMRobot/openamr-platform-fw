@@ -37,6 +37,12 @@ extern teensy_zd_board_t teensy_zd;
  * Constructs the real PWM/GPIO adapter and confirms both wheels disabled. */
 void teensy_zd_board_setup(void);
 
+#ifdef OAMR_TEENSY_LATE_PIT
+/* DEBUG ONLY, never for motion: starts the 1 kHz safety timer that
+ * teensy_zd_board_setup() otherwise starts. Call once at the end of setup(). */
+void teensy_zd_board_start_safety(void);
+#endif
+
 /* Normal 50 Hz control call from the main loop. An independent 1 ms PIT ISR
  * cuts physical outputs if this loop, a command or the host misses its deadline. */
 void teensy_zd_board_tick(void);

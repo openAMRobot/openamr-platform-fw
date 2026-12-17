@@ -246,6 +246,14 @@ void teensy_zd_board_setup(void)
     teensy_zd.safety_now_us = now_us;
     teensy_zd.safety_host_us = now_us;
     teensy_zd.safety_tick_us = now_us;
+#ifdef OAMR_TEENSY_LATE_PIT
+    /* DEBUG ONLY, never for motion (bench test 17 Dec): the safety timer is not
+     * started here; teensy_zd_board_start_safety() starts it at the end of setup().
+     * Until then both latches are set, so outputs stay neutral and no output path
+     * can accept a write; teensy_zd_set_enabled(true) refuses while the timer is off. */
+    teensy_zd.safety_isr_latched = 1u;
+    teensy_zd.safety_main_latched = 1u;
+#else
     if (!safety_timer_start()) {
         teensy_zd.safety_cutoff_mask = CUTOFF_SETUP;
         teensy_zd.safety_cutoffs = 1u;
@@ -256,6 +264,7 @@ void teensy_zd_board_setup(void)
         return; /* no real-output app without the independent cutoff */
     }
     teensy_zd.safety_running = 1u;
+#endif
     ops = output_ops();
     oamr_zd_output_provider_init(&teensy_zd.provider, &teensy_zd.app, &teensy_zd.hooks);
     status = oamr_zd_app_init_config(&teensy_zd.app, teensy_counter_read, NULL, &ops,
@@ -264,6 +273,24 @@ void teensy_zd_board_setup(void)
     teensy_zd.boot_disabled = 1u;
     if (status != OAMR_STATUS_OK) safety_disable(now_us, CUTOFF_SETUP);
 }
+
+#ifdef OAMR_TEENSY_LATE_PIT
+void teensy_zd_board_start_safety(void)
+{
+    uint64_t now_us = (uint64_t)micros() + 1u;
+    neutral_raw();
+    noInterrupts();
+    teensy_zd.safety_now_us = now_us;
+    teensy_zd.safety_host_us = now_us;
+    teensy_zd.safety_tick_us = now_us;
+    interrupts();
+    if (!safety_timer_start()) {
+        safety_disable(now_us, CUTOFF_SETUP);
+        return; /* safety_running stays 0: enabling is refused */
+    }
+    teensy_zd.safety_running = 1u;
+}
+#endif
 
 void teensy_zd_board_tick(void)
 {
@@ -322,6 +349,12 @@ void teensy_zd_set_enabled(bool enable)
         return;
     }
     safety_reconcile(now_us);
+#ifdef OAMR_TEENSY_LATE_PIT
+    if (teensy_zd.safety_running == 0u) {
+        safety_disable(now_us, CUTOFF_SETUP);
+        return;
+    }
+#endif
     if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) {
         safety_disable(now_us, CUTOFF_LINK);
         return;

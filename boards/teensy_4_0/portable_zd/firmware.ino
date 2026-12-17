@@ -46,6 +46,80 @@
   if (uxr_millis() - init > MS) { X; init = uxr_millis(); } \
 } while (0)
 
+#ifdef OAMR_TEENSY_SETUP_TRACE
+/* Bench debug build only (bench test 17 Dec): prints setup progress on USB serial
+ * and blinks the LED. Never for motion; not for merge. Absent by default, so the
+ * normal build contains none of this. Pass OAMR_TRACE_REV as a bare token. */
+#include <CrashReport.h>
+#define OAMR_STR_(x) #x
+#define OAMR_STR(x) OAMR_STR_(x)
+#ifndef OAMR_TRACE_REV
+#define OAMR_TRACE_REV unknown
+#endif
+#ifdef OAMR_TEENSY_LATE_PIT
+#define OAMR_TRACE_VARIANT "B"
+#else
+#define OAMR_TRACE_VARIANT "A"
+#endif
+static bool trace_quiet;
+
+static void trace_step(unsigned n, const char *name, const char *what)
+{
+    Serial.print("S");
+    Serial.print(n);
+    Serial.print(" ");
+    Serial.print(name);
+    Serial.print(" ");
+    Serial.print(what);
+    Serial.print(" ");
+    Serial.println((unsigned long)millis());
+    Serial.flush();
+}
+
+static bool trace_result(unsigned n, const char *name, bool ok)
+{
+    Serial.print("S");
+    Serial.print(n);
+    Serial.print(" ");
+    Serial.print(name);
+    Serial.print(ok ? " result OK " : " result FAIL ");
+    Serial.println((unsigned long)millis());
+    Serial.flush();
+    return ok;
+}
+
+static void trace_blink(unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        digitalWrite(LED_PIN, HIGH);
+        delay(50);
+        digitalWrite(LED_PIN, LOW);
+        delay(50);
+    }
+}
+
+static void trace_banner(void)
+{
+    while (!Serial && millis() < 3000) {}
+    Serial.print("OAMR setup trace rev ");
+    Serial.print(OAMR_STR(OAMR_TRACE_REV));
+    Serial.print(" variant ");
+    Serial.println(OAMR_TRACE_VARIANT);
+    if (CrashReport) Serial.print(CrashReport);
+    Serial.flush();
+}
+
+#define TRACE_BANNER() trace_banner()
+#define TRACE_START(n, name) trace_step((n), (name), "start")
+#define TRACE_DONE(n, name) do { trace_step((n), (name), "done"); trace_blink((n)); } while (0)
+#define TRACE_OK(n, name, expr) trace_result((n), (name), (expr))
+#else
+#define TRACE_BANNER() do {} while (0)
+#define TRACE_START(n, name) do {} while (0)
+#define TRACE_DONE(n, name) do {} while (0)
+#define TRACE_OK(n, name, expr) (expr)
+#endif
+
 static rcl_publisher_t odom_publisher;
 static rcl_publisher_t imu_publisher;
 static rcl_publisher_t mag_publisher;
@@ -317,30 +391,51 @@ static void destroyEntities(void)
 void setup(void)
 {
     pinMode(LED_PIN, OUTPUT);
+    TRACE_BANNER();
     /* Motor outputs are made inactive before any IMU, transport or agent work. */
+    TRACE_START(1, "teensy_zd_board_setup");
     teensy_zd_board_setup();
+    TRACE_DONE(1, "teensy_zd_board_setup");
+    TRACE_START(2, "Serial.begin");
     Serial.begin(BAUDRATE);
 #ifdef ESP32
     Serial.setRxBufferSize(1024);
 #endif
+    TRACE_DONE(2, "Serial.begin");
+    TRACE_START(3, "Wire.begin/BOARD_INIT");
 #ifdef BOARD_INIT
     BOARD_INIT
 #else
     Wire.begin();
 #endif
+    TRACE_DONE(3, "Wire.begin/BOARD_INIT");
+    TRACE_START(4, "initWifis/initOta");
     initWifis();
     initOta();
-    if (!imu.init()) {
+    TRACE_DONE(4, "initWifis/initOta");
+    TRACE_START(5, "imu.init");
+    if (!TRACE_OK(5, "imu.init", imu.init())) {
         Serial.println("IMU init failed");
         syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
         while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
     }
-    if (!mag.init()) {
+    TRACE_DONE(5, "imu.init");
+    TRACE_START(6, "mag.init");
+    if (!TRACE_OK(6, "mag.init", mag.init())) {
         Serial.println("MAG init failed");
         syslog(LOG_INFO, "%s MAG init failed %lu", __FUNCTION__, millis());
         while (true) { flashLED(4); runWifis(); runOta(); teensy_zd_board_tick(); }
     }
+    TRACE_DONE(6, "mag.init");
+    TRACE_START(7, "initLidar");
     initLidar();
+    TRACE_DONE(7, "initLidar");
+    TRACE_START(8, "set_microros_serial_transports");
+#ifdef OAMR_TEENSY_LATE_PIT
+    /* DEBUG ONLY, never for motion: the 1 kHz safety timer starts here instead of
+     * in teensy_zd_board_setup(). Until now outputs are neutral and latched. */
+    teensy_zd_board_start_safety();
+#endif
 #ifdef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
     static struct micro_ros_agent_locator locator;
     locator.address = AGENT_IP;
@@ -350,11 +445,17 @@ void setup(void)
 #else
     set_microros_serial_transports(Serial);
 #endif
+    TRACE_DONE(8, "set_microros_serial_transports");
+    TRACE_START(9, "end_of_setup");
 #ifdef BOARD_INIT_LATE
     BOARD_INIT_LATE
 #endif
     next_control_us = micros();
     syslog(LOG_INFO, "%s Ready %lu", __FUNCTION__, millis());
+    TRACE_DONE(9, "end_of_setup");
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    next_control_us = micros(); /* the blinks above must not look like a late control tick */
+#endif
 }
 
 void loop(void)
@@ -378,10 +479,34 @@ void loop(void)
         publish_due = true;
     }
 
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    /* Print only while WAITING_AGENT; once it is left, never again (clean XRCE stream). */
+    static bool loop_traced;
+    static uint32_t last_ping_print_ms;
+    if (state != WAITING_AGENT) trace_quiet = true;
+    if (!trace_quiet && !loop_traced) {
+        loop_traced = true;
+        Serial.println("L1 loop entered");
+    }
+#endif
     switch (state) {
     case WAITING_AGENT:
+#ifdef OAMR_TEENSY_SETUP_TRACE
+        EXECUTE_EVERY_N_MS(500,
+            int ping_rc = (int)rmw_uros_ping_agent(100, 1);
+            state = (RMW_RET_OK == ping_rc) ? AGENT_AVAILABLE : WAITING_AGENT;
+            if (state == WAITING_AGENT && !trace_quiet &&
+                (uint32_t)(millis() - last_ping_print_ms) >= 2000u) {
+                last_ping_print_ms = millis();
+                Serial.print("L2 ping rc ");
+                Serial.print(ping_rc);
+                Serial.print(" ");
+                Serial.println((unsigned long)millis());
+            });
+#else
         EXECUTE_EVERY_N_MS(500,
             state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_AVAILABLE : WAITING_AGENT;);
+#endif
         break;
     case AGENT_AVAILABLE:
         syslog(LOG_INFO, "%s agent available %lu", __FUNCTION__, millis());
