@@ -66,6 +66,9 @@
 /* The creation of the session and of the entities: each exchange waits at most this long (the main loop goes on meanwhile, see board_uros.c). */
 #define OAMR_UROS_SESSION_TIMEOUT_MS 200
 /* The transmit ring of the UART (bytes, a power of two) and the longest wait of a write for room in it (ms). */
+/* A publish on a reliable stream returns an error unless the agent has confirmed it within this time (rmw_publish: uxr_run_session_until_confirm_delivery). The wait is a pass of
+ * board_loop_service(), so the safety path goes on; a message that is not confirmed in time stays pending and is sent again. */
+#define OAMR_UROS_PUBLISH_TIMEOUT_MS 20
 #define OAMR_UROS_TX_RING_BYTES 2048u
 #define OAMR_UROS_WRITE_TIMEOUT_MS 200u
 

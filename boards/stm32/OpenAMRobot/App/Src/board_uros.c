@@ -331,9 +331,10 @@ static bool create_entities(void)
   CHECK_RC(2U, rclc_node_init_default(&node, OAMR_UROS_NODE_NAME, "", &support));
   CHECK_RC(3U, rclc_publisher_init(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(openamr_base_msgs, msg, BaseStatus), OAMR_UROS_TOPIC_STATUS, &latched));
   CHECK_RC(4U, rclc_publisher_init(&pub_aux, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(openamr_base_msgs, msg, BaseAuxStatus), OAMR_UROS_TOPIC_AUX, &latched));
-  /* A publish does not wait for the agent to confirm delivery: the loop must not wait for a host (the status is repeated at the next period). */
-  (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_status), 0);
-  (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_aux), 0);
+  /* The QoS of the contract is reliable: rmw_publish returns an error when the agent has not confirmed the message within this time (0 would make every publish an error). The wait
+   * runs board_loop_service() (t_read), so it is bounded and the safety path goes on. */
+  (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_status), OAMR_UROS_PUBLISH_TIMEOUT_MS);
+  (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_aux), OAMR_UROS_PUBLISH_TIMEOUT_MS);
   CHECK_RC(5U, rclc_subscription_init(&sub_cmd_vel, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), OAMR_UROS_TOPIC_CMD_VEL, &rmw_qos_profile_sensor_data));
   CHECK_RC(6U, rclc_subscription_init_default(&sub_heartbeat, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_HOST_HEARTBEAT));
   CHECK_RC(7U, rclc_subscription_init_default(&sub_enable, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_ENABLE_REQUEST));
