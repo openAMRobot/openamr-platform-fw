@@ -69,6 +69,8 @@
 /* A publish on a reliable stream returns an error unless the agent has confirmed it within this time (rmw_publish: uxr_run_session_until_confirm_delivery). The wait is a pass of
  * board_loop_service(), so the safety path goes on; a message that is not confirmed in time stays pending and is sent again. */
 #define OAMR_UROS_PUBLISH_TIMEOUT_MS 20
+/* Publishes that fail for this long in a row (ms) end the session, like two pings without an answer: one slow confirmation of a loaded agent is not a lost agent. */
+#define OAMR_UROS_PUBLISH_STALL_MS 3000u
 #define OAMR_UROS_TX_RING_BYTES 2048u
 #define OAMR_UROS_WRITE_TIMEOUT_MS 200u
 

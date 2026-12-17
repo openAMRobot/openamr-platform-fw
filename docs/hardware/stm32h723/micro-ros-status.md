@@ -112,7 +112,7 @@ in the firmware (a build setting), but its error rate on the real UART header of
 
 ## 8. Open points
 
-0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is kept and sent again before any newer one, with the same sequence number (a consumer may see a repeat, never a skip).
+0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is kept and sent again before any newer one, with the same sequence number (a consumer may see a repeat, never a skip). The session ends after two pings without an answer or after 3 s of failed publishes (`OAMR_UROS_PUBLISH_STALL_MS`).
 1. The names and types of the three subscribed topics and the I8 session protocol (the proposal says its wire details live in I8).
 2. The fields that PR #38 does not have: base_stopped, and the Y32 state in the aux message; a decision on a field or a separate topic for the base-stopped evidence (Decisions 1 and 8 of the proposal).
 3. The RNG for the boot identity; the reset-cause mapping (decision 6); the stale limits are the consumer's and are not enforced here.

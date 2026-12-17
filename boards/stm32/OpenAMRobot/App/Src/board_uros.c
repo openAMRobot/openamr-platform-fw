@@ -352,6 +352,7 @@ static uint64_t last_try_us;
 static uint64_t last_ping_us;
 static uint32_t ping_misses;
 static uint32_t publish_error_streak;
+static uint64_t last_publish_ok_us;
 
 static uint64_t clock_us(void)
 {
@@ -374,6 +375,7 @@ static bool publish_status_message(void)
   {
     board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
     publish_error_streak = 0U;
+    last_publish_ok_us = clock_us();
     return true;
   }
   board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
@@ -391,6 +393,7 @@ static bool publish_aux_message(void)
   {
     board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
     publish_error_streak = 0U;
+    last_publish_ok_us = clock_us();
     return true;
   }
   board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
@@ -472,6 +475,7 @@ void board_uros_poll(void)
           board_uros_record[BOARD_UROS_REC_SESSIONS]++;
           state = BOARD_UROS_STATE_CONNECTED;
           last_ping_us = clock_us();
+          last_publish_ok_us = last_ping_us;
           ping_misses = 0U;
         }
         else
@@ -485,7 +489,7 @@ void board_uros_poll(void)
   case BOARD_UROS_STATE_CONNECTED:
     (void)rclc_executor_spin_some(&executor, 0U);
     publish_pending();
-    if (publish_error_streak >= 20U)
+    if (publish_error_streak > 0U && (clock_us() - last_publish_ok_us) >= (uint64_t)OAMR_UROS_PUBLISH_STALL_MS * UINT64_C(1000))
     {
       lose_agent();
       break;
