@@ -15,9 +15,10 @@ cmake --preset Release-Robot -DOAMR_MICROROS_LIB_DIR=$PWD/libmicroros   # in boa
 | toolchain.cmake | the cross-compilation file (from micro_ros_stm32cubemx_utils, jazzy) |
 | build_libmicroros.sh | the build; writes libmicroros.a, include/, built_packages (remote and commit of every repository that went in), available_ros2_types, build_inputs |
 | ros_probe.py | the ROS 2 node of the Renode tests (the host side) |
+| ros_side.env, build_ros_side.sh | the host side of the Renode tests: the micro-ROS agent built from source at the commit the platform manifest pins (7c932329, there is no binary package for Jazzy), micro_ros_msgs, and openamr_base_msgs, into a ROS 2 workspace whose install/setup.bash the tests source (cached in CI by these files) |
 
 What is pinned and what is not: the container, micro_ros_setup, the interface package and the toolchain are. The ROS 2 packages that `create_firmware_ws.sh` clones from the jazzy branches are **not** pinned by
-upstream: the build records their commits in `built_packages`, and the CI job prints them in its summary and keeps the library as an artifact; the Actions cache key is the hash of this directory, so the
+upstream: the build records their commits in `built_packages`, and the CI job prints them in its summary and keeps the library as an artifact; the Actions cache key of the library is the hash of versions.env and the three build files, so the
 same inputs give the same library until a file here changes. A bit-for-bit reproducible library is not claimed.
 
 The library is built by the workflow `firmware-microros-lib.yml` (called by the Renode workflow, also runnable by hand) and cached by the content of `tools/uros`.

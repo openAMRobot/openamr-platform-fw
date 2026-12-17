@@ -6,6 +6,7 @@
  */
 #include "oamr_board_config.h"
 #include "oamr_board_pins.h"
+#include "oamr_base_config.h"
 #include "oamr_drive_config.h"
 #include "oamr_lift_config.h"
 
@@ -62,6 +63,13 @@ int main(void)
     (void)printf("lift_arm_stale_ms=%lu\n", (unsigned long)OAMR_LIFT_ARM_STALE_MS);
     (void)printf("lift_bench_no_arms=%lu\n", (unsigned long)(OAMR_BENCH_NO_ARMS_ON ? 1U : 0U));
     (void)printf("lift_deploy_profile=%lu\n", (unsigned long)(OAMR_DEPLOY_PROFILE_ON ? 1U : 0U));
+    (void)printf("base_status_period_ms=%lu\n", (unsigned long)OAMR_BASE_STATUS_PERIOD_MS);
+    (void)printf("base_aux_period_ms=%lu\n", (unsigned long)OAMR_BASE_AUX_PERIOD_MS);
+    (void)printf("base_status_stale_ms=%lu\n", (unsigned long)OAMR_BASE_STATUS_STALE_MS);
+    (void)printf("base_aux_stale_ms=%lu\n", (unsigned long)OAMR_BASE_AUX_STALE_MS);
+    (void)printf("base_stopped_rpm_x100=%lu\n", (unsigned long)OAMR_BASE_STOPPED_RPM_X100_VALUE);
+    (void)printf("base_stopped_hold_ms=%lu\n", (unsigned long)OAMR_BASE_STOPPED_HOLD_MS_VALUE);
+    (void)printf("uros_tx_ring_bytes=%lu\n", (unsigned long)OAMR_UROS_TX_RING_BYTES);
     (void)printf("hse_hz=%lu\n", (unsigned long)OAMR_HSE_HZ);
     (void)printf("hse_bypass=%lu\n", (unsigned long)OAMR_HSE_BYPASS);
     (void)printf("pll1=%lu,%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,

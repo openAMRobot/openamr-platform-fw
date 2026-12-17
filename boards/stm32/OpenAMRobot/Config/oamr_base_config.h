@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef OAMR_BASE_CONFIG_H
+#define OAMR_BASE_CONFIG_H
+
+#include <stdint.h>
+
+/*
+ * The base controller's status topics and its micro-ROS session (Phase 2, step 2.4). Settings are whole-number CMake cache variables (the same mechanism as
+ * oamr_drive_config.h: NAME_BUILD, range-checked here).
+ */
+
+/* The frozen contract of I8 (decisions 9 and 10 of openamrobot-interfaces, PR #38): /base/status 10 Hz, stale after 0.5 s; /base/aux_status 5 Hz, stale after 0.6 s.
+ * The stale limits are the CONSUMER's; the periods are the producer's. */
+#define OAMR_BASE_STATUS_PERIOD_MS 100u
+#define OAMR_BASE_AUX_PERIOD_MS 200u
+#define OAMR_BASE_STATUS_STALE_MS 500u
+#define OAMR_BASE_AUX_STALE_MS 600u
+
+/*
+ * base_stopped (PROVISIONAL pending B5; settings, not recorded values): both wheels below this speed for this long, from the drive's velocity feedback.
+ * OAMR_BASE_STOPPED_RPM_X100 is in hundredths of a r/min (100 = 1 r/min), OAMR_BASE_STOPPED_HOLD_MS in ms.
+ */
+#ifdef OAMR_BASE_STOPPED_RPM_X100_BUILD
+#define OAMR_BASE_STOPPED_RPM_X100_VALUE OAMR_BASE_STOPPED_RPM_X100_BUILD
+#else
+#define OAMR_BASE_STOPPED_RPM_X100_VALUE 100
+#endif
+#ifdef OAMR_BASE_STOPPED_HOLD_MS_BUILD
+#define OAMR_BASE_STOPPED_HOLD_MS_VALUE OAMR_BASE_STOPPED_HOLD_MS_BUILD
+#else
+#define OAMR_BASE_STOPPED_HOLD_MS_VALUE 500
+#endif
+#if OAMR_BASE_STOPPED_RPM_X100_VALUE < 1 || OAMR_BASE_STOPPED_RPM_X100_VALUE > 1000 || OAMR_BASE_STOPPED_HOLD_MS_VALUE < 20 || OAMR_BASE_STOPPED_HOLD_MS_VALUE > 10000
+#error "OAMR_BASE_STOPPED_RPM_X100 must be 1 to 1000 and OAMR_BASE_STOPPED_HOLD_MS 20 to 10000"
+#endif
+
+/* controller_id of BaseStatus: the board of this port (the Teensy of Gate A says "teensy_gate_a"). */
+#define OAMR_BASE_CONTROLLER_ID "stm32h723_gate_b"
+
+/* The firmware version string of BaseStatus: the CMake configure step passes the commit of the tree (OAMR_FIRMWARE_VERSION_BUILD), "unknown" without git. */
+#ifdef OAMR_FIRMWARE_VERSION_BUILD
+#define OAMR_FIRMWARE_VERSION OAMR_FIRMWARE_VERSION_BUILD
+#else
+#define OAMR_FIRMWARE_VERSION "unknown"
+#endif
+
+/*
+ * The micro-ROS session (board_uros.c). The topics are the I8 ones for the two status messages (reliable, transient-local, depth 1). The three subscriptions are
+ * PROVISIONAL names: the I8 firmware/host session protocol (challenge-response, epoch) is not implemented; the host side of this step is a counter each:
+ *   /cmd_vel                geometry_msgs/Twist   best effort; each message is one command (cmd_seq + 1 in the host struct)
+ *   /base/host_heartbeat    std_msgs/UInt32       reliable; the COUNTER is copied into host_hb_seq: a repeated value is no heartbeat
+ *   /base/enable_request    std_msgs/UInt32       reliable; the COUNTER is copied into enable_seq: a change is one request, a repeated value is nothing
+ */
+#define OAMR_UROS_NODE_NAME "base_controller"
+#define OAMR_UROS_TOPIC_STATUS "/base/status"
+#define OAMR_UROS_TOPIC_AUX "/base/aux_status"
+#define OAMR_UROS_TOPIC_CMD_VEL "/cmd_vel"
+#define OAMR_UROS_TOPIC_HOST_HEARTBEAT "/base/host_heartbeat"
+#define OAMR_UROS_TOPIC_ENABLE_REQUEST "/base/enable_request"
+
+/* The agent is looked for every second; once connected it is pinged every second and lost after two pings without an answer. Times in ms. */
+#define OAMR_UROS_AGENT_RETRY_MS 1000u
+#define OAMR_UROS_PING_PERIOD_MS 1000u
+#define OAMR_UROS_PING_TIMEOUT_MS 40
+#define OAMR_UROS_PING_MISSES 2u
+/* The creation of the session and of the entities: each exchange waits at most this long (the main loop goes on meanwhile, see board_uros.c). */
+#define OAMR_UROS_SESSION_TIMEOUT_MS 200
+/* The transmit ring of the UART (bytes, a power of two) and the longest wait of a write for room in it (ms). */
+#define OAMR_UROS_TX_RING_BYTES 2048u
+#define OAMR_UROS_WRITE_TIMEOUT_MS 200u
+
+#endif /* OAMR_BASE_CONFIG_H */

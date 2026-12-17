@@ -65,7 +65,7 @@ FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 1024K
 }
 
 /* Generate a link error if heap and stack don't fit into RAM */
-_Min_Heap_Size = 0x200;      /* required amount of heap  */
+_Min_Heap_Size = 0x8000;     /* required amount of heap (the micro-ROS client of step 2.4 allocates its session and entities from it) */
 _Min_Stack_Size = 0x1000; /* required amount of stack */
 
 /* Reserved main-stack bounds at the top of DTCMRAM */
@@ -261,6 +261,13 @@ SECTIONS
 
   PROVIDE( __bss_start = __tbss_start );
   PROVIDE( __bss_size = __bss_end - __bss_start );
+
+  /* Survives a reset that keeps power: the boot counter of board_base_status.c. Not zeroed by the startup code (it zeroes up to _ebss). */
+  .noinit (NOLOAD) : ALIGN(4)
+  {
+    *(.noinit .noinit.*)
+    . = ALIGN(4);
+  } >DTCMRAM
 
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack (NOLOAD) :

@@ -28,6 +28,17 @@ void board_transport_uart_irq(void);
 /* The adapter: read, write, available, dropped, errors. */
 const oamr_byte_transport_t *board_transport_get(void);
 
+/*
+ * Interrupt-driven transmit for the micro-ROS session (step 2.4): bytes go into a ring (OAMR_UROS_TX_RING_BYTES) and the TXE interrupt moves them to the UART, so that
+ * a message of a few hundred bytes never holds the main loop for its transmission time (26 ms for 300 bytes at 115200 baud). No DMA. tx_write copies what fits and
+ * returns how many bytes it took (0 when the ring is full); the polled adapter write above is unchanged.
+ */
+uint32_t board_transport_tx_write(const uint8_t *src, uint32_t len);
+/* Bytes sent by the transmit interrupt and bytes taken by tx_write that did not fit (counted as refused), since start; and bytes received. */
+uint32_t board_transport_tx_bytes(void);
+uint32_t board_transport_tx_refused(void);
+uint32_t board_transport_rx_bytes(void);
+
 /* The receiver state (counters and ring), for diagnostics and the Renode tests. */
 const oamr_uart_rx_t *board_transport_rx(void);
 

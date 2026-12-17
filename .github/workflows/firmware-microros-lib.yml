@@ -27,7 +27,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: libmicroros
-          key: libmicroros-${{ hashFiles('tools/uros/**') }}
+          key: libmicroros-${{ hashFiles('tools/uros/versions.env', 'tools/uros/build_libmicroros.sh', 'tools/uros/colcon.meta', 'tools/uros/toolchain.cmake') }}
 
       - name: Build libmicroros in the pinned ROS 2 Jazzy image
         if: steps.cache.outputs.cache-hit != 'true'

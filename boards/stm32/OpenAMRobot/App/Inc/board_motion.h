@@ -2,6 +2,7 @@
 #ifndef BOARD_MOTION_H
 #define BOARD_MOTION_H
 
+#include "oamr/base_status.h"
 #include "oamr/co_frame.h"
 #include "oamr/drive_control.h"
 #include "oamr/motion_supervisor.h"
@@ -91,6 +92,9 @@ oamr_drive_control_t *board_motion_init(uint64_t now_us, oamr_drive_backend_t ba
 
 /* Once per main-loop pass, after the backend has been fed the frames of the pass. */
 void board_motion_poll(uint64_t now_us);
+
+/* What the motion path knows after the last pass, as the inputs of the status messages (base_status.h): supervisor, drive, host, Y32, feedback. */
+const oamr_base_obs_t *board_motion_obs(void);
 
 /* An SDO answer for the controlword 6040h belongs to the supervisor, not to the read-back: true when it was consumed. */
 bool board_motion_consume_frame(const oamr_co_frame_t *frame);

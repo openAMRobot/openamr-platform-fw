@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_loop.h"
 
+#include "board_base_status.h"
 #include "board_clock.h"
 #include "board_debug.h"
 #include "board_drive.h"
@@ -8,6 +9,7 @@
 #include "board_lift.h"
 #include "board_sense.h"
 #include "board_transport.h"
+#include "board_uros.h"
 #include "board_watchdog.h"
 #include "main.h"
 #include "oamr/loop_gate.h"
@@ -25,10 +27,24 @@ void board_loop_init(void)
   board_transport_init();
   board_drive_init();
   board_lift_init();
+  {
+    uint64_t t = 0U;
+
+    (void)board_clock_now_us(&t);
+    board_base_status_init(t);
+  }
+  board_uros_init();
   last_epoch = board_clock_epoch();
 }
 
+/* One pass of the loop with the micro-ROS client (board_uros.h) after it: the cycle of the loop gate, and its watchdog refresh as its last step, is complete before the client runs. */
 void board_loop_pass(void)
+{
+  board_loop_service();
+  board_uros_poll();
+}
+
+void board_loop_service(void)
 {
   uint64_t now_us = 0U;
   bool sense_ok = false;
@@ -62,6 +78,7 @@ void board_loop_pass(void)
     }
     sense_ok = board_sense_fresh(now_us);
     board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record; not a loop-gate check */
+    board_base_status_poll(now_us); /* /base/status and /base/aux_status content; not a loop-gate check */
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
