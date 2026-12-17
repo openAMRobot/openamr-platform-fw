@@ -3,6 +3,7 @@
 
 #include "board_clock.h"
 #include "board_debug.h"
+#include "board_io.h"
 #include "board_sense.h"
 #include "board_transport.h"
 #include "board_watchdog.h"
@@ -18,6 +19,7 @@ static uint32_t last_epoch;
 void board_loop_init(void)
 {
   oamr_loop_gate_init(&gate, OAMR_LOOP_REQUIRED_CHECKS);
+  board_io_init();
   board_transport_init();
   last_epoch = board_clock_epoch();
 }
@@ -26,6 +28,7 @@ void board_loop_pass(void)
 {
   uint64_t now_us = 0U;
   bool sense_ok = false;
+  bool inputs_ok = false;
   oamr_tick_status_t status;
   bool clock_ok;
 
@@ -43,7 +46,9 @@ void board_loop_pass(void)
       /* The clock had a discontinuity: times kept so far prove nothing. */
       last_epoch = board_clock_epoch();
       sense_taken = false;
+      board_io_reset();
     }
+    inputs_ok = board_io_poll(now_us);
     if (!sense_taken || (now_us - last_sense_us) >= ((uint64_t)OAMR_SENSE_PERIOD_MS * UINT64_C(1000)))
     {
       (void)board_sense_sample(now_us);
@@ -52,6 +57,7 @@ void board_loop_pass(void)
     }
     sense_ok = board_sense_fresh(now_us);
   }
+  oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
 
   /* Last step of the pass: thread mode only, and only after every check above. */

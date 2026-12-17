@@ -19,6 +19,9 @@ static const input_desc_t inputs[BOARD_INPUT_COUNT] = {
 #undef OAMR_X_IN
 };
 
+_Static_assert(BOARD_INPUT_COUNT == 2U, "the input table has the IMU INT1 line and Y32");
+
+static oamr_debounce_t debouncer; /* Y32 */
 static volatile uint32_t edge_count[BOARD_INPUT_COUNT];
 
 static bool board_io_read_high(board_input_id_t input)
@@ -26,6 +29,30 @@ static bool board_io_read_high(board_input_id_t input)
   GPIO_TypeDef *gpio = board_gpio_port(inputs[input].port);
 
   return gpio != NULL && HAL_GPIO_ReadPin(gpio, board_gpio_mask(inputs[input].pin)) == GPIO_PIN_SET;
+}
+
+void board_io_init(void)
+{
+  if (oamr_debounce_init(&debouncer, OAMR_Y32_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) != OAMR_STATUS_OK)
+  {
+    /* The parameters are checked by static asserts and a host test. */
+    Error_Handler();
+  }
+}
+
+void board_io_reset(void)
+{
+  oamr_debounce_reset(&debouncer);
+}
+
+bool board_io_poll(uint64_t now_us)
+{
+  return oamr_debounce_update(&debouncer, board_io_read_high(BOARD_INPUT_Y32), now_us, NULL) == OAMR_STATUS_OK;
+}
+
+oamr_debounce_state_t board_io_y32_state(void)
+{
+  return oamr_debounce_state(&debouncer);
 }
 
 bool board_io_imu_int1_level(void)
@@ -42,8 +69,8 @@ uint32_t board_io_edge_count(board_input_id_t input)
   return edge_count[input];
 }
 
-/* EXTI edges, from the handlers in stm32h7xx_it.c. They only count; a level that matters is read by
- * polling in the main loop.
+/* EXTI edges, from the handlers in stm32h7xx_it.c. They only count; the level is read and debounced by
+ * board_io_poll() in the main loop.
  *
  * Which callback the HAL calls depends on its version. The vendored driver
  * (STM32H7 HAL v1.11.6, stm32h7xx_hal_gpio.c) calls HAL_GPIO_EXTI_Callback for

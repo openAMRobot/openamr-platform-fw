@@ -2,6 +2,8 @@
 #ifndef BOARD_IO_H
 #define BOARD_IO_H
 
+#include "oamr/debounce.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -10,15 +12,35 @@ extern "C" {
 #endif
 
 /*
- * The discrete inputs, in the order of OAMR_BOARD_INPUT_TABLE. Architecture E (7.17-K) removed the E-stop and
- * RESET contact inputs, so the only one is the IMU INT1 line; EXTI only counts its edges. A debounced input
- * (the PNOZ s3 Y32 diagnostic input, once its pin is approved) is added here with the portable debouncer
- * (firmware/safety_io, debounce.h), which starts "unknown".
+ * The discrete inputs, in the order of OAMR_BOARD_INPUT_TABLE: the IMU INT1 line and the PNOZ s3 Y32 input (PC8).
+ * Architecture E (7.17-K) removed the E-stop and RESET contact inputs. EXTI only counts edges of both; the Y32
+ * level is read and debounced from the main loop with the portable debouncer (firmware/safety_io, debounce.h),
+ * which starts "unknown".
  */
 typedef enum {
   BOARD_INPUT_IMU_INT1 = 0,
-  BOARD_INPUT_COUNT = 1
+  BOARD_INPUT_Y32 = 1,
+  BOARD_INPUT_COUNT = 2
 } board_input_id_t;
+
+/* Sets up the Y32 debouncer (stable time OAMR_Y32_STABLE_US from oamr_board_config.h). */
+void board_io_init(void);
+
+/* Forget the debounced state (after a clock discontinuity). */
+void board_io_reset(void);
+
+/*
+ * Reads the Y32 pin once and feeds its debouncer with the boot-relative time. Returns false if the debouncer
+ * rejected the sample (a clock that went backwards); an input that is still UNKNOWN is not an error.
+ */
+bool board_io_poll(uint64_t now_us);
+
+/*
+ * Debounced level of Y32: OAMR_DEBOUNCE_HIGH is "safety contacts closed", LOW is "open", UNKNOWN until the level
+ * has been stable once and after a sampling gap or a clock discontinuity. What the state means for motion is
+ * step 2.2 (low or unknown is a stop); nothing here acts on it.
+ */
+oamr_debounce_state_t board_io_y32_state(void);
 
 /* Raw level of the IMU INT1 pin (true = high), and EXTI edges counted per input. */
 bool board_io_imu_int1_level(void);

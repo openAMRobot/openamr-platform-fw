@@ -148,7 +148,7 @@ def main(argv=None):
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
-                            for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "board_loop_pass", "board_reset_log",
+                            for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
                                                                            "uwTick", "SystemCoreClock")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:

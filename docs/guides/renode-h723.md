@@ -59,7 +59,9 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: the reserved outputs PG0 and PG1 have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
 | No FDCAN Frame Is Sent At Boot | A hub and a frame counter on each of the three FDCAN buses: no frame from reset through one second of main loop; a frame sent by another node on bus 1 is counted (the monitor is not blind) and bus 2 stays at 0 |
-| IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The debounced Y32 input and its test come when the pin is approved |
+| IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The Y32 input (PC8) has its own tests below |
+| Y32 Starts Unknown, Settles To The Level After The Debounce Time, And A Glitch Is Ignored | The test drives PC8 explicitly (`sysbus.gpioPortC OnGPIO 8`, from the board table): with Y32 high from the start, the debounced state (symbol `debouncer`: 0 unknown, 1 low, 2 high) is unknown in the first loop pass and at half the stable time, high after it; driven low, it is still high at half the stable time and low after it; a high pulse of half the stable time changes no state, adds no transition, adds one glitch and adds two EXTI edges (`edge_count`). The stable time is `OAMR_Y32_STABLE_US` from the firmware's header (10 ms, a TODO(Evans) placeholder). The Y32 stop logic is step 2.2 and is not tested here |
+| A Y32 Pin That Nobody Drives Reads Low In The Model | Renode has no floating input: an undriven input reads low, so the firmware debounces it to low after the stable time and no edge is counted. This documents the model; the real floating case (the SD-50B minus rail not bonded to the pack minus) is a first power-up item |
 | Bytes Written Into The Selected UART Reach The Receive Ring Buffer | 100 bytes of a test pattern are written into the micro-ROS UART of the build (USART3 in the default images, UART9 in the Robot image, from `OAMR_MICROROS_UART`; `sysbus.usart3 WriteChar` or `sysbus.uart9 WriteChar`, queued by the model and delivered at the baud rate the firmware set); through the ELF symbols `uart_rx` and `rx_storage`: head 100, tail 0, received 100, overflow 0, no overrun, framing, noise or parity count, and the 100 bytes in the ring are the bytes sent, in order. The firmware has no hook for it |
 | The Other UART Has No Receive Path In This Image | 50 bytes written into the micro-ROS UART that the build did not select (UART9 in the default images, USART3 in the Robot image): the ring stays empty and nothing is counted (both UARTs are initialised, only the selected one has the receive interrupt); then 20 bytes into the selected one arrive in order |
 | A Burst Larger Than The Ring Is Counted And Never Overwrites Unread Bytes | 1500 bytes into the 1024-byte ring that nothing reads: 1024 kept (the first 1024 sent, unchanged), overflow 476, no UART error |
@@ -83,6 +85,7 @@ one frame fails the silence test.
 | FDCAN: no bit timing, no acknowledgement, no arbitration, no clock calibration unit (a tagged CCFG only), no error counters | a frame is accepted when it is written; bit rate, wiring and bus-off are first power-up items | MCAN model on the shared message RAM, as upstream; the silence test counts frames |
 | GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; an external pull-down on PG0 and PG1 is not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
 | EXTI event mask registers (EMR) not implemented | warnings in the log | none needed |
+| A floating input cannot be modelled (no electrical levels, no pull) | an undriven input reads low; for Y32 that is indistinguishable from "contacts open" | the Y32 test drives the pin explicitly and a second test documents what an undriven pin reads; the floating-pin case (Y32 referenced to the SD-50B minus, which must be bonded to the pack minus) is a first power-up item |
 | UART9 has no registration alias in the RCC model (the list in 1.17.1 stops at USART6, UART7, UART8) | UART9 is not held in reset and not gated by UART9EN (RCC_APB2ENR bit 6), so the firmware's clock enable for it is not checked by Renode | the platform registers it on the bus without the RCC (`stm32h723.repl`); the `.ioc`/MSP are checked by `test_uart9_robot_transport`; the clock enable is a first power-up item |
 | ADC: conversions complete at once, inputs are 0 V unless set, calibration flag is a tag | A reads 0 unless a voltage is set; no noise, no settling, no sampling-time effect, no clamp | the test sets A explicitly; ADC against a meter is a first power-up item |
 | Option bytes (IWDG1_HW, TCM_AXI_SHARED, boot address) not modelled; the flash controller has the H743 register set; no flash timing or ECC | | the platform is the **factory-default** device (64 KB ITCM, 320 KB AXI; boot at 0x08000000, VTOR via `InitVectorTableOffset`); the first power-up checklist reads the option bytes |
@@ -119,16 +122,16 @@ checklist ([h723-first-power-up-checklist](../bringup/h723-first-power-up-checkl
 
 ## Planned for step 2.2 (not implemented in step 2.1)
 
-Recorded here so that it is not lost; nothing below exists in the firmware or in Renode yet.
+Recorded here so that it is not lost; nothing below exists in the firmware or in Renode yet (the debounced Y32 level, on PC8, does exist since step 2.1; what it means for motion does not).
 
-**Y32 stop logic** (the PNOZ s3 Y32 semiconductor output, once its pin is approved; the proposal is
+**Y32 stop logic** (the PNOZ s3 Y32 semiconductor output on PC8; the decision record is
 `docs/hardware/stm32h723/y32-and-robot-uart-proposal.md`; the hardwired stop of Architecture E, 7.17-K, never depends on it):
 
 - Y32 low or unknown is a stop: the firmware sends the ZLAC disable frames within 50 ms of the Y32 change, debounce
   included, and blocks motion.
 - After a stop, motion needs a fresh, deliberate enable from the host. "Y32 high for 2 s" is **not** an enable.
 - A lost or implausible Y32 inhibits motion and never affects the hardwired stop.
-- The Renode test is the Y32 test that replaces the contact-input test removed in step 2.1.
+- The Renode test of the stop builds on the Y32 debounce tests above and replaces the contact-input test removed in step 2.1.
 - Arm poses and the lift permit: STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, and the CARRY limits stay
   named but unused parameters.
 

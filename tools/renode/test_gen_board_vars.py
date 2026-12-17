@@ -58,7 +58,10 @@ class BoardVars(unittest.TestCase):
         self.assertEqual((by["RESERVED_OUT_PG1"]["port"], by["RESERVED_OUT_PG1"]["pin"], by["RESERVED_OUT_PG1"]["inactive"]), ("G", 1, 0))
         self.assertEqual(by["IMU_CS_N"]["inactive"], 1)  # the one active-low output
         self.assertNotIn("contact_sense", b)  # the stop and RESET contact inputs are gone (Architecture E)
-        self.assertEqual([i["name"] for i in b["inputs"]], ["IMU_INT1_IN"])
+        self.assertEqual([i["name"] for i in b["inputs"]], ["IMU_INT1_IN", "Y32_IN"])
+        y32 = b["inputs"][1]
+        self.assertEqual((y32["port"], y32["pin"], y32["pull"]), ("C", 8, 0))  # PC8, no internal pull
+        self.assertEqual(b["y32_stable_us"], 10000)
 
     def test_overrides_follow_the_source_and_wire_every_output(self):
         for source, hz in (("", 8000000), ("X3_25MHZ", 25000000)):

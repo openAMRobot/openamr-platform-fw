@@ -12,6 +12,7 @@
 int main(void)
 {
     (void)printf("hse_source=%s\n", OAMR_HSE_SOURCE_LABEL);
+    (void)printf("y32_stable_us=%lu\n", (unsigned long)OAMR_Y32_STABLE_US);
     (void)printf("microros_uart=%s\n", OAMR_MICROROS_UART_LABEL);
     (void)printf("microros_instance=%s\n", OAMR_MICROROS_UART_INSTANCE_NAME);
     (void)printf("microros_baud=%lu\n", (unsigned long)OAMR_MICROROS_UART_BAUD);

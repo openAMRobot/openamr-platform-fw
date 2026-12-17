@@ -178,15 +178,19 @@ static void test_input_and_loop_parameters(void)
 {
     oamr_debounce_t d;
 
-    /* No debounced input is in use (Architecture E removed the stop and RESET contacts); the debouncer is kept for Y32. */
+    /* The one debounced input is Y32; the stable time is a TODO(Evans) placeholder of 10 ms. */
     CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US == 50000u);
-    CHECK(oamr_debounce_init(&d, 10000u, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
+    CHECK(OAMR_Y32_STABLE_US == 10000u);
+    CHECK(OAMR_Y32_STOP_BUDGET_MS == 50u);
+    CHECK(OAMR_Y32_STABLE_US < OAMR_Y32_STOP_BUDGET_MS * 1000u);
+    CHECK(oamr_debounce_init(&d, OAMR_Y32_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
     /* A pass of the longest allowed length does not count as a sampling gap. */
     CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * 1000u);
     /* PG0 and PG1 are reserved outputs, low at rest. */
     CHECK(OAMR_RESERVED_OUT_INACTIVE_LEVEL == 0u);
-    /* The loop gate requires the clock and the sense check; the inputs check comes back with a debounced input. */
-    CHECK(OAMR_LOOP_REQUIRED_CHECKS == ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_SENSE));
+    /* The loop gate requires the clock, the inputs (Y32 sampled) and the sense check. */
+    CHECK(OAMR_LOOP_REQUIRED_CHECKS == ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS |
+                                        (uint32_t)OAMR_LOOP_CHECK_SENSE));
 }
 
 static void test_transport_selection(void)
@@ -277,12 +281,15 @@ static void test_input_table(void)
     size_t n = sizeof(input_rows) / sizeof(input_rows[0]);
     char expect[24];
 
-    /* Only the IMU INT1 line is left: PD14, PD15 and PF3 are gone with Architecture E. */
-    CHECK(n == 1u);
+    /* The IMU INT1 line and Y32; the E-stop and RESET inputs (PD14, PD15, PF3) are gone with Architecture E. */
+    CHECK(n == 2u);
     CHECK(strcmp(input_rows[0].name, "IMU_INT1_IN") == 0 && input_rows[0].port == 'G' && input_rows[0].pin == 12u);
+    CHECK(strcmp(input_rows[1].name, "Y32_IN") == 0 && input_rows[1].port == 'C' && input_rows[1].pin == 8u);
+    /* IMU INT1 has the internal pull-up; Y32 has none (the owner's divider, 33 kohm / 4.7 kohm, is the load). */
+    CHECK(input_rows[0].pull == OAMR_PIN_PULL_UP);
+    CHECK(input_rows[1].pull == OAMR_PIN_PULL_NONE);
     for (i = 0u; i < n; i++) {
-        /* Internal pull-up and both edges; the EXTI signal name carries the line number. */
-        CHECK(input_rows[i].pull == OAMR_PIN_PULL_UP);
+        /* Both edges counted; the EXTI signal name carries the line number. */
         CHECK(input_rows[i].exti == OAMR_EXTI_RISING_FALLING);
         (void)snprintf(expect, sizeof(expect), "GPXTI%u", input_rows[i].pin);
         CHECK(strcmp(input_rows[i].signal, expect) == 0);

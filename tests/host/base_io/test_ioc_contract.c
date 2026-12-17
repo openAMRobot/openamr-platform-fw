@@ -655,6 +655,17 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
         const char *sense = strstr(loop, "board_sense_sample(");
         const char *fresh = strstr(loop, "board_sense_fresh(");
         const char *report_sense = strstr(loop, "OAMR_LOOP_CHECK_SENSE, sense_ok");
+        const char *poll = strstr(loop, "inputs_ok = board_io_poll(now_us);");
+        const char *report_inputs = strstr(loop, "OAMR_LOOP_CHECK_INPUTS, inputs_ok");
+        const char *reset = strstr(loop, "board_io_reset();");
+
+        /* Y32: the debouncer is set up in the loop init, reset on a clock discontinuity, sampled in every pass with the
+         * loop's own time after the clock check, and its result is reported before the gate. */
+        CHECK(strstr(loop, "  board_io_init();") != NULL);
+        CHECK(poll != NULL && report_inputs != NULL && reset != NULL && clock != NULL);
+        if (poll != NULL && report_inputs != NULL && reset != NULL && clock != NULL && report_sense != NULL && gate != NULL) {
+            CHECK(clock < reset && reset < poll && poll < report_inputs && report_inputs < gate);
+        }
 
         CHECK(refresh != NULL && gate != NULL && clock != NULL && sense != NULL && fresh != NULL &&
               report_sense != NULL);
@@ -711,8 +722,9 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_Label", ins[i].port, ins[i].pin);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, ins[i].name) == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", ins[i].port, ins[i].pin);
-        CHECK(ins[i].pull == OAMR_PIN_PULL_UP);
-        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_PULLUP") == 0);
+        CHECK(ins[i].pull == OAMR_PIN_PULL_UP || ins[i].pull == OAMR_PIN_PULL_NONE);
+        CHECK(ioc_get(key, v, sizeof(v)) &&
+              strcmp(v, ins[i].pull == OAMR_PIN_PULL_UP ? "GPIO_PULLUP" : "GPIO_NOPULL") == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_ModeDefaultEXTI", ins[i].port, ins[i].pin);
         CHECK(ins[i].exti == OAMR_EXTI_RISING_FALLING);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_MODE_IT_RISING_FALLING") == 0);
@@ -720,13 +732,32 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "%s_Pin", ins[i].name);
         CHECK(strstr(main_text, key) != NULL);
     }
-    CHECK(strstr(main_text, "GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
-    /* The EXTI interrupt of the IMU INT1 line (EXTI12, vector EXTI15_10) is enabled in the .ioc and in MX_GPIO_Init();
-     * the EXTI3 line of the removed RESET input is not. */
+    /* IMU INT1 (PG12): both edges, internal pull-up. Y32 (PC8): both edges, no internal pull (the divider is the load). */
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = IMU_INT1_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = Y32_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_NOPULL;") != NULL);
+    /* The EXTI interrupts of the IMU INT1 line (EXTI12, vector EXTI15_10) and of Y32 (EXTI8, vector EXTI9_5) are enabled
+     * in the .ioc and in MX_GPIO_Init(); the EXTI3 line of the removed RESET input is not. */
     CHECK(!ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
     CHECK(ioc_get("NVIC.EXTI15_10_IRQn", (char[64]){0}, 64u));
+    CHECK(ioc_get("NVIC.EXTI9_5_IRQn", (char[64]){0}, 64u));
+    CHECK(ioc_is("NVIC.EXTI9_5_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
     CHECK(strstr(main_text, "EXTI3_IRQn") == NULL);
     CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);") != NULL);
+    CHECK(strstr(main_text, "HAL_NVIC_SetPriority(EXTI9_5_IRQn, 5, 0);\n  HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);") != NULL);
+    /* Y32: EXTI line 8 in the vector EXTI9_5 and the handler passes Y32_IN_Pin; main.h names the pin. */
+    {
+        char *it = read_board_file("Core/Src/stm32h7xx_it.c");
+        char *mh = read_board_file("Core/Inc/main.h");
+
+        CHECK(it != NULL && mh != NULL);
+        if (it != NULL && mh != NULL) {
+            CHECK(strstr(it, "void EXTI9_5_IRQHandler(void)\n{") != NULL);
+            CHECK(strstr(it, "HAL_GPIO_EXTI_IRQHandler(Y32_IN_Pin);") != NULL);
+            CHECK(strstr(mh, "#define Y32_IN_Pin GPIO_PIN_8\n#define Y32_IN_GPIO_Port GPIOC\n#define Y32_IN_EXTI_IRQn EXTI9_5_IRQn") != NULL);
+        }
+        free(it);
+        free(mh);
+    }
     /* The pull-down pins of the reserved outputs PG0 and PG1 in the generated init. */
     CHECK(strstr(main_text, "GPIO_InitStruct.Pin = RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
     CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);

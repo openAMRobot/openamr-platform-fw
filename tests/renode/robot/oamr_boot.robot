@@ -60,6 +60,18 @@ ${RX_OVERFLOW_AT}       16
 ${RX_RECEIVED_AT}       20
 ${RX_ERRORS_AT}         24
 
+# oamr_debounce_t (firmware/safety_io/include/oamr/debounce.h) as board_io.c holds the Y32 debouncer in the symbol debouncer:
+# stable_us at 0, max_gap_us 4, state (one byte: UNKNOWN 0, LOW 1, HIGH 2) 8, last_sample_us (64 bit) 24, transitions 32,
+# glitches 36, gaps 40; 48 bytes. edge_count (board_io.c) has one 32-bit counter per input of the board table, in order.
+${DEBOUNCER_STRUCT_SIZE}    48
+${DEB_STABLE_US_AT}         0
+${DEB_STATE_AT}             8
+${DEB_TRANSITIONS_AT}       32
+${DEB_GLITCHES_AT}          36
+${DEB_UNKNOWN}              0
+${DEB_LOW}                  1
+${DEB_HIGH}                 2
+
 *** Keywords ***
 Prepare Board
     Setup
@@ -79,6 +91,10 @@ Prepare Board
     Should Be Equal As Integers    ${board['symbols']['uart_rx']['size']}    ${RX_STRUCT_SIZE}
     ...    msg=oamr_uart_rx_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['rx_storage']['size']}    ${board['transport_rx_ring_bytes']}
+    Should Be Equal As Integers    ${board['symbols']['debouncer']['size']}    ${DEBOUNCER_STRUCT_SIZE}
+    ...    msg=oamr_debounce_t has changed size: the tests read its fields by offset
+    Should Be Equal As Integers    ${board['symbols']['edge_count']['size']}    ${{ 4 * len($board['inputs']) }}
+    ...    msg=edge_count is not one 32-bit counter per input of the board table
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
     ...    msg=board_sense_t has changed size: the tests read its fields by offset
 
@@ -112,6 +128,33 @@ Read Word
     [Arguments]    ${address}
     ${out}=    Execute Command    sysbus ReadDoubleWord ${address}
     ${value}=    Evaluate    int($out.strip(), 16)
+    RETURN    ${value}
+
+Read Byte
+    [Arguments]    ${address}
+    ${out}=    Execute Command    sysbus ReadByte ${address}
+    ${value}=    Evaluate    int($out.strip(), 16)
+    RETURN    ${value}
+
+Debouncer Field
+    [Documentation]    A 32-bit field of the Y32 debouncer (symbol debouncer) at a byte offset.
+    [Arguments]    ${offset}
+    ${base}=    Symbol Address    debouncer
+    ${value}=    Read Word    ${{ ${base} + ${offset} }}
+    RETURN    ${value}
+
+Y32 State
+    [Documentation]    The debounced state of Y32 as the firmware holds it: 0 unknown, 1 low, 2 high.
+    ${base}=    Symbol Address    debouncer
+    ${value}=    Read Byte    ${{ ${base} + ${DEB_STATE_AT} }}
+    RETURN    ${value}
+
+Input Edge Count
+    [Documentation]    EXTI edges counted by the firmware for an input of the board table (edge_count, one counter per input).
+    [Arguments]    ${name}
+    ${index}=    Evaluate    [i for i, x in enumerate($BOARD['inputs']) if x['name'] == $name][0]
+    ${base}=    Symbol Address    edge_count
+    ${value}=    Read Word    ${{ ${base} + 4 * ${index} }}
     RETURN    ${value}
 
 Monitor Number
@@ -368,6 +411,67 @@ IMU INT1 Edges Are Counted By EXTI
     Run For    0.01
     ${after}=    Read Word    ${edges}
     Should Be Equal As Integers    ${{ ${after} - ${before} }}    3    one count per edge: rising, falling, rising
+
+Y32 Starts Unknown, Settles To The Level After The Debounce Time, And A Glitch Is Ignored
+    [Documentation]    The test drives PC8 (the board table's Y32_IN, sysbus.gpioPortC OnGPIO 8) explicitly. High from the
+    ...    start: the debounced state is UNKNOWN in the first pass and until the level has been stable for the stable time
+    ...    (OAMR_Y32_STABLE_US from board.json), then HIGH; low: still HIGH before that time, LOW after it; a high pulse
+    ...    shorter than the stable time changes nothing (no transition, one glitch counted) while EXTI counts both of its
+    ...    edges. The stop logic is step 2.2: nothing here acts on the state.
+    ${stable_s}=    Evaluate    ${BOARD['y32_stable_us']} / 1e6
+    ${half}=    Evaluate    ${stable_s} / 2
+    ${margin}=    Evaluate    ${stable_s} * 2
+    Set Input Pin    Y32_IN    true
+    Run To Main Loop
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    Y32 must be unknown in the first pass, before the stable time
+    ${stable_us}=    Debouncer Field    ${DEB_STABLE_US_AT}
+    Should Be Equal As Integers    ${stable_us}    ${BOARD['y32_stable_us']}    the debouncer does not use the configured stable time
+    Run For    ${half}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    Y32 must still be unknown at half the stable time
+    Run For    ${margin}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_HIGH}    Y32 stable high must read HIGH after the stable time
+    Set Input Pin    Y32_IN    false
+    Run For    ${half}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_HIGH}    a level that has not been stable for the stable time must not be accepted
+    Run For    ${margin}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_LOW}    Y32 stable low must read LOW after the stable time
+    ${transitions}=    Debouncer Field    ${DEB_TRANSITIONS_AT}
+    ${glitches}=    Debouncer Field    ${DEB_GLITCHES_AT}
+    ${edges}=    Input Edge Count    Y32_IN
+    Set Input Pin    Y32_IN    true
+    Run For    ${half}
+    Set Input Pin    Y32_IN    false
+    Run For    ${margin}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_LOW}    a pulse shorter than the stable time must be ignored
+    ${after_transitions}=    Debouncer Field    ${DEB_TRANSITIONS_AT}
+    ${after_glitches}=    Debouncer Field    ${DEB_GLITCHES_AT}
+    ${after_edges}=    Input Edge Count    Y32_IN
+    Should Be Equal As Integers    ${after_transitions}    ${transitions}    the glitch was accepted as a change
+    Should Be Equal As Integers    ${after_glitches}    ${{ ${glitches} + 1 }}    the dropped pending change is counted once
+    Should Be Equal As Integers    ${after_edges}    ${{ ${edges} + 2 }}    EXTI counts both edges of the glitch
+
+A Y32 Pin That Nobody Drives Reads Low In The Model
+    [Documentation]    Renode cannot model a floating input: its GPIO has no electrical levels and no pull, so an input that no
+    ...    one drives reads low, and the firmware debounces that to LOW after the stable time, with no edge counted. This test
+    ...    documents the model, not the hardware. On the real board an undriven Y32 pin is the divider's 4.7 kohm to the
+    ...    SD-50B minus rail: if that rail is not bonded to the pack minus the pin floats and its level is undefined
+    ...    (first power-up checklist, Y32 items). The test does not drive Y32 at all.
+    Run To Main Loop
+    ${stable_s}=    Evaluate    ${BOARD['y32_stable_us']} / 1e6
+    ${margin}=    Evaluate    ${stable_s} * 2
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    unknown in the first pass
+    Run For    ${margin}
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${DEB_LOW}    the model reads an undriven input low
+    ${edges}=    Input Edge Count    Y32_IN
+    Should Be Equal As Integers    ${edges}    0    no edge was produced by an input that nobody drives
 
 Bytes Written Into The Selected UART Reach The Receive Ring Buffer
     [Documentation]    100 bytes written into the micro-ROS UART of the build (USART3 on the bench, UART9 on the robot) arrive in the ring buffer through the RXNE interrupt: the count, the

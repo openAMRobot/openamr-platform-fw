@@ -20,8 +20,9 @@
  * and EXTI edge. OAMR_BOARD_ADC_TABLE lists the ADC1 sense input (A, the battery voltage).
  *
  * Architecture E (7.17-K) removed the E-stop and RESET contact inputs (PD14, PD15, PF3) and the M divider input
- * (PC0): those pins are not configured and stay in their reset (analog) state. PG0 and PG1 are reserved outputs.
- * Proposed and not yet assigned: the PNOZ s3 Y32 input and the robot micro-ROS USART
+ * (PC0): PD14 and PD15 are now UART9; PF3 and PC0 are not configured and stay in their reset (analog) state. PG0 and PG1 are reserved outputs.
+ * Approved by the owner and assigned: the PNOZ s3 Y32 input on PC8 (CN8-2) and the robot micro-ROS UART9 on
+ * PD14 (RX) and PD15 (TX), which are free since Architecture E removed the E-stop inputs
  * (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md).
  *
  * OAMR_BOARD_RESERVED_PIN_TABLE lists pins that no signal may use: the debug
@@ -51,6 +52,7 @@
     X('C', 5, "ETH_RXD1") \
     X('C', 6, "USART6_TX") \
     X('C', 7, "USART6_RX") \
+    X('C', 8, "GPXTI8") \
     X('C', 12, "UART5_TX") \
     X('C', 14, "RCC_OSC32_IN") \
     X('C', 15, "RCC_OSC32_OUT") \
@@ -127,11 +129,18 @@
  * drive depend on how the IMU's INT1 is configured in Phase 2, so the pin has
  * the internal pull-up and both edges. TODO(Evans): fix pull and edge then.
  *
+ * Y32_IN (PC8, CN8-2 D43, EXTI8): the PNOZ s3 semiconductor output Y32 through the owner's divider
+ * (33 kohm top, 4.7 kohm bottom with 10 nF across it, BAV199 clamp to 3V3 for faults only). The divider
+ * is the pull-down and the source, so no internal pull; both edges are counted by EXTI, the level is read and
+ * debounced in the main loop. High = safety contacts closed. The pin sees 2.54 V at the 20.4 V low end of the
+ * supply and 3.29 V at 26.4 V, for a 3.3 V VDD (analysis in the proposal document).
+ *
  * One EXTI line per pin number (SYSCFG_EXTICRx selects one port per line,
- * RM0468 section 12.4): line 12 is used, once.
+ * RM0468 section 12.4): lines 12 and 8 are used, once each.
  */
 #define OAMR_BOARD_INPUT_TABLE(X) \
-    X("IMU_INT1_IN", 'G', 12, OAMR_PIN_PULL_UP, OAMR_EXTI_RISING_FALLING, "GPXTI12")
+    X("IMU_INT1_IN", 'G', 12, OAMR_PIN_PULL_UP, OAMR_EXTI_RISING_FALLING, "GPXTI12") \
+    X("Y32_IN", 'C', 8, OAMR_PIN_PULL_NONE, OAMR_EXTI_RISING_FALLING, "GPXTI8")
 
 /*
  * X(name, port, pin, rank, adc_channel, ioc_signal)
@@ -155,8 +164,8 @@
  * SWD/JTAG: PA13 SWDIO, PA14 SWCLK, PA15 JTDI, PB3 SWO/JTDO (SB32), PB4 NJTRST
  * (RM0468 section 11.3.1; UM2407 Table 14 for SB32).
  *
- * USB: not used (micro-ROS runs over a UART, bench and robot). The pins stay unassigned until the owner has decided
- * the robot USART (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md says which of them could be used).
+ * USB: not used (micro-ROS runs over a UART, bench and robot; the robot UART is UART9 on PD14 and PD15). The pins
+ * stay unassigned.
  * PA11 = DM and PA12 = DP (DS13313 Table 7, FT_u pins 103/104); PA9 = VBUS
  * sense, PA10 = ID, PD10 = USB power-switch enable, PG7 = over-current alarm
  * (UM2407 Table 12). PA3 has OTG_HS_ULPI_D0 as AF10; the board has no ULPI

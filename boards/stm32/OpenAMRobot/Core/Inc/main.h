@@ -67,6 +67,9 @@ extern ADC_HandleTypeDef hadc1;
 #define IMU_INT1_IN_Pin GPIO_PIN_12
 #define IMU_INT1_IN_GPIO_Port GPIOG
 #define IMU_INT1_IN_EXTI_IRQn EXTI15_10_IRQn
+#define Y32_IN_Pin GPIO_PIN_8
+#define Y32_IN_GPIO_Port GPIOC
+#define Y32_IN_EXTI_IRQn EXTI9_5_IRQn
 #define IMU_CS_Pin GPIO_PIN_11
 #define IMU_CS_GPIO_Port GPIOE
 #define SWDIO_Pin GPIO_PIN_13

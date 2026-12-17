@@ -331,14 +331,25 @@ _Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS, "a stale re
 
 /* ---- Debounced inputs ------------------------------------------------------ */
 
-/* No discrete input is debounced in the firmware at present: the E-stop and RESET contact inputs of the earlier
- * design (PD14, PD15, PF3) are gone with Architecture E. The portable debouncer (firmware/safety_io, debounce.h)
- * is kept, with its "unknown" start, for the PNOZ s3 Y32 diagnostic input once its pin is approved (the proposal
- * is docs/hardware/stm32h723/y32-and-robot-uart-proposal.md). Its stable time is not defined yet:
- * TODO(Evans). A pass that finds the previous sample older than OAMR_INPUT_MAX_SAMPLE_GAP_US throws a debounced
- * state back to unknown; the gap is above the stall budget so a normal pass never does that. */
+/* Y32_IN (PC8): the PNOZ s3 semiconductor output Y32 behind the owner's divider (oamr_board_pins.h). High means
+ * the safety contacts are closed (PNOZ s3 operating manual 21395-EN, "Status indicators": "Safety contacts are
+ * closed and semiconductor output Y32 carries a high signal"). The level is read in the main loop and debounced
+ * with the portable debouncer (firmware/safety_io, debounce.h), which starts "unknown"; EXTI only counts edges. The
+ * Y32 stop logic (low or unknown is a stop, the 50 ms budget, a fresh enable) is step 2.2: this layer only
+ * reports the debounced level.
+ *
+ * The divider settles in about 47 us (33 kohm and 4.7 kohm with 10 nF: tau 41 us rising and 47 us falling), so
+ * the stable time is a debounce against noise, not a filter for the divider. TODO(Evans): the stable time; 10 ms is
+ * a placeholder that leaves most of the 50 ms Y32 stop budget of step 2.2 for the loop pass and the CAN frames.
+ * A pass that finds the previous sample older than OAMR_INPUT_MAX_SAMPLE_GAP_US throws a debounced state back to
+ * unknown; the gap is above the stall budget so a normal pass never does that. */
+#define OAMR_Y32_STABLE_US UINT32_C(10000)
+#define OAMR_Y32_STOP_BUDGET_MS UINT32_C(50)
 #define OAMR_INPUT_MAX_SAMPLE_GAP_US UINT32_C(50000)
 
+_Static_assert(OAMR_Y32_STABLE_US >= UINT32_C(1), "the Y32 stable time is at least 1 us");
+_Static_assert(OAMR_Y32_STABLE_US < OAMR_INPUT_MAX_SAMPLE_GAP_US, "a debounce longer than the sampling gap could never complete");
+_Static_assert(OAMR_Y32_STABLE_US < OAMR_Y32_STOP_BUDGET_MS * UINT32_C(1000), "the debounce alone fits in the 50 ms Y32 stop budget");
 _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(1000),
                "a pass within the stall budget never counts as a gap");
 _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UINT32_C(1000),
@@ -348,9 +359,10 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UIN
 
 /* The watchdog is refreshed at the end of a pass only if every check in this
  * set ran and passed in that pass (oamr_loop_gate). The communication check is
- * added when the serial and CAN service exists, and the inputs check when a debounced input (Y32) exists. */
+ * added when the serial and CAN service exists. The inputs check is the debounced Y32 input being sampled with a
+ * clock that did not go backwards (an input that is still unknown passes it: unknown is handled by the stop logic). */
 #define OAMR_LOOP_REQUIRED_CHECKS \
-    ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_SENSE)
+    ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS | (uint32_t)OAMR_LOOP_CHECK_SENSE)
 
 /* ---- Ethernet -------------------------------------------------------------- */
 
