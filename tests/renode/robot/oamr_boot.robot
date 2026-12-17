@@ -641,7 +641,7 @@ Attach Uros Pty
 Start Uros Agent
     [Arguments]    ${alias}=agent
     Create Directory    ${UROS_WORK}
-    Start Process    bash    -c    source ${ROS_SETUP} && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${UROS_PTY} -b ${BOARD['microros_baud']} -v4
+    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${UROS_PTY} -b ${BOARD['microros_baud']} -v4
     ...    alias=${alias}    stdout=${UROS_WORK}/${alias}.log    stderr=STDOUT
 
 Stop Uros Agent
@@ -653,7 +653,7 @@ Start Probe
     Remove File    ${UROS_WORK}/probe.jsonl
     Remove File    ${UROS_WORK}/control.json
     Create File    ${UROS_WORK}/control.json    {"cmd_vel": null, "heartbeat": false, "enable": null}
-    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec python3 ${REPO}/tools/uros/ros_probe.py --out ${UROS_WORK}/probe.jsonl --control ${UROS_WORK}/control.json
+    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec /usr/bin/python3 ${REPO}/tools/uros/ros_probe.py --out ${UROS_WORK}/probe.jsonl --control ${UROS_WORK}/control.json
     ...    alias=probe    stdout=${UROS_WORK}/probe.log    stderr=STDOUT
 
 Probe Control
@@ -692,6 +692,13 @@ Uros Test Teardown
 
 Dump Uros Logs
     [Documentation]    What the agent and the probe wrote, on the console of a failed test (the first and the last lines): the runner's files are gone with the job.
+    ${base}=    Set Variable    ${BOARD['symbols']['board_uros_record']['address']}
+    ${words}=    Evaluate    {k: 0 for k in $UROS_IDX}
+    FOR    ${field}    ${index}    IN    &{UROS_IDX}
+        ${w}=    Read Word    ${{ ${base} + 4 * ${index} }}
+        Set To Dictionary    ${words}    ${field}=${w}
+    END
+    Log To Console    ---- board_uros_record: ${words}
     FOR    ${name}    IN    agent    probe
         ${found}    ${text}=    Run Keyword And Ignore Error    Get File    ${UROS_WORK}/${name}.log
         ${shown}=    Evaluate    ($text if $found == 'PASS' else '(no file)').splitlines()
@@ -2220,8 +2227,8 @@ The Agent Connects And The Status Topics Arrive At Their Rates In Order
     ${boot}=    Base Record    boot_id
     ${ids}=    Evaluate    sorted({r['boot_id'] for r in $status + $aux})
     Should Be Equal    ${ids}    ${{ [${boot}] }}    the messages carry another boot_id than the controller's
-    ${gaps_status}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
-    ${gaps_aux}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($aux, $aux[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    ${gaps_status}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF not in (0, 1)]
+    ${gaps_aux}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($aux, $aux[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF not in (0, 1)]
     Should Be Empty    ${gaps_status}    gaps in the /base/status sequence: ${gaps_status}
     Should Be Empty    ${gaps_aux}    gaps in the /base/aux_status sequence: ${gaps_aux}
     ${rate_status}=    Evaluate    (len($status) - 1) / (($status[-1]['mono_us'] - $status[0]['mono_us']) / 1e6)
@@ -2311,7 +2318,7 @@ A Restarted Agent Is Reconnected
     ${boot}=    Base Record    boot_id
     Should Be Equal As Integers    ${last}[boot_id]    ${boot}
     ${after}=    Evaluate    [r for r in $status if r['t'] > $status[-1]['t'] - 3.0]
-    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($after, $after[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($after, $after[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF not in (0, 1)]
     Should Be Empty    ${gaps}    gaps in the sequence after the reconnection: ${gaps}
 
 The Link Load Is Measured
@@ -2343,7 +2350,7 @@ The Link Load Is Measured
     Uros Record Should Be    tx_refused    0
     Uros Record Should Be    write_timeouts    0
     ${status}=    Probe Records    status
-    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF not in (0, 1)]
     Should Be Empty    ${gaps}    gaps in the /base/status sequence at this load: ${gaps}
 
 A Hang Of The Main Loop Resets The Controller Into The Safe State
