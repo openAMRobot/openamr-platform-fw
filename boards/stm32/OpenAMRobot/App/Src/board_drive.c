@@ -151,10 +151,7 @@ static void update_record(uint64_t now_us)
   uint16_t bad_index = 0U;
   uint8_t bad_sub = 0U;
   uint32_t abort_code = 0U;
-  /* The object field is worked out here and stored once, at the end of its logic: a reader that looks at the record from outside (a debugger, the Renode
-   * tests, which stop the CPU between two instructions) must never see the read-back's own first mismatch for the length of the pass between a first
-   * store and the store that names the object that the board cannot correct. */
-  uint32_t first_bad = r->first_bad;
+  uint32_t first_bad = r->first_bad; /* the record is written once: a reader that stops the emulation inside this function must not see a half-made value */
 
   r->polls++;
   if (started && oamr_zlac_backend_ops.read_state(&zlac, now_us, &st) == OAMR_STATUS_OK)
@@ -256,7 +253,7 @@ static void update_record(uint64_t now_us)
   if (fault != 0U && r->fault_first == 0U)
   {
     r->fault_first = fault;
-    r->fault_first_object = first_bad;
+    r->fault_first_object = r->first_bad;
     r->fault_first_abort = r->fail_abort_code;
   }
   if (fault != 0U)
