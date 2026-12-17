@@ -141,14 +141,15 @@ procedure for a person with a bench CAN tool: [zlac-manual-commissioning-store](
 
 ## 9. Findings for the owner
 
-1. **The read-back poll never rests.** After the configuration the core keeps reading the whole table in a loop with no pause between
-   requests (a cycle starts when the last one ends). In Renode, with a model that answers one request per millisecond, about 1000
-   requests per second run (884 in the first second). An 8-byte standard frame is 111 bits without stuffing and at most 135 with
-   worst-case stuffing (Davis et al., Real-Time Systems 35, 2007, 47 + 8n + floor((34 + 8n - 1) / 4) bits for n data bytes); a request and
-   its answer are 222 to 270 bits, so 1000 pairs per second are **222 to 270 kbit/s, 44 to 54 % of the 500 kbit/s bus**, before the three feedback
-   TPDOs every 20 ms (about 14 kbit/s, 3 %). The 1.35 % bus-load figure of #49 does not include this. A real drive may answer more
-   slowly, which lowers the load, but nothing in the core bounds it. A pause between read-back cycles is a change in the core
-   (`co_upload_sched` / `zlac_backend`): not made here, for the advisor to decide.
+1. **The read-back poll of the core has no pause; the board sets one.** After the configuration the core keeps reading the whole table in a loop,
+   the next request starting as soon as the last one ends. Against the model, which answers one request per millisecond, that was about 1000
+   requests per second (884 in the first second). An 8-byte standard frame is 111 bits without stuffing and at most 135 with worst-case stuffing
+   (Davis et al., Real-Time Systems 35, 2007, 47 + 8n + floor((34 + 8n - 1) / 4) bits for n data bytes); a request and its answer are 222 to
+   270 bits, so 1000 pairs per second were **222 to 270 kbit/s, 44 to 54 % of the 500 kbit/s bus**, before the three feedback TPDOs every 20 ms
+   (about 14 kbit/s, 3 %). The owner's decision (17 Dec): an **optional pause between read-back requests in the backend**
+   (`oamr_zlac_config_t.readback_min_interval_us`, default 0, which is the behaviour of #95; a core addition, opt-in), set by the H723 to **10 ms**
+   (`OAMR_ZLAC_READBACK_PAUSE_US`). Measured against the model: **196 requests in 2 s of virtual time (98 per second)**, i.e. 21.8 to 26.5 kbit/s,
+   **4.4 to 5.3 % of the bus**; one pass over the 28 objects takes 280 ms. A real drive that answers more slowly can only lower this figure.
 2. **The configuration writes only while the drive's heartbeat is fresh in pre-operational.** The core refuses to write unless the drive's
    heartbeat (within 300 ms) shows pre-operational. A drive whose 1017h at power-up is 0 (no heartbeat) or longer than 300 ms **cannot be configured**:
    the boot stops with "NMT not confirmed" before anything is written. That is safe and named, but if the real ZLAC powers up with

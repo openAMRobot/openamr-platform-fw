@@ -650,9 +650,15 @@ static bool ordered_tx_ready(const oamr_zlac_backend_t *b)
 
 static void tick_readback(oamr_zlac_backend_t *b, uint64_t now_us)
 {
-    if (ordered_tx_ready(b)) {
-        oamr_co_upl_tick(&b->sched, now_us);
+    if (!ordered_tx_ready(b)) {
+        return;
     }
+    /* The pause (option, off at 0) applies to starting the next request only; a request in flight keeps its timeout and retries. */
+    if (b->cfg.readback_min_interval_us != 0u && b->sched.state == OAMR_CO_UPL_IDLE && b->sched.sent_us != 0u &&
+        now_us >= b->sched.sent_us && now_us - b->sched.sent_us < b->cfg.readback_min_interval_us) {
+        return;
+    }
+    oamr_co_upl_tick(&b->sched, now_us);
 }
 
 static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)

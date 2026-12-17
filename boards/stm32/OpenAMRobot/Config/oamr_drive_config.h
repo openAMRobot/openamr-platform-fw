@@ -81,6 +81,10 @@
  * 50 ms (no retry), a read older than 5 s is "unverified", a feedback sample older than 3 x 20 ms (the proposal of the core)
  * is stale, a feedback above 1100 r/min is implausible (the proposal of the core; the vendor limit of 60FFh is 1000). */
 #define OAMR_ZLAC_SDO_TIMEOUT_US UINT32_C(50000)
+/* Pause between two read-back requests (owner, 17 Dec: 10 ms). The poll of the core has no pause of its own: it would run at the speed of the
+ * drive's answers and, with the answers of the model (one per millisecond), take 44 to 54 % of the 500 kbit/s bus. 10 ms is 100 requests per
+ * second, 22 to 27 kbit/s, 4.4 to 5.4 %; one pass over the 28 objects takes 280 ms. */
+#define OAMR_ZLAC_READBACK_PAUSE_US UINT32_C(10000)
 #define OAMR_ZLAC_READBACK_MAX_AGE_US UINT32_C(5000000)
 #define OAMR_ZLAC_FEEDBACK_MAX_AGE_US UINT32_C(60000)
 #define OAMR_ZLAC_MAX_FEEDBACK_RPM 1100.0f

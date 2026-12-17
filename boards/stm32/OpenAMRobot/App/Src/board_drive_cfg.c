@@ -62,6 +62,7 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
   cfg->units.max_target_rpm = OAMR_ZLAC_MAX_TARGET_RPM;
   cfg->sdo_timeout_us = OAMR_ZLAC_SDO_TIMEOUT_US;
   cfg->sdo_retries = 0u;
+  cfg->readback_min_interval_us = OAMR_ZLAC_READBACK_PAUSE_US;
   cfg->readback_max_age_us = OAMR_ZLAC_READBACK_MAX_AGE_US;
   cfg->heartbeat_timeout_us = OAMR_ZLAC_HEARTBEAT_TIMEOUT_US;
   cfg->feedback_max_age_us = OAMR_ZLAC_FEEDBACK_MAX_AGE_US;

@@ -146,3 +146,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wstrict-prototypes -Wpedantic)
 endif()
 add_test(NAME test_board_drive_cfg COMMAND test_board_drive_cfg)
+
+add_executable(test_zlac_readback_pause test_zlac_readback_pause.c)
+target_include_directories(test_zlac_readback_pause PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_readback_pause PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_readback_pause PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_zlac_readback_pause COMMAND test_zlac_readback_pause)

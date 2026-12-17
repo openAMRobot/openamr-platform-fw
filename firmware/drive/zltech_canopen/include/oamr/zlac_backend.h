@@ -82,6 +82,11 @@ typedef struct {
     uint64_t sdo_timeout_us;    /* per SDO request. TODO(Evans) */
     uint8_t sdo_retries;        /* 0 is valid */
     uint64_t sdo_late_guard_us; /* needed when sdo_retries > 0 */
+    /* Optional pause of the read-back poll: the minimum time between the starts of two read-back requests. 0 (the default of a
+     * zeroed config) is the behaviour of #95: the next request starts as soon as the last one has ended, so the poll runs at the
+     * speed of the drive's answers. A value spaces the requests (a timeout and a retry of a request in flight are not delayed).
+     * Only the read-back scheduler is paced: the writes of the configuration sequence and their verifying reads are not. */
+    uint64_t readback_min_interval_us;
     uint64_t readback_max_age_us; /* a read older than this is UNVERIFIED. TODO(Evans) */
     uint64_t heartbeat_timeout_us; /* consumer timeout. TODO(Evans): D-24 proposes 300 ms */
     uint64_t feedback_max_age_us;  /* TPDO age limit. TODO(Evans): proposed 3 x 20 ms */
