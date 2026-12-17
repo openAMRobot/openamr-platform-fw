@@ -27,7 +27,7 @@ class Probe(Node):
     def __init__(self, out_path, control_path):
         super().__init__("oamr_probe")
         latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             history=HistoryPolicy.KEEP_LAST, depth=1)
+                             history=HistoryPolicy.KEEP_LAST, depth=100)  # the contract's depth is 1 for the publisher; the probe's queue is deep so that a message that the probe's executor did not take in time is not read as a loss of the controller
         reliable = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
         sensor = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
         self.out = open(out_path, "a", buffering=1)
