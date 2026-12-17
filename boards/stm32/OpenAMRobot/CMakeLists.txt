@@ -66,6 +66,31 @@ if(NOT OAMR_MICROROS_UART_BAUD MATCHES "^(115200|230400|460800|921600)$")
 endif()
 add_compile_definitions(OAMR_MICROROS_UART_BAUD_BUILD=${OAMR_MICROROS_UART_BAUD})
 
+# Settings of the ZLAC8015D boot configuration (Config/oamr_drive_config.h): the communication power-down time 2000h (ms) and the
+# two regen (brake-resistor) thresholds 2027h:03 and :04 (0.1 V). The defaults are 250 ms and the trial values 286 and 282
+# (28.6 V and 28.2 V), Alex's proposal, public ID H-06b: the final threshold values are Evans's to set. The ranges are
+# checked here and again by the compiler (#error) in oamr_drive_config.h; the range of 2027h is TODO(Evans) (the drive's V4.2
+# object description is not public), 200 to 500 only catches a value in the wrong unit.
+set(OAMR_ZLAC_COMM_LOSS_MS "250" CACHE STRING "ZLAC 2000h communication power-down time in ms (200 to 300)")
+set(OAMR_ZLAC_REGEN_3_DV "286" CACHE STRING "ZLAC 2027h:03 regen threshold in 0.1 V (H-06b trial value 286, final value is Evans's)")
+set(OAMR_ZLAC_REGEN_4_DV "282" CACHE STRING "ZLAC 2027h:04 regen threshold in 0.1 V (H-06b trial value 282, final value is Evans's)")
+foreach(setting OAMR_ZLAC_COMM_LOSS_MS OAMR_ZLAC_REGEN_3_DV OAMR_ZLAC_REGEN_4_DV)
+    if(NOT ${${setting}} MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "${setting} must be a whole number, not '${${setting}}'")
+    endif()
+endforeach()
+if(OAMR_ZLAC_COMM_LOSS_MS LESS 200 OR OAMR_ZLAC_COMM_LOSS_MS GREATER 300)
+    message(FATAL_ERROR "OAMR_ZLAC_COMM_LOSS_MS must be 200 to 300 (ms), not ${OAMR_ZLAC_COMM_LOSS_MS}")
+endif()
+foreach(setting OAMR_ZLAC_REGEN_3_DV OAMR_ZLAC_REGEN_4_DV)
+    if(${${setting}} LESS 200 OR ${${setting}} GREATER 500)
+        message(FATAL_ERROR "${setting} must be 200 to 500 (0.1 V; the range is TODO(Evans)), not '${${setting}}'")
+    endif()
+endforeach()
+add_compile_definitions(OAMR_ZLAC_COMM_LOSS_MS_BUILD=${OAMR_ZLAC_COMM_LOSS_MS}
+                        OAMR_ZLAC_REGEN_3_DV_BUILD=${OAMR_ZLAC_REGEN_3_DV}
+                        OAMR_ZLAC_REGEN_4_DV_BUILD=${OAMR_ZLAC_REGEN_4_DV})
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 
@@ -88,8 +113,11 @@ set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/board_boot.c
+    App/Src/board_can.c
     App/Src/board_clock.c
     App/Src/board_debug.c
+    App/Src/board_drive.c
+    App/Src/board_drive_cfg.c
     App/Src/board_io.c
     App/Src/board_loop.c
     App/Src/board_sense.c
@@ -105,12 +133,25 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/byte_ring.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/uart_rx.c
+    # The ZLAC8015D drive path of #95: the CANopen client pieces, the ZLAC backend with its pinned table, the units
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_cobid.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_sdo.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_sdo_download.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/co_upload_sched.c
+    ${OAMR_REPO_ROOT}/firmware/canopen/src/config_readback.c
+    ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_backend.c
+    ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_pinned_table.c
+    ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/src/zlac_telemetry.c
+    ${OAMR_REPO_ROOT}/firmware/drive_core/src/drive_units.c
 )
 
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_io.c App/Src/board_loop.c
+    App/Src/board_boot.c App/Src/board_can.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
+    App/Src/board_drive_cfg.c App/Src/board_io.c App/Src/board_loop.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
@@ -124,6 +165,10 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
     ${OAMR_REPO_ROOT}/firmware/safety_io/include
     ${OAMR_REPO_ROOT}/firmware/transport/include
+    ${OAMR_REPO_ROOT}/firmware/canopen/include
+    ${OAMR_REPO_ROOT}/firmware/drive/include
+    ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/include
+    ${OAMR_REPO_ROOT}/firmware/drive_core/include
 )
 
 # Add project symbols (macros)

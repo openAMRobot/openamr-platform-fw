@@ -123,3 +123,26 @@ add_test(NAME test_teensy_board COMMAND test_teensy_board)
 # Option B no-output trace for review (prints the adapter log; not a test).
 add_executable(zd_no_output_trace zd_no_output_trace.c)
 target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)
+
+add_library(oamr_board_drive_cfg STATIC
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_drive_cfg.c
+)
+target_include_directories(oamr_board_drive_cfg PUBLIC
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/Config
+)
+target_link_libraries(oamr_board_drive_cfg PUBLIC oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oamr_board_drive_cfg PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+
+# The board's configuration of the ZLAC backend (board_drive_cfg.c) against a simulated drive.
+add_executable(test_board_drive_cfg test_board_drive_cfg.c)
+target_include_directories(test_board_drive_cfg PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_board_drive_cfg PRIVATE oamr_board_drive_cfg)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_drive_cfg PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_drive_cfg COMMAND test_board_drive_cfg)

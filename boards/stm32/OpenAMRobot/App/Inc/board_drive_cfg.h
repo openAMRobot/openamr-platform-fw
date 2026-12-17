@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef BOARD_DRIVE_CFG_H
+#define BOARD_DRIVE_CFG_H
+
+#include "board_drive.h"
+#include "oamr/co_frame.h"
+#include "oamr/zlac_backend.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The board's configuration of the ZLAC backend (portable: no HAL, host-tested), built from Config/oamr_drive_config.h:
+ * the board entries that the pinned table (decision D-24, platform-fw #68) does not hold or that are ruled, the timing, the
+ * options (configure_drive and start_drive_nmt on: the drive is written to RAM and read back, then started, never enabled),
+ * and the frame guard of the send path.
+ */
+
+/* The board's pinned entries, for oamr_zlac_config_t.extra_pins. */
+const oamr_zlac_pin_t *board_drive_extra_pins(uint8_t *count);
+
+/* Fill a backend configuration. The hooks are the board's (CAN1 send, a clock sample, a transmit-ready test). */
+void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *send_ctx, uint64_t (*submission_us)(void *ctx),
+                          bool (*ordered_tx_ready)(void *ctx));
+
+/*
+ * What this step lets onto CAN1 (the frame guard, applied by the board before the controller sees a frame):
+ *   - NMT start remote node and enter pre-operational for the drive node only (000h, 2 bytes);
+ *   - SDO requests to the drive node (600h + node, 8 bytes): every upload, and an expedited download only to an entry of
+ *     the pinned table that has an owner value (write = true);
+ * and nothing else: never the store object 2010h (the drive's non-volatile memory), never the controlword 6040h (no CiA 402
+ * enable), never 60FFh, never an RPDO, SYNC or any other NMT command, never an extended or longer frame.
+ */
+typedef enum {
+  BOARD_DRIVE_FRAME_ALLOWED = 0,
+  BOARD_DRIVE_FRAME_BLOCKED = 1,
+  BOARD_DRIVE_FRAME_BLOCKED_STORE_2010H = 2,
+  BOARD_DRIVE_FRAME_BLOCKED_CONTROLWORD = 3
+} board_drive_frame_class_t;
+
+board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, const oamr_zlac_pin_t *pins, uint8_t n_pins,
+                                                  uint8_t node);
+
+/*
+ * The named fault of the drive path now (BOARD_DRIVE_FAULT_NONE when there is none), from the backend and the board's own
+ * counters: a configuration step that failed (by its reason), bus-off, a frame the guard refused, a full read-back cycle in
+ * which an object was aborted (the abort code is in the pin report) or not answered, a lost heartbeat.
+ * *first_index and *first_sub name the object concerned (0 when none). Portable, host-tested.
+ */
+board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *backend, bool bus_off, uint32_t tx_blocked,
+                                               uint16_t *first_index, uint8_t *first_sub, uint32_t *abort_code);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BOARD_DRIVE_CFG_H */

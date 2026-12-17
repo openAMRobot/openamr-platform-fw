@@ -1,0 +1,176 @@
+/* SPDX-License-Identifier: MIT */
+#include "board_drive.h"
+
+#include "board_can.h"
+#include "board_clock.h"
+#include "board_drive_cfg.h"
+#include "main.h"
+#include "oamr_drive_config.h"
+
+#include <string.h>
+
+board_drive_record_t board_drive_record;
+
+static oamr_zlac_backend_t zlac;
+static bool started;
+static uint32_t init_fault;
+
+static uint64_t submission_us(void *ctx)
+{
+  uint64_t t = 0U;
+
+  (void)ctx;
+  (void)board_clock_now_us(&t);
+  return t;
+}
+
+/* Every frame the backend wants to send passes the guard first (board_drive_cfg.h). */
+static bool send_guarded(void *ctx, const oamr_co_frame_t *frame)
+{
+  switch (board_drive_frame_class(frame, zlac.pins, zlac.n_pins, OAMR_ZLAC_NODE_ID))
+  {
+  case BOARD_DRIVE_FRAME_ALLOWED:
+    return board_can1_send(ctx, frame);
+  case BOARD_DRIVE_FRAME_BLOCKED_STORE_2010H:
+    board_drive_record.tx_store_2010h++;
+    break;
+  case BOARD_DRIVE_FRAME_BLOCKED_CONTROLWORD:
+    board_drive_record.tx_controlword++;
+    break;
+  case BOARD_DRIVE_FRAME_BLOCKED:
+  default:
+    break;
+  }
+  board_drive_record.tx_blocked++;
+  return false;
+}
+
+void board_drive_init(void)
+{
+  oamr_zlac_config_t cfg;
+  uint64_t now_us = 0U;
+
+  (void)board_clock_now_us(&now_us);
+  (void)memset(&board_drive_record, 0, sizeof(board_drive_record));
+  board_drive_record.magic = BOARD_DRIVE_RECORD_MAGIC;
+  board_drive_record.version = BOARD_DRIVE_RECORD_VERSION;
+  board_drive_record.node_id = OAMR_ZLAC_NODE_ID;
+  board_drive_record.comm_loss_ms = OAMR_ZLAC_COMM_LOSS_MS;
+  board_drive_record.heartbeat_period_ms = OAMR_ZLAC_HEARTBEAT_PERIOD_MS;
+  board_drive_record.regen_3_dv = OAMR_ZLAC_REGEN_3_DV;
+  board_drive_record.regen_4_dv = OAMR_ZLAC_REGEN_4_DV;
+  board_drive_record.rulings_approved = (uint32_t)OAMR_ZLAC_RULINGS_APPROVED;
+  board_drive_record.state = (uint32_t)BOARD_DRIVE_STATE_STARTING;
+  board_drive_record.nmt_state = 0xFFU;
+
+  board_drive_cfg_fill(&cfg, send_guarded, NULL, submission_us, board_can1_tx_ready);
+  if (oamr_zlac_backend_ops.init(&zlac, &cfg, now_us) != OAMR_STATUS_OK)
+  {
+    init_fault = (uint32_t)BOARD_DRIVE_FAULT_BACKEND_INIT;
+  }
+  else if (!board_can1_start())
+  {
+    init_fault = (uint32_t)BOARD_DRIVE_FAULT_CAN_START;
+  }
+  else if (oamr_zlac_backend_ops.configure(&zlac, now_us) != OAMR_STATUS_OK)
+  {
+    init_fault = (uint32_t)BOARD_DRIVE_FAULT_BACKEND_INIT;
+  }
+  else
+  {
+    started = true;
+  }
+}
+
+static void update_record(uint64_t now_us)
+{
+  board_drive_record_t *r = &board_drive_record;
+  oamr_drive_backend_state_t st;
+  uint32_t fault;
+  uint16_t bad_index = 0U;
+  uint8_t bad_sub = 0U;
+  uint32_t abort_code = 0U;
+
+  r->polls++;
+  if (started && oamr_zlac_backend_ops.read_state(&zlac, now_us, &st) == OAMR_STATUS_OK)
+  {
+    r->readback = (uint32_t)st.readback;
+    r->heartbeat_class = (uint32_t)st.heartbeat_class;
+    r->nmt_state = st.nmt_state;
+    r->first_bad = ((uint32_t)st.readback_first_index << 8) | (uint32_t)st.readback_first_subindex;
+  }
+  r->cfg_phase = (uint32_t)zlac.cfgseq.phase;
+  r->fail_reason = zlac.cfgseq.fail_reason;
+  r->fail_read_value = zlac.cfgseq.fail_read_value;
+  fault = (init_fault != 0U) ? init_fault
+                             : (uint32_t)board_drive_classify_fault(&zlac, can1_stats.bus_off != 0U, r->tx_blocked, &bad_index,
+                                                                    &bad_sub, &abort_code);
+  if (fault != 0U && (bad_index != 0U || bad_sub != 0U))
+  {
+    r->first_bad = ((uint32_t)bad_index << 8) | (uint32_t)bad_sub;
+    r->fail_abort_code = abort_code;
+  }
+  r->sdo_requests = zlac.sdo_requests_sent;
+  r->downloads_sent = zlac.cfgseq.downloads_sent;
+  r->downloads_ok = zlac.cfgseq.downloads_ok;
+  r->verify_ok = zlac.cfgseq.verify_ok;
+  r->nmt_start_sent = zlac.cfgseq.nmt_start_sent;
+  r->nmt_preop_sent = zlac.cfgseq.nmt_preop_sent;
+  r->frames_sent = zlac.frames_sent;
+
+  r->fault = fault;
+  if (fault != 0U && r->fault_first == 0U)
+  {
+    r->fault_first = fault;
+  }
+  if (fault != 0U)
+  {
+    r->state = (uint32_t)BOARD_DRIVE_STATE_FAULT;
+  }
+  else if (started && zlac.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL && zlac.readback == OAMR_DRIVE_READBACK_MATCH &&
+           zlac.hb_class == OAMR_CO_HB_ALIVE)
+  {
+    r->state = (uint32_t)BOARD_DRIVE_STATE_CONFIGURED_DISABLED;
+  }
+  else
+  {
+    r->state = started ? (uint32_t)BOARD_DRIVE_STATE_CONFIGURING : (uint32_t)BOARD_DRIVE_STATE_STARTING;
+  }
+  r->enable_refused = BOARD_DRIVE_REFUSED_NO_ENABLE_YET;
+  if (r->rulings_approved == 0U)
+  {
+    r->enable_refused |= BOARD_DRIVE_REFUSED_RULINGS_OPEN;
+  }
+  if (r->state != (uint32_t)BOARD_DRIVE_STATE_CONFIGURED_DISABLED)
+  {
+    r->enable_refused |= BOARD_DRIVE_REFUSED_NOT_CONFIGURED;
+  }
+  if (fault != 0U)
+  {
+    r->enable_refused |= BOARD_DRIVE_REFUSED_FAULT;
+  }
+}
+
+void board_drive_poll(uint64_t now_us)
+{
+  if (started)
+  {
+    oamr_co_frame_t frame;
+    uint64_t rx_us = 0U;
+    oamr_drive_fault_report_t report;
+
+    board_can1_poll_state();
+    while (board_can1_pop(&frame, &rx_us))
+    {
+      (void)oamr_zlac_backend_on_frame(&zlac, &frame, (rx_us > now_us) ? now_us : rx_us);
+    }
+    oamr_zlac_backend_set_bus_off(&zlac, can1_stats.bus_off != 0U, now_us);
+    oamr_zlac_backend_set_transport_health(&zlac, false, can1_stats.error_passive != 0U, false);
+    (void)oamr_zlac_backend_ops.poll(&zlac, now_us);
+    while (oamr_zlac_backend_ops.pop_fault(&zlac, &report))
+    {
+      board_drive_record.fault_events++;
+    }
+  }
+  update_record(now_us);
+}

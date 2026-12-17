@@ -25,6 +25,10 @@ ${USART3_BASE}           ${0x40004800}
 ${UART9_BASE}            ${0x40011800}
 ${USART_BRR_OFFSET}      ${0x0C}
 ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
+# The CMake cache variables OAMR_ZLAC_COMM_LOSS_MS, OAMR_ZLAC_REGEN_3_DV and OAMR_ZLAC_REGEN_4_DV of the build under test (empty = defaults).
+${ZLAC_COMM_LOSS}        %{OAMR_ZLAC_COMM_LOSS_MS=}
+${ZLAC_REGEN_3}          %{OAMR_ZLAC_REGEN_3_DV=}
+${ZLAC_REGEN_4}          %{OAMR_ZLAC_REGEN_4_DV=}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
 # Renode 1.17.1's RCC model (STM32H7_RCC.cs) computes PLL1 P from DIVM, DIVN and DIVP only: PLL1FRACEN and FRACN1 are
@@ -78,12 +82,36 @@ ${DEB_UNKNOWN}              0
 ${DEB_LOW}                  1
 ${DEB_HIGH}                 2
 
+# board_drive_record_t (App/Inc/board_drive.h) as board_drive.c holds the boot record of the ZLAC drive path in the symbol
+# board_drive_record: 32 words of 32 bits, 128 bytes; the offset of each field is 4 x its position in the struct.
+${DRIVE_RECORD_SIZE}    128
+&{DRIVE_AT}             magic=0    version=4    node_id=8    comm_loss_ms=12    heartbeat_period_ms=16    regen_3_dv=20    regen_4_dv=24
+...                     rulings_approved=28    state=32    fault=36    fault_first=40    cfg_phase=44    readback=48    first_bad=52
+...                     fail_reason=56    fail_abort_code=60    fail_read_value=64    heartbeat_class=68    nmt_state=72
+...                     sdo_requests=76    downloads_sent=80    downloads_ok=84    verify_ok=88    nmt_start_sent=92    nmt_preop_sent=96
+...                     frames_sent=100    tx_blocked=104    tx_store_2010h=108    tx_controlword=112    enable_refused=116    polls=120
+...                     fault_events=124
+# board_can_stats_t (App/Inc/board_can.h) in the symbol can1_stats: started 0, rx_frames 4, rx_queued 8, rx_dropped 12, rx_rejected 16,
+# tx_ok 20, tx_full 24, tx_error 28, bus_off 32, error_passive 36, tx_error_counter 40, rx_error_counter 44; 48 bytes.
+${CAN_STATS_SIZE}       48
+&{CAN_AT}               started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
+...                     bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44
+# board_drive_state_t and board_drive_fault_t (board_drive.h).
+${STATE_CONFIGURING}    1
+${STATE_CONFIGURED}     2
+${STATE_FAULT}          3
+${FAULT_SDO_TIMEOUT}    4
+# SDO request identifier to node 1 (0x600 + 1), upload request command byte.
+${SDO_REQUEST_ID}       ${0x601}
+${SDO_UPLOAD}           ${0x40}
+
 *** Keywords ***
 Prepare Board
     Setup
     File Should Exist    ${ELF}
     ${result}=    Run Process    python3    ${REPO}/tools/renode/gen_board_vars.py    --repo    ${REPO}
-    ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --microros-baud    ${MICROROS_BAUD}    --elf    ${ELF}    --out    ${OUT}
+    ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --microros-baud    ${MICROROS_BAUD}
+    ...    --zlac-comm-loss    ${ZLAC_COMM_LOSS}    --zlac-regen-3    ${ZLAC_REGEN_3}    --zlac-regen-4    ${ZLAC_REGEN_4}    --elf    ${ELF}    --out    ${OUT}
     Log    ${result.stdout}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     ${json}=    Get File    ${OUT}/board.json
@@ -101,6 +129,10 @@ Prepare Board
     ...    msg=oamr_debounce_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['edge_count']['size']}    ${{ 4 * len($board['inputs']) }}
     ...    msg=edge_count is not one 32-bit counter per input of the board table
+    Should Be Equal As Integers    ${board['symbols']['board_drive_record']['size']}    ${DRIVE_RECORD_SIZE}
+    ...    msg=board_drive_record_t has changed size: the tests read its fields by offset
+    Should Be Equal As Integers    ${board['symbols']['can1_stats']['size']}    ${CAN_STATS_SIZE}
+    ...    msg=board_can_stats_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
     ...    msg=board_sense_t has changed size: the tests read its fields by offset
 
@@ -151,6 +183,32 @@ Read Byte
     ${out}=    Execute Command    sysbus ReadByte ${address}
     ${value}=    Evaluate    int($out.strip(), 16)
     RETURN    ${value}
+
+Drive Record
+    [Documentation]    A field of the boot record of the ZLAC drive path (symbol board_drive_record).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    board_drive_record
+    ${value}=    Read Word    ${{ ${base} + ${DRIVE_AT}[${field}] }}
+    RETURN    ${value}
+
+Drive Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Drive Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_drive_record.${field}
+
+Can1 Stat
+    [Documentation]    A counter of the FDCAN1 port (symbol can1_stats).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    can1_stats
+    ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
+    RETURN    ${value}
+
+Frames On A Bus
+    [Documentation]    The frames a monitor saw, as (identifier, data bytes) pairs, from its history (the history holds the first 4096 characters).
+    [Arguments]    ${monitor}
+    ${history}=    Execute Command    ${monitor} History
+    ${frames}=    Evaluate    [(int(i), [int(b, 16) for b in d.split(',')]) for d, i in re.findall(r'Data=\\[([^\\]]*)\\].*?Id=(\\d+)', $history)]    modules=re
+    RETURN    ${frames}
 
 Debouncer Field
     [Documentation]    A 32-bit field of the Y32 debouncer (symbol debouncer) at a byte offset.
@@ -405,22 +463,84 @@ IWDG1 Runs With The 100 Millisecond Setting
     Should Be True    30 <= ${ticks} <= 55    uwTick is ${ticks} 50 ms after the watchdog reset: the image did not boot again
     Reserved Outputs Never Went High
 
-No FDCAN Frame Is Sent At Boot
-    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub: nothing is transmitted from
-    ...    reset through init and one second of main loop. A frame sent by another node is counted
-    ...    (control), so silence is not a monitor that sees nothing.
+Only FDCAN1 Is Active At Boot
+    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN2 and FDCAN3 are initialised and never
+    ...    started: nothing is transmitted on them from reset through init and one second of main loop. FDCAN1 is the ZLAC8015D bus: the
+    ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects,
+    ...    and every frame the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). A frame
+    ...    sent by another node is counted (control), so silence is not a monitor that sees nothing.
     Run To Main Loop
     Run For    1.0
-    FOR    ${bus}    IN    can1mon    can2mon    can3mon
+    FOR    ${bus}    IN    can2mon    can3mon
         ${frames}=    Monitor Number    ${bus} FrameCount
         Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame at boot
     END
-    Create CAN Tester    can1hub
+    ${sent}=    Can1 Stat    tx_ok
+    ${full}=    Can1 Stat    tx_full
+    ${failed}=    Can1 Stat    tx_error
+    ${seen}=    Monitor Number    can1mon FrameCount
+    Should Be True    ${sent} >= 1    FDCAN1 sent nothing: the boot read of the drive did not start
+    Should Be Equal As Integers    ${seen}    ${sent}    the monitor and the firmware disagree on the frames of FDCAN1
+    Should Be Equal As Integers    ${full}    0
+    Should Be Equal As Integers    ${failed}    0
+    ${frames}=    Frames On A Bus    can1mon
+    Should Be True    len(${frames}) >= 1
+    FOR    ${frame}    IN    @{frames}
+        Should Be Equal As Integers    ${frame}[0]    ${SDO_REQUEST_ID}    a frame that is not for the drive's SDO channel
+        Should Be Equal As Integers    ${frame}[1][0]    ${SDO_UPLOAD}    a frame that is not an upload request
+    END
+    Create CAN Tester    can2hub
     Send ISOTP Message    0x123    0x456    010203
-    ${control}=    Monitor Number    can1mon FrameCount
+    ${control}=    Monitor Number    can2mon FrameCount
     Should Be True    ${control} >= 1    the monitor did not see a frame that another node sent
-    ${other}=    Monitor Number    can2mon FrameCount
+    ${other}=    Monitor Number    can3mon FrameCount
     Should Be Equal As Integers    ${other}    0
+
+The Drive Boot Record Holds The Settings In Use
+    [Documentation]    The record of the ZLAC drive path (board_drive_record, readable by symbol) shows the settings the image was built
+    ...    with: the node, 2000h (ms), the drive heartbeat period (ms), the regen thresholds 2027h:03 and :04 (0.1 V), and that the
+    ...    rulings are open. The expected numbers are the ones of the build's own header (board.json), so a CMake setting that does
+    ...    not reach the image fails here.
+    Run To Main Loop
+    Drive Record Should Be    magic    ${0x5A4C4143}
+    Drive Record Should Be    version    1
+    Drive Record Should Be    node_id    ${BOARD['zlac_node_id']}
+    Drive Record Should Be    comm_loss_ms    ${BOARD['zlac_comm_loss_ms']}
+    Drive Record Should Be    heartbeat_period_ms    ${BOARD['zlac_heartbeat_period_ms']}
+    Drive Record Should Be    regen_3_dv    ${BOARD['zlac_regen_3_dv']}
+    Drive Record Should Be    regen_4_dv    ${BOARD['zlac_regen_4_dv']}
+    Drive Record Should Be    rulings_approved    ${BOARD['zlac_rulings_approved']}
+    Should Be True    200 <= ${BOARD['zlac_comm_loss_ms']} <= 300
+    IF    '${ZLAC_COMM_LOSS}' != ''
+        Drive Record Should Be    comm_loss_ms    ${ZLAC_COMM_LOSS}
+    END
+    IF    '${ZLAC_REGEN_3}' != ''
+        Drive Record Should Be    regen_3_dv    ${ZLAC_REGEN_3}
+    END
+    IF    '${ZLAC_REGEN_4}' != ''
+        Drive Record Should Be    regen_4_dv    ${ZLAC_REGEN_4}
+    END
+
+A Drive That Does Not Answer Is Named And Never Enabled
+    [Documentation]    No drive on CAN1: the boot read of the pinned objects times out, the record names the fault (SDO timeout, the first
+    ...    object that was not answered) and the drive stays disabled: nothing was written to it (no download, no NMT command), no
+    ...    controlword and no store (2010h) was ever attempted, and the enable is refused for four reasons (rulings open, not
+    ...    configured, a fault, and part B's enable not built).
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SDO_TIMEOUT}
+    Drive Record Should Be    fault_first    ${FAULT_SDO_TIMEOUT}
+    ${bad}=    Drive Record    first_bad
+    Should Be True    ${bad} != 0    the fault names no object
+    Drive Record Should Be    enable_refused    ${0x0F}
+    FOR    ${field}    IN    downloads_sent    downloads_ok    verify_ok    nmt_start_sent    nmt_preop_sent    tx_blocked    tx_store_2010h    tx_controlword
+        Drive Record Should Be    ${field}    0
+    END
+    ${requests}=    Drive Record    sdo_requests
+    Should Be True    ${requests} >= 1
+    ${received}=    Can1 Stat    rx_frames
+    Should Be Equal As Integers    ${received}    0
 
 IMU INT1 Edges Are Counted By EXTI
     [Documentation]    The test drives PG12 (IMU INT1, the only discrete input left since Architecture E removed the

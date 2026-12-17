@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -46,6 +47,23 @@ class BoardVars(unittest.TestCase):
         self.assertEqual((b["microros_instance"], b["microros_baud"], b["uart_kernel_hz"]), ("UART9", 921600, 48000000))
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", microros_baud="57600")
+
+    def test_zlac_settings_follow_the_build(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual((b["zlac_node_id"], b["zlac_comm_loss_ms"], b["zlac_heartbeat_period_ms"]), (1, 250, 100))
+        self.assertEqual((b["zlac_regen_3_dv"], b["zlac_regen_4_dv"], b["zlac_heartbeat_timeout_us"]), (286, 282, 300000))
+        self.assertEqual(b["zlac_rulings_approved"], 0)
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", zlac_comm_loss="200", zlac_regen_3="300", zlac_regen_4="295"))
+        self.assertEqual((b["zlac_comm_loss_ms"], b["zlac_regen_3_dv"], b["zlac_regen_4_dv"]), (200, 300, 295))
+        # Out of range or not a number: refused by the header (compile error) or by the tool.
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", zlac_comm_loss="301")
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", zlac_regen_3="199")
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", zlac_regen_4="501")
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", zlac_regen_4="28v")
 
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):

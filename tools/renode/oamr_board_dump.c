@@ -6,6 +6,7 @@
  */
 #include "oamr_board_config.h"
 #include "oamr_board_pins.h"
+#include "oamr_drive_config.h"
 
 #include <stdio.h>
 
@@ -18,6 +19,14 @@ int main(void)
     (void)printf("microros_uart=%s\n", OAMR_MICROROS_UART_LABEL);
     (void)printf("microros_instance=%s\n", OAMR_MICROROS_UART_INSTANCE_NAME);
     (void)printf("microros_baud=%lu\n", (unsigned long)OAMR_MICROROS_UART_BAUD);
+    (void)printf("zlac_node_id=%lu\n", (unsigned long)OAMR_ZLAC_NODE_ID);
+    (void)printf("zlac_comm_loss_ms=%lu\n", (unsigned long)OAMR_ZLAC_COMM_LOSS_MS);
+    (void)printf("zlac_heartbeat_period_ms=%lu\n", (unsigned long)OAMR_ZLAC_HEARTBEAT_PERIOD_MS);
+    (void)printf("zlac_heartbeat_timeout_us=%lu\n", (unsigned long)OAMR_ZLAC_HEARTBEAT_TIMEOUT_US);
+    (void)printf("zlac_regen_3_dv=%lu\n", (unsigned long)OAMR_ZLAC_REGEN_3_DV);
+    (void)printf("zlac_regen_4_dv=%lu\n", (unsigned long)OAMR_ZLAC_REGEN_4_DV);
+    (void)printf("zlac_rulings_approved=%lu\n", (unsigned long)OAMR_ZLAC_RULINGS_APPROVED);
+    (void)printf("zlac_sdo_timeout_us=%lu\n", (unsigned long)OAMR_ZLAC_SDO_TIMEOUT_US);
     (void)printf("hse_hz=%lu\n", (unsigned long)OAMR_HSE_HZ);
     (void)printf("hse_bypass=%lu\n", (unsigned long)OAMR_HSE_BYPASS);
     (void)printf("pll1=%lu,%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,

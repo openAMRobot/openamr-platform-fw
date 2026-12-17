@@ -79,10 +79,13 @@ jobs:
           cmake --build --preset Release-Robot
           arm-none-eabi-size build/Release-Robot/OpenAMRobot.elf
 
-      - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud)
+      # This image also takes non-default ZLAC settings (the CMake cache variables of Config/oamr_drive_config.h), so that the
+      # boot-record test proves that a build setting reaches the image: 2000h 200 ms, regen thresholds 300 and 295 (0.1 V).
+      # The numbers are test values inside the allowed ranges, not recommendations.
+      - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud, non-default ZLAC settings)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release-Robot-921600
+          cmake --preset Release-Robot-921600 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295
           cmake --build --preset Release-Robot-921600
           arm-none-eabi-size build/Release-Robot-921600/OpenAMRobot.elf
 
@@ -191,6 +194,9 @@ jobs:
             echo "OAMR_HSE_SOURCE="
             echo "OAMR_MICROROS_UART=ROBOT"
             echo "OAMR_MICROROS_UART_BAUD=921600"
+            echo "OAMR_ZLAC_COMM_LOSS_MS=200"
+            echo "OAMR_ZLAC_REGEN_3_DV=300"
+            echo "OAMR_ZLAC_REGEN_4_DV=295"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/board"
           } >> "$GITHUB_ENV"
 

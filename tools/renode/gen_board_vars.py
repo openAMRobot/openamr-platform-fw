@@ -37,7 +37,8 @@ INCLUDE_DIRS = (
 )
 
 
-def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_baud=""):
+def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_baud="", zlac_comm_loss="", zlac_regen_3="",
+                       zlac_regen_4=""):
     """Compile and run oamr_board_dump.c, return its stdout."""
     if hse_source not in HSE_SOURCES:
         raise ValueError("hse_source must be one of %r, not %r" % (HSE_SOURCES, hse_source))
@@ -45,6 +46,9 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
         raise ValueError("microros_baud must be one of %r, not %r" % (MICROROS_BAUDS, microros_baud))
     if microros_uart not in MICROROS_UARTS:
         raise ValueError("microros_uart must be one of %r, not %r" % (MICROROS_UARTS, microros_uart))
+    for name, value in (("zlac_comm_loss", zlac_comm_loss), ("zlac_regen_3", zlac_regen_3), ("zlac_regen_4", zlac_regen_4)):
+        if value and not value.isdigit():
+            raise ValueError("%s must be a whole number, not %r" % (name, value))
     cc = cc or os.environ.get("CC", "cc")
     src = os.path.join(repo, "tools", "renode", "oamr_board_dump.c")
     with tempfile.TemporaryDirectory() as tmp:
@@ -58,6 +62,11 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
             cmd.append("-DOAMR_MICROROS_UART=OAMR_MICROROS_UART_" + microros_uart)
         if microros_baud:
             cmd.append("-DOAMR_MICROROS_UART_BAUD_BUILD=" + microros_baud)
+        # The same CMake cache variables the firmware build takes (OAMR_ZLAC_*), as the compile definitions they become.
+        for macro, value in (("OAMR_ZLAC_COMM_LOSS_MS_BUILD", zlac_comm_loss), ("OAMR_ZLAC_REGEN_3_DV_BUILD", zlac_regen_3),
+                             ("OAMR_ZLAC_REGEN_4_DV_BUILD", zlac_regen_4)):
+            if value:
+                cmd.append("-D%s=%s" % (macro, value))
         subprocess.run(cmd, check=True)
         return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
 
@@ -147,17 +156,21 @@ def main(argv=None):
     ap.add_argument("--microros-baud", default=os.environ.get("OAMR_MICROROS_UART_BAUD", ""), choices=MICROROS_BAUDS,
                     help="the CMake cache variable OAMR_MICROROS_UART_BAUD of the firmware build (empty = 115200)")
     ap.add_argument("--elf", help="add the sizes of the symbols the tests read")
+    ap.add_argument("--zlac-comm-loss", default="", help="OAMR_ZLAC_COMM_LOSS_MS of the build under test (empty = default)")
+    ap.add_argument("--zlac-regen-3", default="", help="OAMR_ZLAC_REGEN_3_DV of the build under test (empty = default)")
+    ap.add_argument("--zlac-regen-4", default="", help="OAMR_ZLAC_REGEN_4_DV of the build under test (empty = default)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
     board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart,
-                                                         microros_baud=args.microros_baud))
+                                                         microros_baud=args.microros_baud, zlac_comm_loss=args.zlac_comm_loss,
+                                                         zlac_regen_3=args.zlac_regen_3, zlac_regen_4=args.zlac_regen_4))
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
-                                                                           "uwTick", "SystemCoreClock")}
+                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

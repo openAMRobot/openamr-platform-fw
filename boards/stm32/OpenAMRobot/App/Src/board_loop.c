@@ -3,6 +3,7 @@
 
 #include "board_clock.h"
 #include "board_debug.h"
+#include "board_drive.h"
 #include "board_io.h"
 #include "board_sense.h"
 #include "board_transport.h"
@@ -21,6 +22,7 @@ void board_loop_init(void)
   oamr_loop_gate_init(&gate, OAMR_LOOP_REQUIRED_CHECKS);
   board_io_init();
   board_transport_init();
+  board_drive_init();
   last_epoch = board_clock_epoch();
 }
 
@@ -56,6 +58,7 @@ void board_loop_pass(void)
       sense_taken = true;
     }
     sense_ok = board_sense_fresh(now_us);
+    board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record; not a loop-gate check */
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
