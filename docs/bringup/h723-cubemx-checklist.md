@@ -238,3 +238,11 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 | `FDCAN1_IT0_IRQn` stays enabled at 5, 0 (the receive interrupt of `board_can.c`); `FDCAN1_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan1)`, which calls the strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c` | section 1, "NVIC" |
 | Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS`: the receive callback is the weak-symbol override | section 2, "Other files" |
 | FDCAN2 and FDCAN3 stay initialised and never started (no filter, no notification) | section 1 |
+
+## 7. Items added in Phase 2, step 2.4 (the micro-ROS client)
+
+| # | Item | Where |
+|---|---|---|
+| 7.1 | The linker script `STM32H723xG_flash.ld` has a `.noinit (NOLOAD)` section after `.bss` in DTCMRAM (`*(.noinit .noinit.*)`), for the boot counter of `board_base_status.c`. CubeMX regenerates the script without it: put it back (the boot identity would otherwise be the power-up hash after every reset, and the build would still link) | section 5 of micro-ros-status.md |
+| 7.2 | `_Min_Heap_Size` is 0x8000 in the linker script and `ProjectManager.HeapSize=0x8000` in the `.ioc` (they were 0x200): the micro-ROS client allocates its session from the newlib heap. A regeneration that restores 0x200 does not break the link but leaves the check out | same |
+| 7.3 | `USART3_IRQn` and `UART9_IRQn` stay enabled (NVIC); the handlers call `board_transport_uart_irq()`, which now also feeds the transmit register from a ring (TXE interrupt). A regeneration must not add a transmit callback or DMA for these UARTs | section 1 "NVIC" |

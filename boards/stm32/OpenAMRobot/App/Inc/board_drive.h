@@ -125,6 +125,9 @@ extern board_drive_record_t board_drive_record;
 /* The boot configuration is finished and the drive path has no fault: the drive is started and read back (what the supervisor asks before it enables). */
 bool board_drive_configured(void);
 
+/* The named fault of the drive path now (board_drive_fault_t, 0 = none). */
+uint32_t board_drive_fault(void);
+
 /* After the clock and FDCAN1 init; starts the bus and the configuration. */
 void board_drive_init(void);
 

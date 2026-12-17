@@ -2,6 +2,7 @@
 #include "board_transport.h"
 
 #include "main.h"
+#include "oamr_base_config.h"
 #include "oamr_board_config.h"
 
 /* The UART behind the adapter, from OAMR_MICROROS_UART (oamr_board_config.h): USART3 on the bench (huart3 from
@@ -25,6 +26,12 @@ _Static_assert(OAMR_UART_ICR_PECF == USART_ICR_PECF && OAMR_UART_ICR_FECF == USA
 
 static uint8_t rx_storage[OAMR_TRANSPORT_RX_RING_BYTES];
 static oamr_uart_rx_t uart_rx;
+
+_Static_assert(OAMR_UROS_TX_RING_BYTES >= 2U && (OAMR_UROS_TX_RING_BYTES & (OAMR_UROS_TX_RING_BYTES - 1U)) == 0U, "the transmit ring is a power of two");
+static uint8_t tx_storage[OAMR_UROS_TX_RING_BYTES];
+static oamr_byte_ring_t tx_ring;
+static volatile uint32_t tx_sent;
+static uint32_t tx_refused;
 
 static uint32_t transport_read(void *ctx, uint8_t *dst, uint32_t max)
 {
@@ -121,6 +128,10 @@ void board_transport_init(void)
   /* Drop whatever the receiver holds from before the interrupt was on, then enable the RXNE (RXFNE) interrupt
    * (USART_CR1.RXNEIE_RXFNEIE) and the error interrupt (USART_CR3.EIE), so that an overrun without a received byte
    * still reaches the handler. USART_ICR and USART_RQR are written, not read-modified. */
+  if (!oamr_byte_ring_init(&tx_ring, tx_storage, (uint32_t)sizeof(tx_storage)))
+  {
+    Error_Handler();
+  }
   OAMR_TRANSPORT_USART->ICR = USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF;
   OAMR_TRANSPORT_USART->RQR = USART_RQR_RXFRQ;
   SET_BIT(OAMR_TRANSPORT_USART->CR3, USART_CR3_EIE);
@@ -142,6 +153,55 @@ void board_transport_uart_irq(void)
   {
     OAMR_TRANSPORT_USART->ICR = clear;
   }
+  if ((OAMR_TRANSPORT_USART->CR1 & USART_CR1_TXEIE_TXFNFIE) != 0U && (isr & USART_ISR_TXE_TXFNF) != 0U)
+  {
+    uint8_t out;
+
+    if (oamr_byte_ring_get(&tx_ring, &out))
+    {
+      OAMR_TRANSPORT_USART->TDR = out;
+      tx_sent++;
+    }
+    else
+    {
+      CLEAR_BIT(OAMR_TRANSPORT_USART->CR1, USART_CR1_TXEIE_TXFNFIE); /* nothing left: the interrupt would fire for ever */
+    }
+  }
+}
+
+uint32_t board_transport_tx_write(const uint8_t *src, uint32_t len)
+{
+  uint32_t taken;
+
+  if (src == NULL || len == 0U)
+  {
+    return 0U;
+  }
+  taken = oamr_byte_ring_write(&tx_ring, src, len);
+  if (taken < len)
+  {
+    tx_refused += len - taken;
+  }
+  if (taken != 0U)
+  {
+    SET_BIT(OAMR_TRANSPORT_USART->CR1, USART_CR1_TXEIE_TXFNFIE);
+  }
+  return taken;
+}
+
+uint32_t board_transport_tx_bytes(void)
+{
+  return tx_sent;
+}
+
+uint32_t board_transport_tx_refused(void)
+{
+  return tx_refused;
+}
+
+uint32_t board_transport_rx_bytes(void)
+{
+  return uart_rx.received;
 }
 
 const oamr_byte_transport_t *board_transport_get(void)

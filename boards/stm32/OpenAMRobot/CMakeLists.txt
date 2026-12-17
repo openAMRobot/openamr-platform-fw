@@ -121,6 +121,17 @@ oamr_optional_setting(OAMR_ENABLE_STEP_TIMEOUT_MS "Time the drive has per step o
 oamr_optional_setting(OAMR_RAMP_MAX_MS "Longest controlled stop before the drive is disabled, ms (default 500, TODO(Evans))")
 oamr_optional_setting(OAMR_DISABLE_RETRY_MS "The disable controlword is repeated after this many ms (default 100, TODO(Evans))")
 oamr_optional_setting(OAMR_ZLAC_RULINGS_APPROVED "1 only after the owner has ruled on 2026h:03, 2030h:02, 2030h:07 and 2030h:08 (default 0: the enable is refused)")
+# Step 2.4: base_stopped (provisional), see Config/oamr_base_config.h.
+oamr_optional_setting(OAMR_BASE_STOPPED_RPM_X100 "base_stopped: both wheels below this speed, hundredths of a r/min (default 100)")
+oamr_optional_setting(OAMR_BASE_STOPPED_HOLD_MS "base_stopped: for this long, ms (default 500)")
+# The micro-ROS client is built only when libmicroros is given (tools/uros/build_libmicroros.sh makes it: libmicroros.a and include/).
+set(OAMR_MICROROS_LIB_DIR "" CACHE PATH "Directory of libmicroros (libmicroros.a and include/); empty = an image without the micro-ROS client")
+# The firmware version of BaseStatus: the commit of the tree.
+execute_process(COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short=12 HEAD OUTPUT_VARIABLE OAMR_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE OAMR_GIT_RESULT)
+if(NOT OAMR_GIT_RESULT EQUAL 0 OR "${OAMR_GIT_SHA}" STREQUAL "")
+    set(OAMR_GIT_SHA "unknown")
+endif()
+add_compile_definitions(OAMR_FIRMWARE_VERSION_BUILD="${OAMR_GIT_SHA}")
 oamr_optional_setting(OAMR_BRINGUP_TEST_VALUES "1: settings without a recorded value take TEST values (bench and Renode only; default 0)")
 
 # Create an executable object type
@@ -144,6 +155,7 @@ set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    App/Src/board_base_status.c
     App/Src/board_boot.c
     App/Src/board_can.c
     App/Src/board_clock.c
@@ -156,6 +168,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_motion.c
     App/Src/board_sense.c
     App/Src/board_transport.c
+    App/Src/board_uros.c
     App/Src/board_watchdog.c
     App/Src/stm32h7_reset_flags.c
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
@@ -186,13 +199,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive_core/src/drive_control.c
     ${OAMR_REPO_ROOT}/firmware/motion_safety/src/host_if.c
     ${OAMR_REPO_ROOT}/firmware/motion_safety/src/motion_supervisor.c
+    # Step 2.4: the content of the two status topics
+    ${OAMR_REPO_ROOT}/firmware/base_status/src/base_status.c
 )
 
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
     App/Src/board_boot.c App/Src/board_can.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
-    App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_loop.c App/Src/board_motion.c
+    App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_loop.c App/Src/board_motion.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
@@ -211,7 +226,18 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/include
     ${OAMR_REPO_ROOT}/firmware/drive_core/include
     ${OAMR_REPO_ROOT}/firmware/motion_safety/include
+    ${OAMR_REPO_ROOT}/firmware/base_status/include
 )
+
+# The micro-ROS client (step 2.4): libmicroros from tools/uros/build_libmicroros.sh. The ROS headers are third-party code: board_uros.c is built with warnings on, not as errors.
+if(NOT "${OAMR_MICROROS_LIB_DIR}" STREQUAL "")
+    if(NOT EXISTS "${OAMR_MICROROS_LIB_DIR}/libmicroros.a")
+        message(FATAL_ERROR "OAMR_MICROROS_LIB_DIR has no libmicroros.a: ${OAMR_MICROROS_LIB_DIR}")
+    endif()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OAMR_MICROROS_ENABLED=1)
+    target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${OAMR_MICROROS_LIB_DIR}/include)
+    target_link_libraries(${CMAKE_PROJECT_NAME} ${OAMR_MICROROS_LIB_DIR}/libmicroros.a m)
+endif()
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

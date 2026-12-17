@@ -194,6 +194,28 @@ PDO objects (strict, switchable), the answer latency, 2000h counted from any fra
 In CI the image Release-Robot-921600 is built with non-default ZLAC settings; the other three images use the defaults. Reading the model's counters
 from a test needs no firmware symbol.
 
+## Step 2.4: the micro-ROS client against a real agent
+
+Three more images link libmicroros (built by the workflow `firmware-microros-lib.yml`, see [tools/uros/README.md](../../tools/uros/README.md)): Release-Robot-Uros (UART9 at 115200), Release-Robot-921600-Uros, and Debug-Robot-Uros (for the
+hang test). They run only the tests tagged `uros` (every other test is skipped there: the client owns the receive path of the UART, so the UART tests do not apply); the other images skip the `uros` tests.
+
+The test (`OAMR_UROS=1` in the environment) connects the UART of the image to a pseudo-terminal (`emulation CreateUartPtyTerminal` and `connector Connect sysbus.uart9`), starts the **real** micro-ROS agent of
+ROS 2 Jazzy on it (`ros2 run micro_ros_agent micro_ros_agent serial --dev ... -b <baud>`) and a ROS 2 node (`tools/uros/ros_probe.py`) that subscribes `/base/status` and `/base/aux_status` with the QoS of the publisher and
+publishes `/cmd_vel`, `/base/host_heartbeat` and `/base/enable_request` as a control file says. The agent and the node run in real time, the firmware in virtual time: the keyword `Uros Run` advances virtual time
+in steps of 0.05 s with a pause of the wall clock between them, so that a reply of the agent that takes a few milliseconds does not look like a hundred milliseconds to the firmware. Rates and gaps are
+measured on the controller's own time base (`monotonic_us` of the messages), not on the wall clock.
+
+| Test | What it checks |
+|---|---|
+| The Agent Connects And The Status Topics Arrive At Their Rates In Order | the session is created once; `/base/status` about 10 Hz and `/base/aux_status` about 5 Hz; the sequence counts by one in each topic; no silence longer than 0.5 s and 0.6 s; the boot_id is the record's; the content (controller id, contract version, READY, LOCKED, Y32 YES, lift permit UNKNOWN); no publish error, no write timeout, no refused byte |
+| A Command Over ROS Reaches The CAN Frames | the heartbeat, `/cmd_vel` and the enable counter fill the host struct; the supervisor enables once, the velocity targets that the drive model receives are the twist's; the same counter at 2 Hz is one request; a stopped heartbeat stops the drive (cause host heartbeat) |
+| A Restarted Agent Is Reconnected | the agent is killed: the client notices (agent loss counted), a new agent is found, a second session is created, the sequence goes on by one with the same boot_id, and the controller was never reset |
+| The Link Load Is Measured | the bytes the UART sent and received in ten virtual seconds against the line rate; no byte refused by the transmit ring; the figure is in the evidence document |
+| A Hang Of The Main Loop Resets The Controller Into The Safe State | Debug image: `board_debug_stall_request` hangs a pass; about 100 ms later the independent watchdog resets (the HAL tick restarts, the reserved outputs never went high), the supervisor is disabled, the client connects again |
+
+Two things Renode does not model that this test depends on: the reset flag of the watchdog (so the reset is seen through the HAL tick and the outputs, as in the earlier watchdog test) and any electrical or bit-level property
+of the UART. The agent's behaviour is the real one; the Jetson, its UART header and the real timing are the first power-up items 33 to 35.
+
 ## Step 2.2 part B in the model
 
 Added to the model for part B (all in the header of the file): the log of every frame the master sends with the virtual time of its receipt (`MasterLog`, `ClearMasterLog`, `NowUs`; the SDO read requests of the poll are left out), the counter of velocity frames with a

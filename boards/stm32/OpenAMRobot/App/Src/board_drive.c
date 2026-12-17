@@ -83,6 +83,11 @@ bool board_drive_configured(void)
          board_drive_record.state == (uint32_t)BOARD_DRIVE_STATE_CONFIGURED_DISABLED;
 }
 
+uint32_t board_drive_fault(void)
+{
+  return board_drive_record.fault;
+}
+
 void board_drive_init(void)
 {
   uint64_t now_us = 0U;

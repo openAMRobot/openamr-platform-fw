@@ -9,7 +9,7 @@ Library           String
 Resource          ${RENODEKEYWORDS}
 Suite Setup       Prepare Board
 Suite Teardown    Teardown
-Test Setup        Create Board
+Test Setup        Test Prologue
 Test Teardown     Test Teardown
 
 *** Variables ***
@@ -29,6 +29,14 @@ ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 ${ZLAC_COMM_LOSS}        %{OAMR_ZLAC_COMM_LOSS_MS=}
 ${ZLAC_REGEN_3}          %{OAMR_ZLAC_REGEN_3_DV=}
 ${ZLAC_REGEN_4}          %{OAMR_ZLAC_REGEN_4_DV=}
+# The micro-ROS image (step 2.4): OAMR_UROS=1 says that the image under test links libmicroros; the tests tagged uros then run (with a real micro-ROS agent and a ROS 2 probe node
+# on the PTY of the UART) and every other test is skipped, because the client owns the receive path of that UART. OAMR_UROS_DEBUG=1: the Debug image (the hang test only).
+${UROS_IMAGE}            %{OAMR_UROS=0}
+${UROS_DEBUG}            %{OAMR_UROS_DEBUG=0}
+${ROS_SETUP}             %{OAMR_ROS_SETUP=/opt/ros/jazzy/setup.bash}
+${ROS_WS_SETUP}          %{OAMR_ROS_WS_SETUP=}
+${UROS_PTY}              /tmp/oamr_uros_pty
+${UROS_WORK}             %{OAMR_UROS_WORK=/tmp/oamr_uros_work}
 # Any other whole-number CMake cache variable of the build under test, NAME=VALUE separated by spaces (the motion settings,
 # OAMR_BRINGUP_TEST_VALUES, OAMR_ZLAC_RULINGS_APPROVED); empty = defaults.
 ${BUILD_DEFS}            %{OAMR_BUILD_DEFS=}
@@ -99,6 +107,9 @@ ${DRIVE_RECORD_SIZE}    160
 ${READBACK_ENTRIES}     32
 # board_motion_record (App/Inc/board_motion.h): one 32-bit word per BOARD_MOTION_REC_* entry; the indexes are read from the header itself.
 ${MOTION_RECORD_BYTES}  256
+# board_base_record (App/Inc/board_base_status.h) and board_uros_record (App/Inc/board_uros.h): 32 words each; the indexes are read from the headers.
+${BASE_RECORD_BYTES}    128
+${UROS_RECORD_BYTES}    128
 # oamr_host_if_t (firmware/motion_safety/include/oamr/host_if.h) in the symbol board_host_if: linear_mps 0, angular_rps 4, cmd_seq 8, host_hb_seq 12, enable_seq 16.
 ${HOST_IF_SIZE}         20
 ${HOST_CMD_AT}          8
@@ -193,6 +204,14 @@ Prepare Board
     ${header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_motion.h
     ${indexes}=    Evaluate    {m[0].lower(): int(m[1]) for m in re.findall(r'BOARD_MOTION_REC_([A-Z0-9_]+) *= *([0-9]+)', $header)}    modules=re
     Set Suite Variable    ${MOTION_IDX}    ${indexes}
+    Should Be Equal As Integers    ${board['symbols']['board_base_record']['size']}    ${BASE_RECORD_BYTES}    msg=board_base_record has changed size
+    Should Be Equal As Integers    ${board['symbols']['board_uros_record']['size']}    ${UROS_RECORD_BYTES}    msg=board_uros_record has changed size
+    ${base_header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_base_status.h
+    ${base_indexes}=    Evaluate    {m[0].lower(): int(m[1]) for m in re.findall(r'BOARD_BASE_REC_([A-Z0-9_]+) *= *([0-9]+)', $base_header)}    modules=re
+    Set Suite Variable    ${BASE_IDX}    ${base_indexes}
+    ${uros_header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_uros.h
+    ${uros_indexes}=    Evaluate    {m[0].lower(): int(m[1]) for m in re.findall(r'BOARD_UROS_REC_([A-Z0-9_]+) *= *([0-9]+)', $uros_header)}    modules=re
+    Set Suite Variable    ${UROS_IDX}    ${uros_indexes}
     Should Be Equal As Integers    ${board['symbols']['can1_stats']['size']}    ${CAN_STATS_SIZE}
     ...    msg=board_can_stats_t has changed size: the tests read its fields by offset
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
@@ -220,6 +239,17 @@ Clock Tolerance Percent
     Log    the model ignores FRACN: SystemCoreClock ${model_hz} Hz against ${BOARD['sysclk_actual_hz']} Hz, tolerance ${tolerance} %
     Should Be True    0 < ${tolerance} < 5    the model error is not a small fraction of the clock: the platform and the header disagree
     RETURN    ${tolerance}
+
+Test Prologue
+    [Documentation]    The micro-ROS image runs the tests tagged uros and skips the rest; the other images skip the tests tagged uros.
+    Create Board
+    ${tags}=    Set Variable    ${TEST TAGS}
+    ${is_uros}=    Evaluate    'uros' in $tags
+    ${is_hang}=    Evaluate    'uros-hang' in $tags
+    Skip If    ${UROS_IMAGE} == 1 and not ${is_uros}    this is a micro-ROS image: only the micro-ROS tests run on it (the client owns the receive path of its UART)
+    Skip If    ${UROS_IMAGE} != 1 and ${is_uros}    this image has no micro-ROS client
+    Skip If    ${UROS_DEBUG} == 1 and not ${is_hang}    the Debug image runs the hang test only
+    Skip If    ${UROS_DEBUG} != 1 and ${is_hang}    the hang test needs the Debug image (board_debug_stall_request)
 
 Create Board
     Reset Emulation
@@ -569,6 +599,86 @@ Motion Record
     ${base}=    Set Variable    ${BOARD['symbols']['board_motion_record']['address']}
     ${value}=    Read Word    ${{ ${base} + 4 * $MOTION_IDX[$field] }}
     RETURN    ${value}
+
+Attach Uros Pty
+    [Documentation]    The UART of the micro-ROS client (UART9, USART3 on the bench image) is connected to a pseudo-terminal that the micro-ROS agent opens as a serial device.
+    Execute Command    emulation CreateUartPtyTerminal "uros_pty" "${UROS_PTY}"
+    Execute Command    connector Connect sysbus.${BOARD['microros_instance'].lower()} uros_pty
+
+Start Uros Agent
+    [Arguments]    ${alias}=agent
+    Create Directory    ${UROS_WORK}
+    Start Process    bash    -c    source ${ROS_SETUP} && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${UROS_PTY} -b ${BOARD['microros_baud']} -v4
+    ...    alias=${alias}    stdout=${UROS_WORK}/${alias}.log    stderr=STDOUT
+
+Stop Uros Agent
+    [Arguments]    ${alias}=agent
+    Terminate Process    ${alias}    kill=${True}
+
+Start Probe
+    [Documentation]    The ROS 2 probe node (tools/uros/ros_probe.py): records /base/status and /base/aux_status, publishes what the control file says.
+    Remove File    ${UROS_WORK}/probe.jsonl
+    Remove File    ${UROS_WORK}/control.json
+    Create File    ${UROS_WORK}/control.json    {"cmd_vel": null, "heartbeat": false, "enable": null}
+    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec python3 ${REPO}/tools/uros/ros_probe.py --out ${UROS_WORK}/probe.jsonl --control ${UROS_WORK}/control.json
+    ...    alias=probe    stdout=${UROS_WORK}/probe.log    stderr=STDOUT
+
+Probe Control
+    [Arguments]    ${cmd_vel}=null    ${heartbeat}=false    ${enable}=null
+    Create File    ${UROS_WORK}/control.json    {"cmd_vel": ${cmd_vel}, "heartbeat": ${heartbeat}, "enable": ${enable}}
+
+Uros Run
+    [Documentation]    Virtual time in steps of 0.05 s with a short pause of the wall clock between them: the agent and the probe run in real time, the firmware in virtual time, and the pause keeps
+    ...    the virtual time from running far ahead of them (a reply of the agent that takes some milliseconds must not look like a hundred milliseconds to the firmware).
+    [Arguments]    ${seconds}
+    ${steps}=    Evaluate    int(round(${seconds} / 0.05))
+    FOR    ${step}    IN RANGE    ${steps}
+        Run For    0.05
+        Sleep    0.04
+    END
+
+Probe Records
+    [Arguments]    ${topic}
+    ${text}=    Get File    ${UROS_WORK}/probe.jsonl
+    ${records}=    Evaluate    [r for r in (json.loads(l) for l in $text.splitlines() if l.strip()) if r.get('topic') == $topic]    modules=json
+    RETURN    ${records}
+
+Uros Test Setup
+    [Arguments]    ${with_probe}=${True}
+    Remove File    ${UROS_WORK}/agent.log
+    Drive Y32 Contacts    closed
+    Attach Uros Pty
+    Start Uros Agent
+    IF    ${with_probe}
+        Start Probe
+    END
+
+Uros Test Teardown
+    Run Keyword And Ignore Error    Terminate All Processes    kill=${True}
+
+Uros Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Uros Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_uros_record.${field}
+
+Base Record
+    [Documentation]    A word of the status record (the symbol board_base_record, BOARD_BASE_REC_* of board_base_status.h in lower case).
+    [Arguments]    ${field}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_base_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 4 * $BASE_IDX[$field] }}
+    RETURN    ${value}
+
+Uros Record
+    [Documentation]    A word of the micro-ROS record (the symbol board_uros_record, BOARD_UROS_REC_* of board_uros.h in lower case).
+    [Arguments]    ${field}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_uros_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 4 * $UROS_IDX[$field] }}
+    RETURN    ${value}
+
+Base Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Base Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
 
 Motion Signed
     [Arguments]    ${field}
@@ -1959,3 +2069,259 @@ Rulings Not Approved Keep The Enable Refused
     Zlac Value Should Be    BrakeReleased    0
     Host Run    1.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
+
+The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is There
+    [Documentation]    /base/status and /base/aux_status are filled every 100 ms and every 200 ms from what the firmware observes, with the sequence counting by one, a boot identity that is not
+    ...    zero, and no host: the record shows the messages that the micro-ROS client publishes once it is connected. At boot, with the drive configured and Y32 closed: the controller is READY and
+    ...    LOCKED, the Y32 diagnostic says OBS_YES, the fields it cannot know are UNKNOWN and the lift permit is a placeholder (UNKNOWN).
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Run For    0.3
+    ${boot_id}=    Base Record    boot_id
+    Should Be True    ${boot_id} != 0    the boot identity is 0 (unknown)
+    ${s0}=    Base Record    status_seq
+    ${a0}=    Base Record    aux_seq
+    Run For    2.0
+    ${s1}=    Base Record    status_seq
+    ${a1}=    Base Record    aux_seq
+    ${n_status}=    Evaluate    (${s1} - ${s0}) & 0xFFFFFFFF
+    ${n_aux}=    Evaluate    (${a1} - ${a0}) & 0xFFFFFFFF
+    Log To Console    in 2 s: ${n_status} /base/status messages (10 Hz), ${n_aux} /base/aux_status messages (5 Hz)
+    Should Be True    19 <= ${n_status} <= 21    status messages in 2 s: ${n_status}
+    Should Be True    9 <= ${n_aux} <= 11    aux messages in 2 s: ${n_aux}
+    Base Record Should Be    boot_id    ${boot_id}
+    Base Record Should Be    state    2
+    Base Record Should Be    operating_state    1
+    Base Record Should Be    n_faults    0
+    Base Record Should Be    reason_mask    0
+    Base Record Should Be    safety_ok    2
+    Base Record Should Be    lift_permit    0
+    Base Record Should Be    status_pending    1
+    Base Record Should Be    status_published    0
+
+A Status Message Is Never Skipped By The Pacing
+    [Documentation]    The pacing keeps the cadence while the loop keeps up: over five seconds of the running firmware the status sequence advances by 50 (within one), the aux sequence by 25, and nothing is
+    ...    counted as overwritten before a client could have taken it only because the loop was slow (here nobody takes it: the overwritten count equals the fills minus one).
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    ${s0}=    Base Record    status_seq
+    ${a0}=    Base Record    aux_seq
+    Run For    5.0
+    ${s1}=    Base Record    status_seq
+    ${a1}=    Base Record    aux_seq
+    Should Be True    49 <= ${s1} - ${s0} <= 51    status: ${{ ${s1} - ${s0} }}
+    Should Be True    24 <= ${a1} - ${a0} <= 26    aux: ${{ ${a1} - ${a0} }}
+
+The Base Stopped Evidence Needs Half A Second Below One Rpm
+    [Documentation]    base_stopped (PROVISIONAL pending B5): at boot with both wheels at 0 r/min it becomes true 0.5 s after the feedback is valid; while the drive moves at 0.2 m/s it is false; after the stop it
+    ...    becomes true again only when both wheels have been below 1 r/min for 0.5 s (the settings are OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS).
+    ${used}=    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.5
+    Base Record Should Be    stopped    0
+    Host Set Twist    0.0    0.0
+    FOR    ${step}    IN RANGE    60
+        Host Run    ${HOST_STEP}
+        ${rpm_l}=    Zlac Signed Speed    SpeedLeftTenth
+        ${rpm_r}=    Zlac Signed Speed    SpeedRightTenth
+        ${below}=    Evaluate    abs(${rpm_l}) < 10 and abs(${rpm_r}) < 10
+        IF    ${below}
+            BREAK
+        END
+    END
+    Should Be True    ${below}    the wheels did not come below 1 r/min
+    ${stopped_now}=    Base Record    stopped
+    Should Be Equal As Integers    ${stopped_now}    0    stopped before the half second
+    Host Run    0.3
+    Base Record Should Be    stopped    0
+    Host Run    0.4
+    Base Record Should Be    stopped    1
+    Host Set Twist    0.2    0.0
+    Host Run    0.4
+    Base Record Should Be    stopped    0
+
+A Y32 Open Is A Fault Of The Status And Closing It Again Clears It
+    [Documentation]    The Y32 diagnostic of the status follows the debounced contacts (OBS_NO, the fault PNOZ_DIAGNOSTIC_NOT_ENABLED 18012, state FAULTED, the reason bit) and goes back to OBS_YES, no fault, READY
+    ...    when they close. It is diagnostic only: it is not the stop (that is the supervisor), and not proof of the hardwired chain.
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Run For    0.3
+    Base Record Should Be    safety_ok    2
+    Drive Y32 Contacts    open
+    Run For    0.3
+    Base Record Should Be    safety_ok    1
+    Base Record Should Be    state    4
+    Base Record Should Be    n_faults    1
+    Base Record Should Be    reason_mask    1
+    Drive Y32 Contacts    closed
+    Run For    0.3
+    Base Record Should Be    safety_ok    2
+    Base Record Should Be    n_faults    0
+    Base Record Should Be    state    2
+    # The first reason of the episode stays: the contacts were unknown before the debounce time at boot (18010), and the episode ends only when the drive runs.
+    Base Record Should Be    first_reason    18010
+
+The Agent Connects And The Status Topics Arrive At Their Rates In Order
+    [Documentation]    A real micro-ROS agent on the PTY of the UART and a ROS 2 node (Jazzy): the client creates its session, /base/status and /base/aux_status arrive with the sequence counting by one, the rates of
+    ...    the contract (10 Hz and 5 Hz measured on the controller's own time base, monotonic_us), no gap longer than the stale limits (0.5 s and 0.6 s), the same boot_id as the record, the fields
+    ...    the firmware knows and the placeholders it does not (lift permit UNKNOWN).
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    14.0
+    ${status}=    Probe Records    status
+    ${aux}=    Probe Records    aux
+    Log To Console    micro-ROS: ${{ len($status) }} status and ${{ len($aux) }} aux messages
+    Should Be True    len($status) >= 40    only ${{ len($status) }} /base/status messages arrived
+    Should Be True    len($aux) >= 20    only ${{ len($aux) }} /base/aux_status messages arrived
+    ${boot}=    Base Record    boot_id
+    ${ids}=    Evaluate    sorted({r['boot_id'] for r in $status + $aux})
+    Should Be Equal    ${ids}    ${{ [${boot}] }}    the messages carry another boot_id than the controller's
+    ${gaps_status}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    ${gaps_aux}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($aux, $aux[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    Should Be Empty    ${gaps_status}    gaps in the /base/status sequence: ${gaps_status}
+    Should Be Empty    ${gaps_aux}    gaps in the /base/aux_status sequence: ${gaps_aux}
+    ${rate_status}=    Evaluate    (len($status) - 1) / (($status[-1]['mono_us'] - $status[0]['mono_us']) / 1e6)
+    ${rate_aux}=    Evaluate    (len($aux) - 1) / (($aux[-1]['mono_us'] - $aux[0]['mono_us']) / 1e6)
+    ${silence_status}=    Evaluate    max((b['mono_us'] - a['mono_us']) / 1000.0 for a, b in zip($status, $status[1:]))
+    ${silence_aux}=    Evaluate    max((b['mono_us'] - a['mono_us']) / 1000.0 for a, b in zip($aux, $aux[1:]))
+    Log To Console    /base/status ${rate_status} Hz (longest gap ${silence_status} ms), /base/aux_status ${rate_aux} Hz (longest gap ${silence_aux} ms)
+    Should Be True    9.0 <= ${rate_status} <= 11.0
+    Should Be True    4.5 <= ${rate_aux} <= 5.5
+    Should Be True    ${silence_status} < ${BOARD['base_status_stale_ms']}    /base/status was silent for ${silence_status} ms
+    Should Be True    ${silence_aux} < ${BOARD['base_aux_stale_ms']}    /base/aux_status was silent for ${silence_aux} ms
+    ${last}=    Evaluate    $status[-1]
+    Should Be Equal As Integers    ${last}[contract_version]    1
+    Should Be Equal    ${last}[controller_id]    stm32h723_gate_b
+    Should Not Be Empty    ${last}[firmware_version]
+    Should Be Equal As Integers    ${last}[state]    2
+    Should Be Equal As Integers    ${last}[operating_state]    1
+    Should Be Equal As Integers    ${last}[safety_ok]    2
+    ${last_aux}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last_aux}[lift_permit]    0
+    Should Be Equal As Integers    ${last_aux}[lift_permit_reason_code]    1
+    Uros Record Should Be    sessions    1
+    Uros Record Should Be    create_failures    0
+    Uros Record Should Be    publish_errors    0
+    Uros Record Should Be    write_timeouts    0
+    Uros Record Should Be    tx_refused    0
+
+A Command Over ROS Reaches The CAN Frames
+    [Documentation]    The probe publishes /base/host_heartbeat, /cmd_vel and /base/enable_request: the client fills the host struct, the supervisor enables the drive, and the velocity targets that the drive
+    ...    model receives are the ones of the twist. The same enable counter published again and again (2 Hz) is one request, not many; a stopped heartbeat stops the drive.
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    6.0
+    Uros Record Should Be    sessions    1
+    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=true    enable=null
+    Uros Run    2.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=true    enable=1
+    Uros Run    4.0
+    Motion Record Should Be    sup_state    ${SUP_ENABLED}
+    Motion Record Should Be    enables_accepted    1
+    Expected Rpm Should Be Sent    0.2    0.0
+    Uros Run    3.0
+    Motion Record Should Be    enables_accepted    1
+    Motion Record Should Be    enables_rejected    0
+    ${cmd_rx}=    Uros Record    cmd_vel_rx
+    ${hb_rx}=    Uros Record    heartbeat_rx
+    ${en_rx}=    Uros Record    enable_rx
+    Log To Console    received: ${cmd_rx} /cmd_vel, ${hb_rx} heartbeats, ${en_rx} enable messages
+    Should Be True    ${cmd_rx} > 100
+    Should Be True    ${en_rx} >= 3
+    ${status}=    Probe Records    status
+    ${running}=    Evaluate    [r for r in $status if r['operating_state'] == 2]
+    Should Not Be Empty    ${running}    the status never said RUN
+    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=false    enable=1
+    Uros Run    2.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    stop_cause    ${STOP_HOST_HEARTBEAT}
+
+A Restarted Agent Is Reconnected
+    [Documentation]    The agent is killed while the client is connected and a new one is started: the client sees the pings fail, drops the session, finds the new agent and creates the session again; the status goes on
+    ...    with the same boot_id and the sequence still counting by one; the main loop never stops meanwhile (the watchdog is not reset).
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    6.0
+    Uros Record Should Be    sessions    1
+    ${tick_before}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
+    Stop Uros Agent
+    Uros Run    5.0
+    ${losses}=    Uros Record    agent_losses
+    Should Be True    ${losses} >= 1    the client did not notice that the agent was gone
+    Uros Record Should Be    state    1
+    Start Uros Agent    agent2
+    Uros Run    8.0
+    Uros Record Should Be    state    2
+    ${sessions}=    Uros Record    sessions
+    Should Be True    ${sessions} >= 2    no second session
+    ${tick_after}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
+    Should Be True    ${tick_after} > ${tick_before}    the controller was reset
+    ${status}=    Probe Records    status
+    ${last}=    Evaluate    $status[-1]
+    ${boot}=    Base Record    boot_id
+    Should Be Equal As Integers    ${last}[boot_id]    ${boot}
+    ${after}=    Evaluate    [r for r in $status if r['t'] > $status[-1]['t'] - 3.0]
+    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($after, $after[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    Should Be Empty    ${gaps}    gaps in the sequence after the reconnection: ${gaps}
+
+The Link Load Is Measured
+    [Documentation]    The bytes that the UART sent and received in ten seconds of virtual time with both topics at their rates and the three subscriptions fed (a heartbeat and /cmd_vel at 20 Hz, the enable counter at
+    ...    2 Hz), against the line rate of the build (OAMR_MICROROS_UART_BAUD, 10 bits a byte). The figure decides whether 115200 is enough; the transmit ring never overflows and no write times out.
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    6.0
+    Probe Control    cmd_vel=[0.0, 0.0]    heartbeat=true    enable=null
+    Uros Run    2.0
+    ${tx0}=    Uros Record    tx_bytes
+    ${rx0}=    Uros Record    rx_bytes
+    ${t0}=    Virtual Time
+    Uros Run    10.0
+    ${tx1}=    Uros Record    tx_bytes
+    ${rx1}=    Uros Record    rx_bytes
+    ${t1}=    Virtual Time
+    ${dt}=    Evaluate    ${t1} - ${t0}
+    ${baud}=    Set Variable    ${BOARD['microros_baud']}
+    ${tx_rate}=    Evaluate    (${tx1} - ${tx0}) / ${dt}
+    ${rx_rate}=    Evaluate    (${rx1} - ${rx0}) / ${dt}
+    ${tx_pct}=    Evaluate    ${tx_rate} * 10 / ${baud} * 100
+    ${rx_pct}=    Evaluate    ${rx_rate} * 10 / ${baud} * 100
+    Log To Console    link load at ${baud} baud: the controller sends ${tx_rate} B/s (${tx_pct} % of the line), receives ${rx_rate} B/s (${rx_pct} %)
+    Should Be True    ${tx_pct} < 100    the transmit side needs more than the line
+    Should Be True    ${rx_pct} < 100
+    Uros Record Should Be    tx_refused    0
+    Uros Record Should Be    write_timeouts    0
+    ${status}=    Probe Records    status
+    ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($status, $status[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF != 1]
+    Should Be Empty    ${gaps}    gaps in the /base/status sequence at this load: ${gaps}
+
+A Hang Of The Main Loop Resets The Controller Into The Safe State
+    [Documentation]    The Debug image only (board_debug_stall_request makes a pass stall, see board_debug.h): with the client connected, a hang of the loop is not recovered by anything but the independent
+    ...    watchdog: about 100 ms after the last refresh the machine resets, the reserved outputs never go high, the image boots again with the supervisor disabled, and the client connects again.
+    [Tags]    uros    uros-hang
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup    with_probe=${False}
+    Run To Main Loop
+    Uros Run    6.0
+    Uros Record Should Be    state    2
+    ${tick_address}=    Set Variable    ${BOARD['symbols']['uwTick']['address']}
+    ${before}=    Read Word    ${tick_address}
+    Should Be True    ${before} > 3000
+    Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_debug_stall_request']['address']} 1
+    Run For    0.4
+    ${after}=    Read Word    ${tick_address}
+    Should Be True    ${after} < 400    uwTick is ${after} 0.4 s after the hang: the watchdog did not reset the controller
+    Reserved Outputs Never Went High
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Uros Run    10.0
+    Uros Record Should Be    state    2
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Zlac Value Should Be    BrakeReleased    0

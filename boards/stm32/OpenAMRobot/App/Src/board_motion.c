@@ -29,6 +29,7 @@ static uint32_t rpdo_held;
 static uint64_t current_us;
 
 static const oamr_twist_t zero_twist = {0.0f, 0.0f};
+static oamr_base_obs_t last_obs;
 
 /* ---- the hooks of the drive path (lane H): the supervisor decides, the drive control asks --------------------------------------------- */
 
@@ -308,6 +309,42 @@ static void write_record(uint64_t now_us, const oamr_drive_backend_state_t *st, 
   r[BOARD_MOTION_REC_RPDO_HELD] = rpdo_held;
 }
 
+const oamr_base_obs_t *board_motion_obs(void)
+{
+  return &last_obs;
+}
+
+static void observe(uint64_t now_us, const oamr_drive_backend_state_t *st, bool host_alive, bool cmd_fresh, oamr_motion_y32_t y32)
+{
+  const uint32_t fault = board_drive_fault();
+  const bool both = st->left.valid && st->right.valid;
+  oamr_base_obs_t *o = &last_obs;
+
+  o->now_us = now_us;
+  o->sup_state = sup.state;
+  o->stop_cause = sup.cause;
+  o->drive_configured = board_drive_configured();
+  o->zlac_hb_alive = st->heartbeat_alive;
+  o->bus_ok = (st->inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0U;
+  o->drive_fault = st->emcy_active || (st->drive_fault_code != 0U);
+  o->config_fault = fault == (uint32_t)BOARD_DRIVE_FAULT_SDO_ABORT || fault == (uint32_t)BOARD_DRIVE_FAULT_READBACK_MISMATCH ||
+                    fault == (uint32_t)BOARD_DRIVE_FAULT_VERIFY || fault == (uint32_t)BOARD_DRIVE_FAULT_NMT_CONFIRM ||
+                    fault == (uint32_t)BOARD_DRIVE_FAULT_STEPS || fault == (uint32_t)BOARD_DRIVE_FAULT_HB_FALLBACK ||
+                    fault == (uint32_t)BOARD_DRIVE_FAULT_IDENTITY || fault == (uint32_t)BOARD_DRIVE_FAULT_SIZE_MISMATCH ||
+                    fault == (uint32_t)BOARD_DRIVE_FAULT_BACKEND_INIT;
+  o->feedback_valid = both;
+  o->feedback_age_ms = both ? (uint32_t)(((st->left.age_us > st->right.age_us) ? st->left.age_us : st->right.age_us) / UINT64_C(1000)) : 0U;
+  o->left_rpm = st->left.rad_s * (60.0f / 6.2831853f);
+  o->right_rpm = st->right.rad_s * (60.0f / 6.2831853f);
+  o->host_alive = host_alive;
+  o->cmd_fresh = cmd_fresh;
+  o->y32 = (uint8_t)y32;
+  o->applied_valid = oamr_motion_permit(&sup);
+  o->applied_linear_mps = control.previous.linear_mps;
+  o->applied_angular_rps = control.previous.angular_rps;
+  o->speed_limit_mps = (float)OAMR_MAX_LINEAR_MMPS_VALUE * 1.0e-3f;
+}
+
 void board_motion_poll(uint64_t now_us)
 {
   oamr_host_if_t snap;
@@ -381,5 +418,6 @@ void board_motion_poll(uint64_t now_us)
     last_control_us = now_us;
     (void)oamr_drive_control_tick(&control, now_us);
   }
+  observe(now_us, &st, host_alive, cmd_fresh, y32);
   write_record(now_us, &st, host_alive, cmd_fresh, y32);
 }
