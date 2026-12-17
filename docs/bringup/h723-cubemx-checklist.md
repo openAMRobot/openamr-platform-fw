@@ -237,4 +237,15 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 | FDCAN1 is started by `board_can1_start()` (called from `board_drive_init()` in `board_loop_init()`), **not** by `main.c`: a regeneration must not add `HAL_FDCAN_Start`, `HAL_FDCAN_ConfigFilter` or `HAL_FDCAN_ActivateNotification` for FDCAN1 to `main.c` (the contract test forbids `HAL_FDCAN_Start` there); the generated FDCAN1 settings are unchanged (prescaler 6, one standard filter, 16 receive FIFO 0 elements, 4 transmit FIFO elements: `tools/ci/check_fdcan_config.py`) | section 1 |
 | `FDCAN1_IT0_IRQn` stays enabled at 5, 0 (the receive interrupt of `board_can.c`); `FDCAN1_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan1)`, which calls the strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c` | section 1, "NVIC" |
 | Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS`: the receive callback is the weak-symbol override | section 2, "Other files" |
-| FDCAN2 and FDCAN3 stay initialised and never started (no filter, no notification) | section 1 |
+| FDCAN3 stays initialised and never started (no filter, no notification); FDCAN2 is started since step 2.3 (section 7) | section 1 |
+
+## 7. Items added in Phase 2, step 2.3 (the Daly BMS on FDCAN2)
+
+No change to the .ioc, to `main.c` or to any generated file in this step: FDCAN2 was already configured for it (250 kbit/s, one extended filter, 16 receive FIFO 0 elements, 8 transmit FIFO elements).
+
+| Item | Where in this list |
+|---|---|
+| FDCAN2 is started by `board_can2_start()` (called from `board_bms_init()` in `board_loop_init()`), **not** by `main.c`: a regeneration must not add `HAL_FDCAN_Start`, `HAL_FDCAN_ConfigFilter` or `HAL_FDCAN_ActivateNotification` for FDCAN2 to `main.c` (the contract test forbids `HAL_FDCAN_Start` there). The generated FDCAN2 settings must stay: nominal prescaler 12, segments 13 and 2, **ExtFiltersNbr 1, StdFiltersNbr 0**, RxFifo0ElmtsNbr 16, TxFifoQueueElmtsNbr 8, message RAM offset 512 (`tools/ci/check_fdcan_config.py` checks the layout against FDCAN1 and FDCAN3) | section 1 |
+| `FDCAN2_IT0_IRQn` stays enabled at 5, 0; `FDCAN2_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan2)`, which calls the one strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c`; that function forwards FDCAN2 to `board_can2_rx_fifo0_irq()` (`App/Src/board_can2.c`). Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS` | section 1, "NVIC", section 2 |
+| Board CMakeLists: `App/Src/board_bms.c`, `App/Src/board_can2.c`, `firmware/bms_daly/src/bms_daly.c`, `firmware/battery_monitor/src/battery_fw6.c` and the include path `firmware/bms_daly/include`; the CMake cache variables `OAMR_BMS_BOARD_NUMBER`, `OAMR_BMS_POLL_PERIOD_MS`, `OAMR_BMS_STALE_PERIODS`, `OAMR_FW6_LOW_BATTERY_MV` (refused below 22400) and `OAMR_FW6_HYSTERESIS_MV` | not touched by CubeMX |
+| `Config/oamr_bms_config.h` and the files under `App/` are not generated and are not touched by CubeMX | |

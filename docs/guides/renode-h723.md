@@ -14,8 +14,10 @@ chip; see "What the tests prove" below.
 | `tests/renode/stm32h723.resc` | the machine: platform of the image under test, three CAN hubs with frame counters, the ZLAC model on the CAN1 hub, the ELF, the instruction rate |
 | `tests/renode/models/OamrPinMonitor.cs` | test instrument: records every change of the board's output pins (and four scratch words) |
 | `tests/renode/models/OamrCanBusMonitor.cs` | test instrument: counts every frame sent on a CAN hub |
+| `tests/renode/models/OamrDalyModel.cs` | model of the Daly BMS DL-R10K-FTJ on CAN2: answers only when queried, see "The Daly BMS model" |
 | `tests/renode/models/OamrZlacModel.cs` | model of the ZLAC8015D V4.2 CANopen node on CAN1 (NMT, heartbeat, SDO server, CiA 402, PDOs, injections), see "The ZLAC8015D model" |
 | `tests/renode/robot/oamr_boot.robot` | the boot tests |
+| `tests/renode/robot/oamr_bms.robot` | the BMS and FW-6 tests (step 2.3), see "The BMS and FW-6 tests" |
 | `tools/renode/gen_board_vars.py`, `oamr_board_dump.c` | board numbers from the firmware's own config headers: the platform for this build (HSE frequency, output wiring) and `board.json` |
 | `tools/renode/check_h723_map.py` | checks the platform against RM0468 (and Zephyr, with `--zephyr-dir`); the table is in [renode-map-check](../hardware/stm32h723/renode-map-check.md) |
 | `.github/workflows/firmware-renode-h723.yml` | builds both clock sources and the robot UART build (preset `Release-Robot`) and runs the tests on each with antmicro/renode-test-action (pinned by commit, Renode pinned to the v1.17.1 commit) |
@@ -39,7 +41,9 @@ export OAMR_RENODE_OUT=$PWD/build/renode
 # export OAMR_ZLAC_COMM_LOSS_MS=200 OAMR_ZLAC_REGEN_3_DV=300 OAMR_ZLAC_REGEN_4_DV=295
 # the whole-number CMake settings of the build under test (the motion tests need the first two):
 # export OAMR_BUILD_DEFS="OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
-renode-test tests/renode/robot/oamr_boot.robot
+renode-test tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot      # the BMS and FW-6 suite (step 2.3) is the second file
+# the BMS and FW-6 tests read their settings from the same variable: OAMR_BMS_BOARD_NUMBER, OAMR_BMS_POLL_PERIOD_MS, OAMR_BMS_STALE_PERIODS,
+# OAMR_FW6_LOW_BATTERY_MV, OAMR_FW6_HYSTERESIS_MV (for example OAMR_BMS_BOARD_NUMBER=2 OAMR_BMS_POLL_PERIOD_MS=500)
 ```
 
 `renode-test` needs the Python packages of Renode's `tests/requirements.txt` (Robot Framework 6.1). The run prints
@@ -51,7 +55,7 @@ the main loop takes about 154000 instructions, 7.7 ms here, against about 1.1 ms
 45 ms stall budget and the 100 ms watchdog are far above both). The test of the 50 ms Y32 stop budget states its basis (the Y32 test below).
 
 In CI the workflow builds the Release ELF with the toolchain tarball (SHA-256 checked, the one the build evidence
-uses), then runs the suite six times with the action, once per clock source and on the two robot UART images (UART9 at 115200 and at 921600) with the test settings, and on two images built without them (the defaults, and the test settings with the rulings still open), on the files it just built; the Robot
+uses), then runs the suites (the boot suite, and the BMS and FW-6 suite of step 2.3 on the four images with the test settings) six times with the action, once per clock source and on the two robot UART images (UART9 at 115200 and at 921600) with the test settings (the 921600 image is also built with non-default BMS and FW-6 settings), and on two images built without them (the defaults, and the test settings with the rulings still open), on the files it just built; the Robot
 output must name the SHA-256 of each ELF (a step checks it), and the artifact holds the ELFs, their SHA-256, and for
 each run `robot_output.xml`, `log.html` and `report.html`.
 
@@ -62,10 +66,10 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | Release Image Reaches The Main Loop At The Right Clock | The first pass of `board_loop_pass` has stamped its TIM13 time into the A reading (`board_sense_t.time_us` of the `latest` symbol, within 0.3 s of virtual time); `SystemCoreClock` is 192 MHz (within the named tolerance for the fractional X3 image); `uwTick` advances one per virtual millisecond (so the clock tree the HAL programmed and the HSE of the platform agree); the loop's own microsecond clock follows virtual time |
 | Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: the reserved outputs PG0 and PG1 have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
-| Only FDCAN1 Is Active At Boot | A hub and a frame counter on each of the three FDCAN buses, the ZLAC model silenced: FDCAN2 and FDCAN3 send no frame from reset through one second of main loop; every frame on FDCAN1 is an SDO upload request to node 1 (identifier 0x601, command 0x40) and their number is the firmware's own transmit counter (`can1_stats.tx_ok`); a frame sent by another node on bus 2 is counted (the monitor is not blind) and bus 3 stays at 0 |
+| Only FDCAN1 And The BMS Query Are Active At Boot | A hub and a frame counter on each of the three FDCAN buses, the ZLAC and BMS models silenced: FDCAN3 sends no frame from reset through one second of main loop; every frame on FDCAN2 is the BMS query 0x0400FF80 (the model of the BMS counts every frame it receives) and their number is the firmware's own transmit counter (`can2_stats.tx_ok`); every frame on FDCAN1 is an SDO upload request to node 1 (identifier 0x601, command 0x40) and their number is the firmware's own transmit counter (`can1_stats.tx_ok`); a frame sent by another node on bus 2 is counted (the monitor is not blind) and bus 3 stays at 0 |
 | The Drive Boot Record Holds The Settings In Use | The symbol `board_drive_record`: magic, node, 2000h, the drive heartbeat period, the two regen thresholds and "rulings open" are the numbers of the build's own header (`board.json`); the CI image Release-Robot-921600 is built with non-default ZLAC settings (200 ms, 300 and 295) and the test compares them with what was given to CMake |
 | A Drive That Does Not Answer Is Named And Never Enabled | The model silenced: after 3 s of virtual time the record is in the fault state "SDO timeout" naming an object, and nothing was written (no download, no NMT command, no controlword, no store); the enable is refused for the reasons of the record |
-| Boot Reaches Configured And Disabled With The Expected SDO Sequence | A factory model: the writes the model received are exactly the expected list (the PDO map, 2000h, 2027h:03/:04 from the header), each verified; the drive holds them; the drive's NMT is operational and CiA 402 stays in "switch on disabled" (statusword 0x0050); no write to 2010h or 6040h, no non-zero velocity frame, no abort; the feedback PDOs run; FDCAN2 and FDCAN3 are silent |
+| Boot Reaches Configured And Disabled With The Expected SDO Sequence | A factory model: the writes the model received are exactly the expected list (the PDO map, 2000h, 2027h:03/:04 from the header), each verified; the drive holds them; the drive's NMT is operational and CiA 402 stays in "switch on disabled" (statusword 0x0050); no write to 2010h or 6040h, no non-zero velocity frame, no abort; the feedback PDOs run; FDCAN3 is silent and FDCAN2 carries only the BMS query and its replies |
 | A Normal Boot Never Writes 2010h | The model's counter and log show no write to 2010h or 6040h through a boot and five more seconds; the firmware's guard counter is 0; the commissioning store function and its counter are not in the ELF |
 | Wrong Value Of A Read-Back Object Keeps The Drive Disabled | Five rows (2030h:07, 2030h:08, 2030h:02, 2026h:03, 2026h:05): the model holds a wrong value, the boot stops with the fault "read-back mismatch" naming the object and the value read, the object keeps the wrong value (never written), the NMT start was not sent |
 | Wrong Value Of A Written Object Is Written And Read Back | Wrong 2000h, 2027h:03/:04 and 1017h: all four are written to the drive's RAM and read back, and the boot reaches configured |
@@ -123,6 +127,7 @@ one frame fails the silence test.
 | No circular DMA | `STM32DMA` has CIRC as a tag only | step 2.1 removed all DMA use from the image (no DMA stream, none circular, no half-transfer interrupt; `test_image_rules` checks the .ioc and the sources). DMA1 stays in the platform description only because the map check lists the whole address map |
 | No ITM or SWO | the infrastructure has a DWT but no ITM model | none; the SWO console is a hardware item |
 | FDCAN: no bit timing, no acknowledgement, no arbitration, no clock calibration unit (a tagged CCFG only), no error counters | a frame is accepted when it is written; bit rate, wiring and bus-off are first power-up items | MCAN model on the shared message RAM, as upstream; the silence test counts frames |
+| FDCAN2 error handling: the same model has no error counters and no bus-off | the bus-off, error-passive and error-counter paths of board_can2.c, and the absence of a software bus-off recovery, cannot be run | not worked around; first power-up item (docs/hardware/stm32h723/daly-bms-can.md, open question 8). The BMS model answers at once and never garbles a frame |
 | GPIO: no pull-ups or pull-downs, no electrical levels, no alternate-function inputs | an input reads what the test drives, an undriven one reads low; an external pull-down on PG0 and PG1 is not modelled (the pins are low because the firmware drives them low) | the test drives every input explicitly; reset modes from RM0468 Table 90 |
 | EXTI event mask registers (EMR) not implemented | warnings in the log | none needed |
 | A floating input and a GPIO pull-up cannot be modelled (no electrical levels, no pull) | an undriven input reads low whatever the firmware configured; for Y32 (PC8 low = contacts closed) that is the opposite of the hardware | the Y32 tests drive the pin explicitly and one test documents what an undriven pin reads; the opto fault cases (LED open, wire break, pull-up missing) are first power-up item 19 |
@@ -145,7 +150,7 @@ peer must decide again.
   outputs end inactive.
 - The watchdog is configured with the run values and, in the model, refreshes in the loop and resets after the
   configured period when the loop stops.
-- FDCAN2 and FDCAN3 send nothing at boot, by monitors that are shown to see frames; FDCAN1 sends only SDO read requests to the drive until
+- FDCAN3 sends nothing at boot, and FDCAN2 sends only the BMS query, by monitors that are shown to see frames; FDCAN1 sends only SDO read requests to the drive until
   the drive answers.
 - Against the model of the ZLAC8015D (below): the boot configures the drive by exactly the expected writes to its RAM, reads them back,
   starts it and stays disabled; every failure (a wrong value, an abort, a write not kept, no answer, no heartbeat, a restart, a lost
@@ -194,6 +199,39 @@ PDO objects (strict, switchable), the answer latency, 2000h counted from any fra
 In CI the image Release-Robot-921600 is built with non-default ZLAC settings; the other three images use the defaults. Reading the model's counters
 from a test needs no firmware symbol.
 
+## The BMS and FW-6 tests
+
+`tests/renode/robot/oamr_bms.robot` (step 2.3) runs after the boot suite in the same Renode invocation, on the same four images. It reads the firmware's own record (the symbol `board_bms_record`, 107 words: the offsets come from the
+firmware's header through board.json, not from a copy) and the model's counters. The settings of the image (board number, poll period, stale periods, FW-6 threshold and band) come from board.json and, in the CI image Release-Robot-921600,
+are non-default (board 2, 500 ms, 4 periods, 23000 mV, 600 mV) and compared with what was given to CMake. Every test sets the battery on the BMS model and on the model ADC (A) first: the ADC reads 0 V unless set.
+
+| Test | What it checks |
+|---|---|
+| The Record Holds The Settings In Use | magic, version and size of the record; every setting equals the build's own header; the build variables given to CMake appear in the record; FDCAN1 and FDCAN2 are started; the hardware filter identifier is 0x04 | 0x80 | the board number and its mask 0x1F00FFFF (from board.json); the threshold is 22.4 V or higher |
+| The Query Goes Out Every Poll Period | the model recorded the receive time of every query (virtual ms): six or more, the first within 100 ms of the start, the k-th within 40 ms of the first plus k periods (no drift); the firmware's transmit counter equals the model's count; no other and no malformed frame; no refusal, no skipped, no failed query |
+| Replies Are Decoded As The Sheet Defines Them | values set on the model (25.6 V, -15.0 A, 87.5 %, eight cells, three sensors, MOS, status 1 and 2, the flag bytes of 0x0409 and two pages of 0x040E) arrive in the record exactly (the current as a signed number); every data ID of the reply set arrived at least twice, none of the IDs outside it; no refusal counter moved; health FRESH, no fault, source BMS, 25600 mV |
+| Bad Frames Are Counted And Never Stored, Foreign Ones Never Arrive | frames injected as if from the BMS: unknown data ID, a short 0x0402, SOC 100.1 %: each in its own counter, pack voltage and SOC unchanged. Another board, the older Daly layout and a standard identifier: the receive counter of the port does not move (the hardware filter) |
+| A Stale BMS After Three Missed Periods Is A Fault | the model stops answering; at every 10 ms sample the fault bit is set exactly when the age that the firmware publishes (now minus the last sign of life) is above stale periods x poll period; it appears at most 60 ms after the limit; 2 to 5 queries went unanswered and none was skipped; the inhibit request is up, the source is A (within 60 mV of the set voltage); the fault clears within 2.5 periods of the BMS answering |
+| A Frozen Life Counter Counts As Not Fresh | the Life counter freezes while the replies keep arriving: replies counted, repeats counted, the pack voltage decoded, and still the stale fault and the inhibit after the limit; the counter moves again: fresh |
+| Low Battery At Or Below The Threshold Raises The Fault And Recovers With The Hysteresis | BMS and A agree; threshold + 0.1 V: nothing; at the threshold (22.4 V in three images, 23.0 V in the fourth): fault, inhibit, source BMS, one event; below: stays; threshold + band - 0.1 V: stays; threshold + band: clears; still one event |
+| The A Input Backs Up A Stale BMS | the BMS silent: stale fault and source A; A 0.1 V below the threshold: low battery as well; A above threshold + band + 0.1 V: the low-battery fault clears and the stale fault stays; A at 45 V (above the full scale, saturated): no source, the no-voltage fault, the inhibit request |
+| BMS And A That Disagree By More Than The Limit Are A Fault | A one limit + 0.1 V above the BMS: the disagreement fault, the inhibit, the voltage from the BMS, the difference as published; back in agreement: cleared; one event |
+| FDCAN1 Is Not Disturbed By The BMS Traffic And FDCAN3 Stays Silent | with the BMS polled and the ZLAC model on FDCAN1: the drive path reaches "configured, disabled" with no fault; every frame on FDCAN1 is the firmware's or the drive's; no drop, refusal, full queue, error or bus-off on either port; FDCAN2 carries only the query and the replies; FDCAN3 sees no frame |
+
+The two tests of the boot suite that asserted silence on FDCAN2 changed: "Only FDCAN1 And The BMS Query Are Active At Boot" (the BMS model silenced: every frame the firmware sent on FDCAN2 is the query and their number is
+the firmware's transmit counter) and "Boot Reaches Configured And Disabled With The Expected SDO Sequence" (FDCAN3 silent, FDCAN2 only the query and the BMS's replies).
+
+## The Daly BMS model
+
+`tests/renode/models/OamrDalyModel.cs` is a Renode peripheral (`Miscellaneous.OamrDalyModel`, implements `ICAN`) declared in the generated board platform as `daly: Miscellaneous.OamrDalyModel @ sysbus` with the board number of the
+firmware's header, and attached to the CAN2 hub by the script. It is a test instrument: not in the image, and the image has no knowledge of it. It **answers only when queried** (the extended frame 0x0400FF80 with eight zero
+bytes): one tick (1 ms) after a query it sends the frames of its reply set, one per tick, with the identifiers and layouts of the sheet (docs/hardware/stm32h723/daly-bms-can.md section 3). It has no stream, no heartbeat and no
+timer of its own that sends. Settable: pack voltage, current, SOC, the cells and sensors (the statistics follow), the MOS and status bytes, the flag bytes of 0x0409 and the pages of 0x040E; a frozen Life counter, silence ("stop answering"; the
+queries are still counted and timed), the reply set, the latency, and an injection of any frame for the bad-frame tests. The complete list is in the header of the file.
+
+What it assumes, each a TODO(Evans) for the first power-up: that one query makes the BMS send the whole reply set once (open question 1), that both fault frames come (question 2), 1-based cell and sensor numbers, the coding of the MOS bytes, a Life counter that counts up by one in every reply and rolls over, a
+latency of one tick. The tests prove the firmware against a BMS that behaves like this model, not that the BMS does.
+
 ## Step 2.2 part B in the model
 
 Added to the model for part B (all in the header of the file): the log of every frame the master sends with the virtual time of its receipt (`MasterLog`, `ClearMasterLog`, `NowUs`; the SDO read requests of the poll are left out), the counter of velocity frames with a
@@ -203,4 +241,4 @@ non-zero target (`RpdoNonZeroFrames`), `IgnoreMasterRpdo` (the model's own CiA 4
 The firmware has no hook for any of it: the tests write the host struct (`board_host_if`) by its ELF symbol and read `board_motion_record` and `board_drive_record` the same way. What the Y32 test measures and what it does not prove is in the table above and in
 docs/hardware/stm32h723/zlac-motion-path.md; the stop-response table of that document is what the tests check.
 
-**Other buses**: the battery management system on FDCAN2 and the lift node on FDCAN3 are later steps; both buses stay silent until then.
+**Other buses**: the battery management system on FDCAN2 is step 2.3 (docs/hardware/stm32h723/daly-bms-can.md); the lift node on FDCAN3 is a later step and the bus stays silent until then.
