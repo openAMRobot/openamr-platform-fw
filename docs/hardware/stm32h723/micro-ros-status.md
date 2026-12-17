@@ -85,7 +85,7 @@ image links it only when CMake is given `OAMR_MICROROS_LIB_DIR`, and without it 
 
 ## 6. What the tests do and do not prove
 
-They run the firmware as it is flashed (the same ELF) in Renode with a **real** micro-ROS agent (Jazzy, apt) on a pseudo-terminal of the UART and a ROS 2 node that subscribes the two status topics
+They run the firmware as it is flashed (the same ELF) in Renode with a **real** micro-ROS agent (Jazzy, built from source at the commit the platform pins) on a pseudo-terminal of the UART and a ROS 2 node that subscribes the two status topics
 with the publisher's QoS and publishes the three inputs: the session is created, the topics arrive at their rates with the sequence counting by one and no gap longer than the stale limits, a /cmd_vel
 over ROS gives the velocity frames on CAN1, a killed and restarted agent is found again, and (Debug image) a hang of the main loop resets the controller. Renode has no bit timing, no real UART errors and
 no electrical layer; the agent runs in real time against virtual time (the test paces them); the host side is the test node, not the Jetson, and nothing proves that a Jetson with its UART header
@@ -93,11 +93,26 @@ reaches the controller. The first power-up checklist has the items for that (33,
 
 ## 7. Link load and the baud rate
 
-Measured in CI by the test "The Link Load Is Measured" with both topics at their rates and the three subscriptions fed (/cmd_vel and the heartbeat at 20 Hz, the enable counter at 2 Hz): see the evidence
-document of the step. The baud rate stays a build setting (`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600.
+Measured in CI by the test "The Link Load Is Measured" (ten seconds of virtual time, both topics at their rates, /cmd_vel and the heartbeat at 20 Hz, the enable counter at 2 Hz, the agent confirming
+every reliable message), job 154714046695 of 4360238:
+
+| Build baud | The controller sends | The controller receives | Of the line (10 bits a byte) |
+|---|---|---|---|
+| 115200 | 3424 B/s | 2571 B/s | **29.7 %** and 22.3 % |
+| 921600 | 3428 B/s | 2577 B/s | 3.7 % and 2.8 % |
+
+Rates seen by the probe on the same runs: /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (longest gap 201 ms) at 115200; 10.0007 Hz (101 ms) and 5.0005 Hz (201 ms) at 921600;
+no skipped sequence number, no byte refused by the transmit ring, no write timeout. About 3.4 kB/s out is the 15 messages a second (about 230 bytes each, with the framing and the reliable-stream
+traffic) plus the heartbeats of the stream.
+
+**Decision for Evans (TODO(Evans)):** 115200 carries today's content with 70 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
+(up to 16 faults, 16 subsystems and 8 constraints in one message: not measured, a few hundred bytes more), a second subscribed topic or an error rate on a real cable would use that margin; 921600 gives a factor 8 and costs nothing
+in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 33). The baud rate stays a build setting
+(`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600, and both pass the same tests.
 
 ## 8. Open points
 
+0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is sent again with the same sequence number (a consumer sees a repeat, never a skip).
 1. The names and types of the three subscribed topics and the I8 session protocol (the proposal says its wire details live in I8).
 2. The fields that PR #38 does not have: base_stopped, and the Y32 state in the aux message; a decision on a field or a separate topic for the base-stopped evidence (Decisions 1 and 8 of the proposal).
 3. The RNG for the boot identity; the reset-cause mapping (decision 6); the stale limits are the consumer's and are not enforced here.
