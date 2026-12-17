@@ -28,10 +28,10 @@ git clone --quiet https://github.com/micro-ROS/micro-ROS-Agent.git "${WS}/src/mi
 git -C "${WS}/src/micro_ros_agent" checkout --quiet "${UROS_AGENT_SHA}"
 git clone --quiet https://github.com/micro-ROS/micro_ros_msgs.git "${WS}/src/micro_ros_msgs"
 git -C "${WS}/src/micro_ros_msgs" checkout --quiet "${UROS_MSGS_SHA}"
-mkdir -p "${WS}/src/openamrobot-interfaces"
-curl --fail --silent --show-error --location --retry 5 "https://codeload.github.com/openAMRobot/openamrobot-interfaces/tar.gz/${UROS_INTERFACES_SHA}" | tar -xz -C "${WS}/src/openamrobot-interfaces" --strip-components=1
-# Only the base messages: the navigation and UI packages are not part of this interface and need packages that the tests do not.
-rm -rf "${WS}/src/openamrobot-interfaces/ros2/openamr_nav_msgs" "${WS}/src/openamrobot-interfaces/ros2/openamr_ui_msgs"
+mkdir -p /tmp/uros_interfaces
+curl --fail --silent --show-error --location --retry 5 "https://codeload.github.com/openAMRobot/openamrobot-interfaces/tar.gz/${UROS_INTERFACES_SHA}" | tar -xz -C /tmp/uros_interfaces --strip-components=1
+# Only the base messages: the other packages of the repository (navigation, UI, an install consumer) need packages that the tests do not.
+cp -R /tmp/uros_interfaces/ros2/openamr_base_msgs "${WS}/src/openamr_base_msgs"
 
 # shellcheck disable=SC1091
 source /opt/ros/jazzy/setup.bash
