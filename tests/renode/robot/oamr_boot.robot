@@ -608,7 +608,7 @@ Attach Uros Pty
 Start Uros Agent
     [Arguments]    ${alias}=agent
     Create Directory    ${UROS_WORK}
-    Start Process    bash    -c    source ${ROS_SETUP} && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${UROS_PTY} -b ${BOARD['microros_baud']} -v4
+    Start Process    bash    -c    source ${ROS_SETUP} && source ${ROS_WS_SETUP} && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${UROS_PTY} -b ${BOARD['microros_baud']} -v4
     ...    alias=${alias}    stdout=${UROS_WORK}/${alias}.log    stderr=STDOUT
 
 Stop Uros Agent

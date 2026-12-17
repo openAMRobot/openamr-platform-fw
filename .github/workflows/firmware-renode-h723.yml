@@ -343,7 +343,7 @@ jobs:
           sudo curl --fail --silent --show-error --location --retry 5 -o /usr/share/keyrings/ros-archive-keyring.gpg https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$UBUNTU_CODENAME") main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base python3-colcon-common-extensions libasio-dev libtinyxml2-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base python3-colcon-common-extensions python3-numpy libasio-dev libtinyxml2-dev libssl-dev
 
       - name: Cache of the ROS side (micro-ROS agent, micro_ros_msgs, openamr_base_msgs)
         id: rosside
