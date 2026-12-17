@@ -312,6 +312,41 @@ static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
         }
         (void)memcpy(b->pin_table, table, (size_t)b->n_pins * sizeof(table[0]));
     }
+    if (cfg->n_extra_pins != 0u) {
+        uint8_t k;
+
+        if (cfg->extra_pins == NULL) {
+            return OAMR_STATUS_INVALID;
+        }
+        for (k = 0u; k < cfg->n_extra_pins; ++k) {
+            const oamr_zlac_pin_t *e = &cfg->extra_pins[k];
+            uint8_t j;
+            bool replaced = false;
+
+            if (e->kind != OAMR_ZLAC_PIN_COMPARE && e->kind != OAMR_ZLAC_PIN_PENDING &&
+                e->kind != OAMR_ZLAC_PIN_REPORT) {
+                return OAMR_STATUS_INVALID;
+            }
+            if (e->kind == OAMR_ZLAC_PIN_COMPARE && (!size_valid(e->size) || (e->expected & ~size_mask(e->size)) != 0u ||
+                                                      (e->mask & ~size_mask(e->size)) != 0u)) {
+                return OAMR_STATUS_INVALID;
+            }
+            for (j = 0u; j < b->n_pins; ++j) {
+                if (b->pin_table[j].index == e->index && b->pin_table[j].subindex == e->subindex) {
+                    b->pin_table[j] = *e;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                if (b->n_pins >= OAMR_ZLAC_PINNED_MAX || b->n_pins >= OAMR_CO_UPL_MAX_ENTRIES) {
+                    return OAMR_STATUS_INVALID;
+                }
+                b->pin_table[b->n_pins] = *e;
+                b->n_pins = (uint8_t)(b->n_pins + 1u);
+            }
+        }
+    }
     apply_rulings(b);
     b->pins = b->pin_table;
     cfg_reset(b, OAMR_ZLAC_CFG_READING);

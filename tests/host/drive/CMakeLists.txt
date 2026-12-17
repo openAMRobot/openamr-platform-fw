@@ -82,6 +82,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_zlac_config_seq COMMAND test_zlac_config_seq)
 
+add_executable(test_zlac_extra_pins test_zlac_extra_pins.c)
+target_include_directories(test_zlac_extra_pins PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_extra_pins PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_extra_pins PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wno-float-equal)
+endif()
+add_test(NAME test_zlac_extra_pins COMMAND test_zlac_extra_pins)
+
 foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
         test_zd_output_integrity test_zd_readiness test_zd_inputs test_zd_session)
     add_executable(${t} ${t}.c)

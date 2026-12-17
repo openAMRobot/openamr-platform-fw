@@ -99,6 +99,14 @@ typedef struct {
     bool configure_drive; /* write differing owner-valued entries, read each back */
     bool start_drive_nmt; /* NMT start remote node after a full read-back MATCH */
     oamr_zlac_rulings_t rulings;
+    /* Board-specific pinned entries, optional (NULL and 0 = the table as it is). An entry with the same index and
+     * sub-index as an entry of the pinned table REPLACES it (that is how a board rules a PENDING entry as COMPARE
+     * without a write: write = false; a mismatch then fails the sequence with NOT_WRITABLE); any other entry is
+     * APPENDED. At most OAMR_ZLAC_PINNED_MAX entries in all, else init returns INVALID. Added for the H723 board
+     * (objects that the vendor routine V1.07 table does not hold: the regen thresholds 2027h:03/:04 and the J3 / brake
+     * function 2030h:07/:08). The pinned table itself, and every test of it, is unchanged. */
+    const oamr_zlac_pin_t *extra_pins;
+    uint8_t n_extra_pins;
 } oamr_zlac_config_t;
 
 /* Configuration sequence. */
