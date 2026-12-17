@@ -79,9 +79,18 @@ jobs:
           cmake --build --preset Release-Robot
           arm-none-eabi-size build/Release-Robot/OpenAMRobot.elf
 
+      - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-Robot-921600
+          cmake --build --preset Release-Robot-921600
+          arm-none-eabi-size build/Release-Robot-921600/OpenAMRobot.elf
+
       - name: Hash the ELFs
         run: |
-          mkdir -p renode-artifacts/default renode-artifacts/x3 renode-artifacts/robot
+          mkdir -p renode-artifacts/default renode-artifacts/x3 renode-artifacts/robot renode-artifacts/robot921600
+          cp boards/stm32/OpenAMRobot/build/Release-Robot-921600/OpenAMRobot.elf renode-artifacts/robot921600/
+          (cd renode-artifacts/robot921600 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
           cp boards/stm32/OpenAMRobot/build/Release/OpenAMRobot.elf renode-artifacts/default/
           cp boards/stm32/OpenAMRobot/build/Release-X3/OpenAMRobot.elf renode-artifacts/x3/
           cp boards/stm32/OpenAMRobot/build/Release-Robot/OpenAMRobot.elf renode-artifacts/robot/
@@ -94,6 +103,7 @@ jobs:
             echo "Release     $(cut -d' ' -f1 renode-artifacts/default/OpenAMRobot.elf.sha256)"
             echo "Release-X3  $(cut -d' ' -f1 renode-artifacts/x3/OpenAMRobot.elf.sha256)"
             echo "Release-Robot $(cut -d' ' -f1 renode-artifacts/robot/OpenAMRobot.elf.sha256)"
+            echo "Release-Robot-921600 $(cut -d' ' -f1 renode-artifacts/robot921600/OpenAMRobot.elf.sha256)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -103,6 +113,7 @@ jobs:
             echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/default/OpenAMRobot.elf"
             echo "OAMR_HSE_SOURCE="
             echo "OAMR_MICROROS_UART="
+            echo "OAMR_MICROROS_UART_BAUD="
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/default/board"
           } >> "$GITHUB_ENV"
 
@@ -127,6 +138,7 @@ jobs:
             echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/x3/OpenAMRobot.elf"
             echo "OAMR_HSE_SOURCE=X3_25MHZ"
             echo "OAMR_MICROROS_UART="
+            echo "OAMR_MICROROS_UART_BAUD="
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/x3/board"
           } >> "$GITHUB_ENV"
 
@@ -152,6 +164,7 @@ jobs:
             echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/robot/OpenAMRobot.elf"
             echo "OAMR_HSE_SOURCE="
             echo "OAMR_MICROROS_UART=ROBOT"
+            echo "OAMR_MICROROS_UART_BAUD="
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot/board"
           } >> "$GITHUB_ENV"
 
@@ -169,6 +182,32 @@ jobs:
           want=$(cut -d' ' -f1 renode-artifacts/robot/OpenAMRobot.elf.sha256)
           grep -q "$want" renode-artifacts/robot/robot/robot_output.xml
           echo "Robot ran ELF $want (Release-Robot)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Robot 921600 ELF (UART9 at 921600 baud)
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_MICROROS_UART=ROBOT"
+            echo "OAMR_MICROROS_UART_BAUD=921600"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, Release-Robot-921600
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/robot921600/robot
+
+      - name: The Robot output names the ELF that was built (Release-Robot-921600)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/robot921600/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/robot921600/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-Robot-921600)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

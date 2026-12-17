@@ -81,8 +81,38 @@ static const oamr_byte_transport_t adapter = {
     NULL, transport_read, transport_write, transport_available, transport_dropped, transport_errors,
 };
 
+/* The generated init (main.c) sets OAMR_MICROROS_UART_BAUD_DEFAULT. When the build asks for another rate (CMake cache
+ * variable OAMR_MICROROS_UART_BAUD), the baud-rate register is written here with the HAL's own arithmetic (16 times
+ * oversampling, no prescaler) from the kernel clock of the selected UART, with the UART disabled while it is written
+ * (RM0468, USART_BRR: write it only when UE = 0). Nothing changes at the default rate. The kernel clock is the APB clock the
+ * clock selection points at (USART3: APB1, the reset selection; UART9: APB2, set by its MSP); any other selection stops the
+ * board (Error_Handler), as the rate would be wrong. */
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
+#define OAMR_TRANSPORT_KERNEL_HZ() \
+  ((__HAL_RCC_GET_USART234578_SOURCE() == RCC_USART234578CLKSOURCE_D2PCLK1) ? HAL_RCC_GetPCLK1Freq() : 0U)
+#else
+#define OAMR_TRANSPORT_KERNEL_HZ() \
+  ((__HAL_RCC_GET_USART16_SOURCE() == RCC_USART16CLKSOURCE_D2PCLK2) ? HAL_RCC_GetPCLK2Freq() : 0U)
+#endif
+static void board_transport_apply_baud(void)
+{
+#if OAMR_MICROROS_UART_BAUD_VALUE != OAMR_MICROROS_UART_BAUD_DEFAULT_VALUE
+  const uint32_t kernel_hz = OAMR_TRANSPORT_KERNEL_HZ();
+  const uint32_t brr = UART_DIV_SAMPLING16(kernel_hz, OAMR_MICROROS_UART_BAUD, UART_PRESCALER_DIV1);
+
+  if (kernel_hz == 0U || brr < 16U || brr > 0xFFFFU)
+  {
+    Error_Handler();
+  }
+  CLEAR_BIT(OAMR_TRANSPORT_USART->CR1, USART_CR1_UE);
+  WRITE_REG(OAMR_TRANSPORT_USART->BRR, brr);
+  SET_BIT(OAMR_TRANSPORT_USART->CR1, USART_CR1_UE);
+#endif
+}
+
 void board_transport_init(void)
 {
+  board_transport_apply_baud();
   if (!oamr_uart_rx_init(&uart_rx, rx_storage, (uint32_t)sizeof(rx_storage)))
   {
     /* The ring size is a power of two, checked by a static assert in oamr_board_config.h. */

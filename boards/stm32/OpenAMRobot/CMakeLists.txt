@@ -57,6 +57,15 @@ if(OAMR_MICROROS_UART)
     message(STATUS "micro-ROS UART: ${OAMR_MICROROS_UART}")
 endif()
 
+# Baud rate of the micro-ROS UART (Config/oamr_board_config.h, OAMR_MICROROS_UART_BAUD): 115200 for bring-up, 921600 once
+# the link is stable. The generated init always holds 115200; the board code applies another rate at start.
+set(OAMR_MICROROS_UART_BAUD "115200" CACHE STRING "micro-ROS UART baud rate: 115200, 230400, 460800 or 921600")
+set_property(CACHE OAMR_MICROROS_UART_BAUD PROPERTY STRINGS 115200 230400 460800 921600)
+if(NOT OAMR_MICROROS_UART_BAUD MATCHES "^(115200|230400|460800|921600)$")
+    message(FATAL_ERROR "OAMR_MICROROS_UART_BAUD must be 115200, 230400, 460800 or 921600, not '${OAMR_MICROROS_UART_BAUD}'")
+endif()
+add_compile_definitions(OAMR_MICROROS_UART_BAUD_BUILD=${OAMR_MICROROS_UART_BAUD})
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 

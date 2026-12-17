@@ -55,6 +55,11 @@ oamr_debounce_state_t board_io_y32_state(void)
   return oamr_debounce_state(&debouncer);
 }
 
+board_y32_contacts_t board_io_y32_contacts(void)
+{
+  return board_y32_contacts_from_level(oamr_debounce_state(&debouncer), (uint32_t)OAMR_Y32_CONTACTS_CLOSED_LEVEL);
+}
+
 bool board_io_imu_int1_level(void)
 {
   return board_io_read_high(BOARD_INPUT_IMU_INT1);

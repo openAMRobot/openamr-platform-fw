@@ -722,9 +722,11 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_Label", ins[i].port, ins[i].pin);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, ins[i].name) == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", ins[i].port, ins[i].pin);
-        CHECK(ins[i].pull == OAMR_PIN_PULL_UP || ins[i].pull == OAMR_PIN_PULL_NONE);
+        CHECK(ins[i].pull == OAMR_PIN_PULL_UP || ins[i].pull == OAMR_PIN_PULL_NONE || ins[i].pull == OAMR_PIN_PULL_DOWN);
         CHECK(ioc_get(key, v, sizeof(v)) &&
-              strcmp(v, ins[i].pull == OAMR_PIN_PULL_UP ? "GPIO_PULLUP" : "GPIO_NOPULL") == 0);
+              strcmp(v, ins[i].pull == OAMR_PIN_PULL_UP     ? "GPIO_PULLUP"
+                        : ins[i].pull == OAMR_PIN_PULL_DOWN ? "GPIO_PULLDOWN"
+                                                            : "GPIO_NOPULL") == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_ModeDefaultEXTI", ins[i].port, ins[i].pin);
         CHECK(ins[i].exti == OAMR_EXTI_RISING_FALLING);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_MODE_IT_RISING_FALLING") == 0);
@@ -732,9 +734,11 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "%s_Pin", ins[i].name);
         CHECK(strstr(main_text, key) != NULL);
     }
-    /* IMU INT1 (PG12): both edges, internal pull-up. Y32 (PC8): both edges, no internal pull (the divider is the load). */
+    /* IMU INT1 (PG12): both edges, internal pull-up. Y32 (PC8, behind an optocoupler, closed level 0): both edges, internal
+     * pull-up as a backup of the external 10 kohm (OAMR_Y32_PULL follows OAMR_Y32_CONTACTS_CLOSED_LEVEL). */
+    CHECK(OAMR_Y32_PULL == OAMR_PIN_PULL_UP);
     CHECK(strstr(main_text, "GPIO_InitStruct.Pin = IMU_INT1_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
-    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = Y32_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_NOPULL;") != NULL);
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = Y32_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
     /* The EXTI interrupts of the IMU INT1 line (EXTI12, vector EXTI15_10) and of Y32 (EXTI8, vector EXTI9_5) are enabled
      * in the .ioc and in MX_GPIO_Init(); the EXTI3 line of the removed RESET input is not. */
     CHECK(!ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
@@ -895,9 +899,9 @@ static void test_timer_and_uart_policy(void)
 
     CHECK(ioc_num("TIM13.Prescaler") == OAMR_TIM13_PRESCALER);
     CHECK(ioc_num("TIM13.Period") == OAMR_TIM13_PERIOD);
-    CHECK(ioc_num("USART3.BaudRate") == OAMR_MICROROS_UART_BAUD);
+    CHECK(ioc_num("USART3.BaudRate") == OAMR_MICROROS_UART_BAUD_DEFAULT);
     CHECK(ioc_is("USART3.Mode", "MODE_TX_RX"));
-    CHECK(ioc_num("UART9.BaudRate") == OAMR_MICROROS_UART_BAUD);
+    CHECK(ioc_num("UART9.BaudRate") == OAMR_MICROROS_UART_BAUD_DEFAULT);
     CHECK(ioc_is("UART9.Mode", "MODE_TX_RX"));
     /* 7.17-K takes wheel speed from the ZLAC over CAN1: no encoder timers. TIM13 is the only timer. */
     for (i = 0u; i < 64u; i++) {
@@ -936,8 +940,8 @@ static void test_uart9_robot_transport(void)
     CHECK(ioc_is("NVIC.UART9_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
     CHECK(ioc_is("NVIC.USART3_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
     /* Generated init: the same parameters as USART3, the baud from the config header's number. */
-    CHECK(main_c_has("huart9.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD));
-    CHECK(main_c_has("huart3.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD));
+    CHECK(main_c_has("huart9.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD_DEFAULT));
+    CHECK(main_c_has("huart3.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD_DEFAULT));
     u9 = strstr(main_text, "static void MX_UART9_Init(void)\n{");
     CHECK(u9 != NULL);
     if (u9 != NULL) {
@@ -988,6 +992,28 @@ static void test_uart9_robot_transport(void)
     CHECK(strstr(ioc_text, "UART9.DMA") == NULL && strstr(ioc_text, "DMA_UART9") == NULL);
     free(it);
     free(msp);
+    free(transport);
+}
+
+static void test_baud_is_a_build_setting(void)
+{
+    char *cmake = read_board_file("CMakeLists.txt");
+    char *presets = read_board_file("CMakePresets.json");
+    char *transport = read_board_file("App/Src/board_transport.c");
+
+    CHECK(cmake != NULL && presets != NULL && transport != NULL);
+    if (cmake != NULL && presets != NULL && transport != NULL) {
+        /* The CMake cache variable feeds the named parameter; the generated init keeps the default. */
+        CHECK(strstr(cmake, "set(OAMR_MICROROS_UART_BAUD \"115200\" CACHE STRING") != NULL);
+        CHECK(strstr(cmake, "add_compile_definitions(OAMR_MICROROS_UART_BAUD_BUILD=") != NULL);
+        CHECK(strstr(presets, "\"OAMR_MICROROS_UART_BAUD\": \"921600\"") != NULL);
+        CHECK(strstr(transport, "WRITE_REG(OAMR_TRANSPORT_USART->BRR, brr);") != NULL);
+        CHECK(strstr(transport, "UART_DIV_SAMPLING16(kernel_hz, OAMR_MICROROS_UART_BAUD, UART_PRESCALER_DIV1)") != NULL);
+        CHECK(strstr(transport, "  board_transport_apply_baud();") != NULL);
+    }
+    CHECK(OAMR_MICROROS_UART_BAUD_DEFAULT == 115200u);
+    free(cmake);
+    free(presets);
     free(transport);
 }
 
@@ -1047,6 +1073,7 @@ int main(void)
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
     RUN(test_uart9_robot_transport);
+    RUN(test_baud_is_a_build_setting);
     RUN(test_ethernet_is_kept_but_not_initialised);
     free(ioc_text);
     free(main_text);

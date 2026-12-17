@@ -50,7 +50,7 @@ The calibration call is in USER CODE ADC1_Init 2.
 | PG0 | `RESERVED_OUT_PG0` | output push-pull | **pull-down** | low | none |
 | PG1 | `RESERVED_OUT_PG1` | output push-pull | **pull-down** | low | none |
 | PG12 | `IMU_INT1_IN` | input, interrupt | pull-up | n/a | line 12, rising and falling |
-| PC8 | `Y32_IN` | input, interrupt | **none** (`GPIO_NOPULL`; CubeMX may omit `GPIO_PuPd` for it) | n/a | line 8, rising and falling |
+| PC8 | `Y32_IN` | input, interrupt | **pull-up** (`GPIO_PULLUP`; the backup of the external 10 kohm of the optocoupler front end, PC8 low = contacts closed; `OAMR_Y32_PULL` follows `OAMR_Y32_CONTACTS_CLOSED_LEVEL`) | n/a | line 8, rising and falling |
 | PD14, PD15 | (none) | `UART9_RX`, `UART9_TX`, AF11, no pull | none | n/a | none |
 | PE2, PE3, PG2, PG3 | MB7060 triggers | output push-pull | none | low | none |
 | PE11 | `IMU_CS` | output push-pull | none | **high** | none |
@@ -168,7 +168,7 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 | `ADC_HandleTypeDef hadc1`, `MX_ADC1_Init` and its prototype | 12-bit, scan disabled, one conversion (channel 15 rank 1), 810.5 cycles, `ADC_CLOCK_SYNC_PCLK_DIV4` |
 | call order | `MX_UART5_Init`, `MX_UART9_Init`, `MX_ADC1_Init`, `MX_IWDG1_Init` |
 | `UART_HandleTypeDef huart9`, `MX_UART9_Init` and its prototype | UART9 asynchronous, 115200 8N1, TX and RX, no flow control, FIFO thresholds as the other UARTs, no DMA; the baud equals `OAMR_MICROROS_UART_BAUD` (`test_ioc_contract` checks it) |
-| `MX_GPIO_Init` | the pull-down on PG0/PG1 (labels `RESERVED_OUT_PG0`, `RESERVED_OUT_PG1`), `GPIO_MODE_IT_RISING_FALLING` with pull-up on PG12 and **no pull on PC8** (`Y32_IN`), the output-level write for PG0/PG1, and `HAL_NVIC_EnableIRQ` for EXTI15_10 and EXTI9_5 only |
+| `MX_GPIO_Init` | the pull-down on PG0/PG1 (labels `RESERVED_OUT_PG0`, `RESERVED_OUT_PG1`), `GPIO_MODE_IT_RISING_FALLING` with pull-up on PG12 and **pull-up on PC8** (`Y32_IN`, the opto front end), the output-level write for PG0/PG1, and `HAL_NVIC_EnableIRQ` for EXTI15_10 and EXTI9_5 only |
 | `MX_IWDG1_Init` | prescaler 8, reload 399, window 4095 (the run values) |
 | `SystemClock_Config` | the eight clock lines use the `OAMR_*` macro names (section 1, "HSE source"); everything else is CubeMX's: LDO supply, voltage scale 2, `RCC_PLLSOURCE_HSE`, `RCC_PLL1VCOWIDE`, HPRE /2, APB /2, `FLASH_LATENCY_1` |
 
@@ -225,6 +225,7 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 |---|---|
 | X3 clock: DIVM1 2, DIVN1 30, FRACN1 **5898** (VCO 383 999 633 Hz, -0.96 ppm), input range 8 to 16 MHz (the setting first named in platform-fw issue #67, 5 / 76 / 6554, had a 5 MHz input, below the 8 MHz of the sigma-delta lock-time condition, DS13313 Table 39) | section 1, "HSE source" |
 | UART9 enabled in CubeMX: asynchronous, PD14 RX and PD15 TX on AF11, 115200 8N1, **no flow control, no DMA**, NVIC `UART9_IRQn` 5, 0; `MX_UART9_Init` called before `MX_ADC1_Init` | section 1, "GPIO and EXTI", "NVIC", section 2 |
-| PC8 as `Y32_IN`: GPIO input with external interrupt on both edges, **no pull**, NVIC `EXTI9_5_IRQn` 5, 0 | section 1, "GPIO and EXTI", "NVIC" |
+| PC8 as `Y32_IN`: GPIO input with external interrupt on both edges, **internal pull-up** (optocoupler front end), NVIC `EXTI9_5_IRQn` 5, 0 | section 1, "GPIO and EXTI", "NVIC" |
 | `UART9_IRQHandler` and `USART3_IRQHandler`: `board_transport_uart_irq()` only for the selected UART (`OAMR_MICROROS_UART`), `HAL_UART_IRQHandler` for the other; `EXTI9_5_IRQHandler` with one call for PC8; `#include "oamr_board_config.h"` in USER CODE Includes | section 2, "Other files" |
 | Board CMakeLists/presets: `OAMR_MICROROS_UART` cache variable (empty, BENCH or ROBOT) and `Release-Robot` | section 2, "Other files" |
+| The micro-ROS baud is a build setting (CMake cache variable `OAMR_MICROROS_UART_BAUD`, default 115200, presets `Release-Robot` and `Release-Robot-921600`): the generated `MX_USART3_UART_Init` and `MX_UART9_Init` and the .ioc keep 115200 (`OAMR_MICROROS_UART_BAUD_DEFAULT`); `board_transport_init()` writes `USART_BRR` when the build asks for another rate. A regeneration must not change the rate | section 2, "Other files" |

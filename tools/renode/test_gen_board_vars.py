@@ -42,6 +42,10 @@ class BoardVars(unittest.TestCase):
         self.assertEqual((b["microros_uart"], b["microros_instance"], b["microros_baud"]), ("ROBOT_UART9_PD14_PD15", "UART9", 115200))
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", microros_uart="USB")
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", microros_uart="ROBOT", microros_baud="921600"))
+        self.assertEqual((b["microros_instance"], b["microros_baud"], b["uart_kernel_hz"]), ("UART9", 921600, 48000000))
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", microros_baud="57600")
 
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):
@@ -60,8 +64,9 @@ class BoardVars(unittest.TestCase):
         self.assertNotIn("contact_sense", b)  # the stop and RESET contact inputs are gone (Architecture E)
         self.assertEqual([i["name"] for i in b["inputs"]], ["IMU_INT1_IN", "Y32_IN"])
         y32 = b["inputs"][1]
-        self.assertEqual((y32["port"], y32["pin"], y32["pull"]), ("C", 8, 0))  # PC8, no internal pull
+        self.assertEqual((y32["port"], y32["pin"], y32["pull"]), ("C", 8, 1))  # PC8, internal pull-up (the opto front end)
         self.assertEqual(b["y32_stable_us"], 10000)
+        self.assertEqual(b["y32_closed_level"], 0)  # PC8 low = Y32 high = contacts closed
 
     def test_overrides_follow_the_source_and_wire_every_output(self):
         for source, hz in (("", 8000000), ("X3_25MHZ", 25000000)):

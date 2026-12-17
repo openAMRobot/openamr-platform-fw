@@ -18,6 +18,12 @@ ${ELF}                   %{OAMR_ELF=${REPO}/boards/stm32/OpenAMRobot/build/Relea
 ${HSE_SOURCE}            %{OAMR_HSE_SOURCE=}
 # The CMake cache variable OAMR_MICROROS_UART of the build under test: empty or BENCH (USART3), ROBOT (UART9).
 ${MICROROS_UART}         %{OAMR_MICROROS_UART=}
+# The CMake cache variable OAMR_MICROROS_UART_BAUD of the build under test: empty (115200), 230400, 460800 or 921600.
+${MICROROS_BAUD}         %{OAMR_MICROROS_UART_BAUD=}
+# USART_BRR is at offset 0x0C (RM0468 section 53.8); USART3 is at 0x40004800 and UART9 at 0x40011800 (RM0468 Table 7).
+${USART3_BASE}           ${0x40004800}
+${UART9_BASE}            ${0x40011800}
+${USART_BRR_OFFSET}      ${0x0C}
 ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
@@ -77,7 +83,7 @@ Prepare Board
     Setup
     File Should Exist    ${ELF}
     ${result}=    Run Process    python3    ${REPO}/tools/renode/gen_board_vars.py    --repo    ${REPO}
-    ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --elf    ${ELF}    --out    ${OUT}
+    ...    --hse-source    ${HSE_SOURCE}    --microros-uart    ${MICROROS_UART}    --microros-baud    ${MICROROS_BAUD}    --elf    ${ELF}    --out    ${OUT}
     Log    ${result.stdout}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     ${json}=    Get File    ${OUT}/board.json
@@ -97,6 +103,16 @@ Prepare Board
     ...    msg=edge_count is not one 32-bit counter per input of the board table
     Should Be Equal As Integers    ${board['symbols']['latest']['size']}    ${SENSE_STRUCT_SIZE}
     ...    msg=board_sense_t has changed size: the tests read its fields by offset
+
+UART Kernel Clock Of The Model
+    [Documentation]    The kernel clock of the UARTs (APB1 and APB2, HCLK / 2) as the HAL computed it in this run, so as the
+    ...    baud-rate register was written. Renode's RCC model ignores FRACN (see Clock Tolerance Percent), so for the image with
+    ...    a fractional PLL the HAL saw SYSCLK = HSE / DIVM * DIVN / DIVP (187.5 MHz for the 25 MHz crystal), and the divisions
+    ...    by the AHB and APB prescalers (2 and 2) follow; for every other image it is the firmware's own number (board.json).
+    ${pll}=    Set Variable    ${BOARD['pll1']}
+    IF    ${pll['fracn']} == 0    RETURN    ${BOARD['uart_kernel_hz']}
+    ${sysclk}=    Evaluate    ${BOARD['hse_hz']} // ${pll['divm']} * ${pll['divn']} // ${pll['divp']}
+    RETURN    ${{ ${sysclk} // 4 }}
 
 Clock Tolerance Percent
     [Documentation]    0 for an image whose PLL has no fractional part. Otherwise the smallest tolerance (percent) that
@@ -156,6 +172,19 @@ Input Edge Count
     ${base}=    Symbol Address    edge_count
     ${value}=    Read Word    ${{ ${base} + 4 * ${index} }}
     RETURN    ${value}
+
+Drive Y32 Contacts
+    [Documentation]    Drives PC8 to the level of "closed" or "open" contacts (board.json y32_closed_level, from the header).
+    [Arguments]    ${contacts}
+    ${high}=    Evaluate    bool(${BOARD['y32_closed_level']}) == ($contacts == 'closed')
+    Set Input Pin    Y32_IN    ${high}
+
+Y32 Debounced State For
+    [Documentation]    The debounced state (1 low, 2 high) that "closed" or "open" contacts give with this polarity.
+    [Arguments]    ${contacts}
+    ${high}=    Evaluate    bool(${BOARD['y32_closed_level']}) == ($contacts == 'closed')
+    ${state}=    Set Variable If    ${high}    ${DEB_HIGH}    ${DEB_LOW}
+    RETURN    ${state}
 
 Monitor Number
     [Arguments]    ${command}
@@ -412,16 +441,20 @@ IMU INT1 Edges Are Counted By EXTI
     ${after}=    Read Word    ${edges}
     Should Be Equal As Integers    ${{ ${after} - ${before} }}    3    one count per edge: rising, falling, rising
 
-Y32 Starts Unknown, Settles To The Level After The Debounce Time, And A Glitch Is Ignored
-    [Documentation]    The test drives PC8 (the board table's Y32_IN, sysbus.gpioPortC OnGPIO 8) explicitly. High from the
-    ...    start: the debounced state is UNKNOWN in the first pass and until the level has been stable for the stable time
-    ...    (OAMR_Y32_STABLE_US from board.json), then HIGH; low: still HIGH before that time, LOW after it; a high pulse
-    ...    shorter than the stable time changes nothing (no transition, one glitch counted) while EXTI counts both of its
-    ...    edges. The stop logic is step 2.2: nothing here acts on the state.
+Y32 Contacts Start Unknown, Settle After The Debounce Time, And A Glitch Is Ignored
+    [Documentation]    The test drives PC8 (the board table's Y32_IN, sysbus.gpioPortC OnGPIO 8) explicitly, with the polarity
+    ...    of the firmware's own header (board.json y32_closed_level: the optocoupler pulls PC8 LOW when Y32 is high, i.e. when
+    ...    the safety contacts are closed). Contacts closed from the start: the debounced state is UNKNOWN in the first pass and
+    ...    until the level has been stable for the stable time (OAMR_Y32_STABLE_US), then the level of "closed"; contacts opened:
+    ...    still "closed" before that time, "open" after it; a closed pulse shorter than the stable time changes nothing (no
+    ...    transition, one glitch counted) while EXTI counts both of its edges. Open or unknown is never read as closed. The
+    ...    stop logic is step 2.2: nothing here acts on the state.
     ${stable_s}=    Evaluate    ${BOARD['y32_stable_us']} / 1e6
     ${half}=    Evaluate    ${stable_s} / 2
     ${margin}=    Evaluate    ${stable_s} * 2
-    Set Input Pin    Y32_IN    true
+    ${closed_state}=    Y32 Debounced State For    closed
+    ${open_state}=    Y32 Debounced State For    open
+    Drive Y32 Contacts    closed
     Run To Main Loop
     ${state}=    Y32 State
     Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    Y32 must be unknown in the first pass, before the stable time
@@ -429,26 +462,26 @@ Y32 Starts Unknown, Settles To The Level After The Debounce Time, And A Glitch I
     Should Be Equal As Integers    ${stable_us}    ${BOARD['y32_stable_us']}    the debouncer does not use the configured stable time
     Run For    ${half}
     ${state}=    Y32 State
-    Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    Y32 must still be unknown at half the stable time
+    Should Be Equal As Integers    ${state}    ${DEB_UNKNOWN}    Y32 must still be unknown at half the stable time (unknown is not closed)
     Run For    ${margin}
     ${state}=    Y32 State
-    Should Be Equal As Integers    ${state}    ${DEB_HIGH}    Y32 stable high must read HIGH after the stable time
-    Set Input Pin    Y32_IN    false
+    Should Be Equal As Integers    ${state}    ${closed_state}    stable closed contacts must read closed after the stable time
+    Drive Y32 Contacts    open
     Run For    ${half}
     ${state}=    Y32 State
-    Should Be Equal As Integers    ${state}    ${DEB_HIGH}    a level that has not been stable for the stable time must not be accepted
+    Should Be Equal As Integers    ${state}    ${closed_state}    a level that has not been stable for the stable time must not be accepted
     Run For    ${margin}
     ${state}=    Y32 State
-    Should Be Equal As Integers    ${state}    ${DEB_LOW}    Y32 stable low must read LOW after the stable time
+    Should Be Equal As Integers    ${state}    ${open_state}    stable open contacts must read open after the stable time
     ${transitions}=    Debouncer Field    ${DEB_TRANSITIONS_AT}
     ${glitches}=    Debouncer Field    ${DEB_GLITCHES_AT}
     ${edges}=    Input Edge Count    Y32_IN
-    Set Input Pin    Y32_IN    true
+    Drive Y32 Contacts    closed
     Run For    ${half}
-    Set Input Pin    Y32_IN    false
+    Drive Y32 Contacts    open
     Run For    ${margin}
     ${state}=    Y32 State
-    Should Be Equal As Integers    ${state}    ${DEB_LOW}    a pulse shorter than the stable time must be ignored
+    Should Be Equal As Integers    ${state}    ${open_state}    a closed pulse shorter than the stable time must be ignored
     ${after_transitions}=    Debouncer Field    ${DEB_TRANSITIONS_AT}
     ${after_glitches}=    Debouncer Field    ${DEB_GLITCHES_AT}
     ${after_edges}=    Input Edge Count    Y32_IN
@@ -456,12 +489,30 @@ Y32 Starts Unknown, Settles To The Level After The Debounce Time, And A Glitch I
     Should Be Equal As Integers    ${after_glitches}    ${{ ${glitches} + 1 }}    the dropped pending change is counted once
     Should Be Equal As Integers    ${after_edges}    ${{ ${edges} + 2 }}    EXTI counts both edges of the glitch
 
-A Y32 Pin That Nobody Drives Reads Low In The Model
-    [Documentation]    Renode cannot model a floating input: its GPIO has no electrical levels and no pull, so an input that no
-    ...    one drives reads low, and the firmware debounces that to LOW after the stable time, with no edge counted. This test
-    ...    documents the model, not the hardware. On the real board an undriven Y32 pin is the divider's 4.7 kohm to the
-    ...    SD-50B minus rail: if that rail is not bonded to the pack minus the pin floats and its level is undefined
-    ...    (first power-up checklist, Y32 items). The test does not drive Y32 at all.
+Y32 Open Contacts From The Start Never Read As Closed
+    [Documentation]    With the contacts open (PC8 driven to the "open" level) from the first instruction, the debounced state
+    ...    is UNKNOWN in the first pass and then "open", and is never the state of "closed" at any moment. The one-way rule of
+    ...    step 2.2 (open or unknown is a stop; closed never enables anything) rests on this.
+    ${stable_s}=    Evaluate    ${BOARD['y32_stable_us']} / 1e6
+    ${closed_state}=    Y32 Debounced State For    closed
+    ${open_state}=    Y32 Debounced State For    open
+    Drive Y32 Contacts    open
+    Run To Main Loop
+    FOR    ${step}    IN RANGE    0    5
+        ${state}=    Y32 State
+        Should Not Be Equal As Integers    ${state}    ${closed_state}    open contacts were read as closed
+        Run For    ${stable_s}
+    END
+    ${state}=    Y32 State
+    Should Be Equal As Integers    ${state}    ${open_state}
+
+A Y32 Pin That Nobody Drives Is Not Modelled
+    [Documentation]    Renode cannot model a floating input or a pull-up on a GPIO input: an input that no one drives reads
+    ...    low, whatever the firmware configured. With the optocoupler polarity, low means "closed", the opposite of the
+    ...    hardware, where the external 10 kohm pull-up and the internal one make an unconnected PC8 read high = open = stop.
+    ...    So this test documents the model, not the hardware: the firmware debounces what the model gives (low) after the
+    ...    stable time, with no edge counted, and the real fault cases (opto open, wire break, pull-up missing) are
+    ...    first power-up checks. Every other Y32 test drives the pin explicitly. This one does not drive it at all.
     Run To Main Loop
     ${stable_s}=    Evaluate    ${BOARD['y32_stable_us']} / 1e6
     ${margin}=    Evaluate    ${stable_s} * 2
@@ -472,6 +523,21 @@ A Y32 Pin That Nobody Drives Reads Low In The Model
     Should Be Equal As Integers    ${state}    ${DEB_LOW}    the model reads an undriven input low
     ${edges}=    Input Edge Count    Y32_IN
     Should Be Equal As Integers    ${edges}    0    no edge was produced by an input that nobody drives
+
+The Selected UART Runs At The Build Setting Baud Rate
+    [Documentation]    The baud-rate register (USART_BRR) of the micro-ROS UART of the build holds the kernel clock divided by the
+    ...    baud rate, rounded as the HAL does it (16 times oversampling, no prescaler): for the default build the HAL's own value
+    ...    from the generated init (115200), for a build with the CMake cache variable OAMR_MICROROS_UART_BAUD (preset
+    ...    Release-Robot-921600) the value that board_transport_init() writes. The baud and the kernel clock come from the
+    ...    firmware's header through board.json.
+    Run To Main Loop
+    ${base}=    Set Variable If    '${BOARD['microros_instance']}' == 'USART3'    ${USART3_BASE}    ${UART9_BASE}
+    ${brr}=    Read Word    ${{ ${base} + ${USART_BRR_OFFSET} }}
+    ${baud}=    Set Variable    ${BOARD['microros_baud']}
+    ${kernel_hz}=    UART Kernel Clock Of The Model
+    ${want}=    Evaluate    (${kernel_hz} + ${baud} // 2) // ${baud}
+    Log    BRR ${brr}, expected ${want} for ${baud} baud at ${kernel_hz} Hz
+    Should Be Equal As Integers    ${brr}    ${want}    the baud-rate register does not match the build setting ${baud}
 
 Bytes Written Into The Selected UART Reach The Receive Ring Buffer
     [Documentation]    100 bytes written into the micro-ROS UART of the build (USART3 on the bench, UART9 on the robot) arrive in the ring buffer through the RXNE interrupt: the count, the

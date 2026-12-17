@@ -331,17 +331,17 @@ _Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS, "a stale re
 
 /* ---- Debounced inputs ------------------------------------------------------ */
 
-/* Y32_IN (PC8): the PNOZ s3 semiconductor output Y32 behind the owner's divider (oamr_board_pins.h). High means
- * the safety contacts are closed (PNOZ s3 operating manual 21395-EN, "Status indicators": "Safety contacts are
- * closed and semiconductor output Y32 carries a high signal"). The level is read in the main loop and debounced
- * with the portable debouncer (firmware/safety_io, debounce.h), which starts "unknown"; EXTI only counts edges. The
- * Y32 stop logic (low or unknown is a stop, the 50 ms budget, a fresh enable) is step 2.2: this layer only
- * reports the debounced level.
+/* Y32_IN (PC8): the PNOZ s3 semiconductor output Y32 behind an optocoupler (oamr_board_pins.h): PC8 LOW means the safety
+ * contacts are CLOSED (Y32 high: PNOZ s3 operating manual 21395-EN, "Status indicators": "Safety contacts are closed and
+ * semiconductor output Y32 carries a high signal"), HIGH means open, Y32 off, a broken wire or an open opto. The level is
+ * read in the main loop and debounced with the portable debouncer (firmware/safety_io, debounce.h), which starts "unknown";
+ * EXTI only counts edges. board_io_y32_contacts() applies OAMR_Y32_CONTACTS_CLOSED_LEVEL and returns unknown, open or
+ * closed. The Y32 rule of step 2.2: "open" or "unknown" is a stop after the 10 ms debounce (50 ms to the first ZLAC
+ * disable frame, debounce included); "closed" never enables anything by itself, a fresh firmware enable is still needed. The stop
+ * logic is not in this layer; it only reports the debounced contacts.
  *
- * The divider settles in about 47 us (33 kohm and 4.7 kohm with 10 nF: tau 41 us rising and 47 us falling), so
- * the stable time is a debounce against noise, not a filter for the divider. TODO(Evans): the stable time; 10 ms is
- * a placeholder that leaves most of the 50 ms Y32 stop budget of step 2.2 for the loop pass and the CAN frames.
- * A pass that finds the previous sample older than OAMR_INPUT_MAX_SAMPLE_GAP_US throws a debounced state back to
+ * The stable time is 10 ms, accepted by the owner (17 Dec). It leaves most of the 50 ms Y32 stop budget for the loop pass and
+ * the CAN frames. A pass that finds the previous sample older than OAMR_INPUT_MAX_SAMPLE_GAP_US throws a debounced state back to
  * unknown; the gap is above the stall budget so a normal pass never does that. */
 #define OAMR_Y32_STABLE_US UINT32_C(10000)
 #define OAMR_Y32_STOP_BUDGET_MS UINT32_C(50)
@@ -392,10 +392,25 @@ _Static_assert(OAMR_INPUT_MAX_SAMPLE_GAP_US < OAMR_IWDG_RUN_TIMEOUT_MIN_MS * UIN
 #define OAMR_MICROROS_UART OAMR_MICROROS_UART_BENCH
 #endif
 
-/* Baud rate of the micro-ROS UART, bench and robot: 8N1. Named parameter: the generated init of USART3 and UART9
- * (main.c) and the .ioc (USART3.BaudRate, UART9.BaudRate) must say the same, test_ioc_contract checks it.
- * TODO(Evans): the rate micro-ROS will use. */
-#define OAMR_MICROROS_UART_BAUD UINT32_C(115200)
+/* Baud rate of the micro-ROS UART, bench and robot: 8N1. 115200 for bring-up; the plan is 921600 once the link is stable.
+ * It is a BUILD SETTING: the CMake cache variable OAMR_MICROROS_UART_BAUD (115200, 230400, 460800 or 921600; default 115200;
+ * presets Release-Robot and Release-Robot-921600) passes OAMR_MICROROS_UART_BAUD_BUILD, which feeds the named parameter
+ * OAMR_MICROROS_UART_BAUD below. The generated init (main.c, the .ioc) always holds OAMR_MICROROS_UART_BAUD_DEFAULT; when
+ * the build asks for another rate board_transport_init() writes the baud-rate register of the selected UART from the
+ * kernel clock (the same arithmetic as the HAL), so a CubeMX regeneration cannot change the rate. test_ioc_contract
+ * checks the .ioc and main.c against the default. TODO(Evans): the rate micro-ROS will use once stable. */
+#define OAMR_MICROROS_UART_BAUD_DEFAULT_VALUE 115200
+#define OAMR_MICROROS_UART_BAUD_DEFAULT UINT32_C(115200)
+#ifdef OAMR_MICROROS_UART_BAUD_BUILD
+#define OAMR_MICROROS_UART_BAUD_VALUE OAMR_MICROROS_UART_BAUD_BUILD /* a plain number, usable in #if */
+#else
+#define OAMR_MICROROS_UART_BAUD_VALUE OAMR_MICROROS_UART_BAUD_DEFAULT_VALUE
+#endif
+#define OAMR_MICROROS_UART_BAUD ((uint32_t)OAMR_MICROROS_UART_BAUD_VALUE)
+#if OAMR_MICROROS_UART_BAUD_VALUE != 115200 && OAMR_MICROROS_UART_BAUD_VALUE != 230400 && \
+    OAMR_MICROROS_UART_BAUD_VALUE != 460800 && OAMR_MICROROS_UART_BAUD_VALUE != 921600
+#error "the micro-ROS baud rate is one of 115200, 230400, 460800, 921600"
+#endif
 
 #if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
 #define OAMR_MICROROS_UART_LABEL "BENCH_USART3_VCP"

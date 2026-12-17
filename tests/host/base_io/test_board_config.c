@@ -7,6 +7,7 @@
 #include "oamr/iwdg_timing.h"
 #include "oamr/output_safe_state.h"
 #include "oamr/tick_clock.h"
+#include "board_y32.h"
 #include "oamr_board_config.h"
 #include "oamr_board_pins.h"
 
@@ -208,7 +209,8 @@ static void test_transport_selection(void)
     CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "BENCH_USART3_VCP") == 0);
     CHECK(strcmp(OAMR_MICROROS_UART_INSTANCE_NAME, "USART3") == 0);
 #endif
-    CHECK(OAMR_MICROROS_UART_BAUD == 115200u);
+    CHECK(OAMR_MICROROS_UART_BAUD_DEFAULT == 115200u);
+    CHECK(OAMR_MICROROS_UART_BAUD == 115200u); /* the host tests are built without the build setting */
     /* The receive ring is a power of two and holds at least four loop periods at 115200 baud (11520 bytes/s). */
     CHECK(OAMR_TRANSPORT_RX_RING_BYTES == 1024u);
     CHECK((OAMR_TRANSPORT_RX_RING_BYTES & (OAMR_TRANSPORT_RX_RING_BYTES - 1u)) == 0u);
@@ -274,6 +276,21 @@ static const input_row_t input_rows[] = {
 #undef OAMR_X_IN
 };
 
+static void test_y32_contacts_mapping(void)
+{
+    /* The opto polarity (closed level 0): PC8 low = Y32 high = closed, PC8 high = open, unknown stays unknown. */
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_LOW, 0u) == BOARD_Y32_CLOSED);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_HIGH, 0u) == BOARD_Y32_OPEN);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_UNKNOWN, 0u) == BOARD_Y32_UNKNOWN);
+    /* The other polarity (a front end that is high when closed). */
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_HIGH, 1u) == BOARD_Y32_CLOSED);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_LOW, 1u) == BOARD_Y32_OPEN);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_UNKNOWN, 1u) == BOARD_Y32_UNKNOWN);
+    /* Unknown is never closed, and nothing but a stable level gives closed (the debouncer starts unknown). */
+    CHECK(BOARD_Y32_UNKNOWN == 0);
+    CHECK(board_y32_contacts_from_level((oamr_debounce_state_t)7, 0u) == BOARD_Y32_UNKNOWN);
+}
+
 static void test_input_table(void)
 {
     size_t i;
@@ -285,9 +302,12 @@ static void test_input_table(void)
     CHECK(n == 2u);
     CHECK(strcmp(input_rows[0].name, "IMU_INT1_IN") == 0 && input_rows[0].port == 'G' && input_rows[0].pin == 12u);
     CHECK(strcmp(input_rows[1].name, "Y32_IN") == 0 && input_rows[1].port == 'C' && input_rows[1].pin == 8u);
-    /* IMU INT1 has the internal pull-up; Y32 has none (the owner's divider, 33 kohm / 4.7 kohm, is the load). */
+    /* IMU INT1 has the internal pull-up. Y32 is behind an optocoupler (the transistor pulls PC8 to ground, external 10 kohm
+     * pull-up): PC8 low = contacts closed, and the internal pull-up is on as a backup so a missing pull-up reads "open". */
     CHECK(input_rows[0].pull == OAMR_PIN_PULL_UP);
-    CHECK(input_rows[1].pull == OAMR_PIN_PULL_NONE);
+    CHECK(OAMR_Y32_CONTACTS_CLOSED_LEVEL == 0);
+    CHECK(OAMR_Y32_PULL == OAMR_PIN_PULL_UP);
+    CHECK(input_rows[1].pull == OAMR_Y32_PULL);
     for (i = 0u; i < n; i++) {
         /* Both edges counted; the EXTI signal name carries the line number. */
         CHECK(input_rows[i].exti == OAMR_EXTI_RISING_FALLING);
@@ -335,6 +355,7 @@ int main(void)
     RUN(test_transport_selection);
     RUN(test_boot_output_table);
     RUN(test_input_table);
+    RUN(test_y32_contacts_mapping);
     RUN(test_adc_table);
     return TEST_END();
 }

@@ -2,6 +2,7 @@
 #ifndef BOARD_IO_H
 #define BOARD_IO_H
 
+#include "board_y32.h"
 #include "oamr/debounce.h"
 
 #include <stdbool.h>
@@ -36,11 +37,14 @@ void board_io_reset(void);
 bool board_io_poll(uint64_t now_us);
 
 /*
- * Debounced level of Y32: OAMR_DEBOUNCE_HIGH is "safety contacts closed", LOW is "open", UNKNOWN until the level
- * has been stable once and after a sampling gap or a clock discontinuity. What the state means for motion is
- * step 2.2 (low or unknown is a stop); nothing here acts on it.
+ * Debounced level of the PC8 pin (electrical: HIGH or LOW), UNKNOWN until the level has been stable once and after a
+ * sampling gap or a clock discontinuity. With the optocoupler, LOW is "safety contacts closed". What the state means for
+ * motion is step 2.2 (open or unknown is a stop); nothing here acts on it.
  */
 oamr_debounce_state_t board_io_y32_state(void);
+
+/* The same, as contacts: unknown, open or closed (OAMR_Y32_CONTACTS_CLOSED_LEVEL applied). */
+board_y32_contacts_t board_io_y32_contacts(void);
 
 /* Raw level of the IMU INT1 pin (true = high), and EXTI edges counted per input. */
 bool board_io_imu_int1_level(void);

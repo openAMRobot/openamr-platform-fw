@@ -13,6 +13,8 @@ int main(void)
 {
     (void)printf("hse_source=%s\n", OAMR_HSE_SOURCE_LABEL);
     (void)printf("y32_stable_us=%lu\n", (unsigned long)OAMR_Y32_STABLE_US);
+    (void)printf("y32_closed_level=%lu\n", (unsigned long)OAMR_Y32_CONTACTS_CLOSED_LEVEL);
+    (void)printf("uart_kernel_hz=%lu\n", (unsigned long)(OAMR_HCLK_HZ / UINT32_C(2))); /* APB1 and APB2 are HCLK / 2 */
     (void)printf("microros_uart=%s\n", OAMR_MICROROS_UART_LABEL);
     (void)printf("microros_instance=%s\n", OAMR_MICROROS_UART_INSTANCE_NAME);
     (void)printf("microros_baud=%lu\n", (unsigned long)OAMR_MICROROS_UART_BAUD);

@@ -25,6 +25,7 @@ import tempfile
 
 HSE_SOURCES = ("", "STLINK_MCO_8MHZ", "X3_25MHZ")
 MICROROS_UARTS = ("", "BENCH", "ROBOT")
+MICROROS_BAUDS = ("", "115200", "230400", "460800", "921600")
 PIN_MONITOR_ADDRESS = 0xF0000000
 
 INCLUDE_DIRS = (
@@ -36,10 +37,12 @@ INCLUDE_DIRS = (
 )
 
 
-def build_and_run_dump(repo, hse_source="", cc=None, microros_uart=""):
+def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_baud=""):
     """Compile and run oamr_board_dump.c, return its stdout."""
     if hse_source not in HSE_SOURCES:
         raise ValueError("hse_source must be one of %r, not %r" % (HSE_SOURCES, hse_source))
+    if microros_baud not in MICROROS_BAUDS:
+        raise ValueError("microros_baud must be one of %r, not %r" % (MICROROS_BAUDS, microros_baud))
     if microros_uart not in MICROROS_UARTS:
         raise ValueError("microros_uart must be one of %r, not %r" % (MICROROS_UARTS, microros_uart))
     cc = cc or os.environ.get("CC", "cc")
@@ -53,6 +56,8 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart=""):
             cmd.append("-DOAMR_HSE_SOURCE=OAMR_HSE_SOURCE_" + hse_source)
         if microros_uart:
             cmd.append("-DOAMR_MICROROS_UART=OAMR_MICROROS_UART_" + microros_uart)
+        if microros_baud:
+            cmd.append("-DOAMR_MICROROS_UART_BAUD_BUILD=" + microros_baud)
         subprocess.run(cmd, check=True)
         return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
 
@@ -139,12 +144,15 @@ def main(argv=None):
     ap.add_argument("--hse-source", default=os.environ.get("OAMR_HSE_SOURCE", ""), choices=HSE_SOURCES)
     ap.add_argument("--microros-uart", default=os.environ.get("OAMR_MICROROS_UART", ""), choices=MICROROS_UARTS,
                     help="the CMake cache variable OAMR_MICROROS_UART of the firmware build (empty = BENCH, USART3)")
+    ap.add_argument("--microros-baud", default=os.environ.get("OAMR_MICROROS_UART_BAUD", ""), choices=MICROROS_BAUDS,
+                    help="the CMake cache variable OAMR_MICROROS_UART_BAUD of the firmware build (empty = 115200)")
     ap.add_argument("--elf", help="add the sizes of the symbols the tests read")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
-    board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart))
+    board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart,
+                                                         microros_baud=args.microros_baud))
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}

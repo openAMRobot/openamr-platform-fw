@@ -119,6 +119,7 @@
 /* Internal pull selection and EXTI edge of an input. */
 #define OAMR_PIN_PULL_NONE 0
 #define OAMR_PIN_PULL_UP 1
+#define OAMR_PIN_PULL_DOWN 2
 #define OAMR_EXTI_NONE 0
 #define OAMR_EXTI_RISING_FALLING 3
 
@@ -129,18 +130,39 @@
  * drive depend on how the IMU's INT1 is configured in Phase 2, so the pin has
  * the internal pull-up and both edges. TODO(Evans): fix pull and edge then.
  *
- * Y32_IN (PC8, CN8-2 D43, EXTI8): the PNOZ s3 semiconductor output Y32 through the owner's divider
- * (33 kohm top, 4.7 kohm bottom with 10 nF across it, BAV199 clamp to 3V3 for faults only). The divider
- * is the pull-down and the source, so no internal pull; both edges are counted by EXTI, the level is read and
- * debounced in the main loop. High = safety contacts closed. The pin sees 2.54 V at the 20.4 V low end of the
- * supply and 3.29 V at 26.4 V, for a 3.3 V VDD (analysis in the proposal document).
+ * Y32_IN (PC8, CN8-2 D43, EXTI8): the PNOZ s3 semiconductor output Y32 through an OPTOCOUPLER (owner's decision, 17 Dec):
+ * Vishay SFH617A-3 (document 83740; CTR bin 100 to 200 % at IF = 10 mA, at least 34 % at IF = 1 mA); Y32 -> 4.7 kohm -> LED
+ * anode, 10 kohm across the LED (keeps the LED off at the 0.1 mA residual current of Y32), LED cathode -> PNOZ 0 V; the
+ * opto transistor pulls PC8 to ground; an external 10 kohm pull-up to 3V3.
+ * The input is therefore INVERTED: PC8 low = Y32 high = safety contacts CLOSED; PC8 high = contacts open, or Y32 off, or
+ * a broken wire, or the opto open. The internal pull-up of the pin is on as a backup of the external 10 kohm, so that a
+ * missing pull-up still reads "open" (= stop). Both edges are counted by EXTI; the level is read and debounced in the main
+ * loop. The polarity is a build constant, OAMR_Y32_CONTACTS_CLOSED_LEVEL (default 0, the opto); the pull follows it
+ * (closed level 0: pull-up; closed level 1: pull-down, for a front end that is high when closed), and the .ioc has to be
+ * regenerated for a change (test_ioc_contract compares it with the constant). Y32 is diagnostic only: the stop is hardwired.
+ * Fault cases that read "open" (stop): opto open, wire break, Y32 off, the pull-up missing. Cases that read "closed" and
+ * that this input cannot detect: PC8 shorted to ground, a shorted opto transistor; acceptable because Y32 is diagnostic only.
+ * The arithmetic is in docs/hardware/stm32h723/y32-and-robot-uart-proposal.md.
  *
  * One EXTI line per pin number (SYSCFG_EXTICRx selects one port per line,
  * RM0468 section 12.4): lines 12 and 8 are used, once each.
  */
+/* Level of PC8 when the Y32 safety contacts are closed: 0 for the optocoupler front end (default), 1 for a front end
+ * that is high when closed. The pull that makes an unconnected pin read "open" follows from it. */
+#ifndef OAMR_Y32_CONTACTS_CLOSED_LEVEL
+#define OAMR_Y32_CONTACTS_CLOSED_LEVEL 0
+#endif
+#if OAMR_Y32_CONTACTS_CLOSED_LEVEL == 0
+#define OAMR_Y32_PULL OAMR_PIN_PULL_UP
+#elif OAMR_Y32_CONTACTS_CLOSED_LEVEL == 1
+#define OAMR_Y32_PULL OAMR_PIN_PULL_DOWN
+#else
+#error "OAMR_Y32_CONTACTS_CLOSED_LEVEL must be 0 or 1"
+#endif
+
 #define OAMR_BOARD_INPUT_TABLE(X) \
     X("IMU_INT1_IN", 'G', 12, OAMR_PIN_PULL_UP, OAMR_EXTI_RISING_FALLING, "GPXTI12") \
-    X("Y32_IN", 'C', 8, OAMR_PIN_PULL_NONE, OAMR_EXTI_RISING_FALLING, "GPXTI8")
+    X("Y32_IN", 'C', 8, OAMR_Y32_PULL, OAMR_EXTI_RISING_FALLING, "GPXTI8")
 
 /*
  * X(name, port, pin, rank, adc_channel, ioc_signal)

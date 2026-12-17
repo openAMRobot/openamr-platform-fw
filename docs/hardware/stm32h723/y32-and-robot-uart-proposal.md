@@ -21,10 +21,10 @@ on PC8 with its debouncer (§Y32). **Not in the firmware: the Y32 stop logic**, 
 
 | Item | Decision (owner) | Where applied |
 |---|---|---|
-| Robot micro-ROS UART | **UART9**: RX **PD14**, TX **PD15**, AF11, Zio CN7-16 (D10) and CN7-18 (D9), no flow control, 115200 8N1 (the baud is the named parameter OAMR_MICROROS_UART_BAUD), 3.3 V logic | .ioc, `MX_UART9_Init`, MSP, `UART9_IRQHandler`, `OAMR_MICROROS_UART_ROBOT`, preset `Release-Robot` |
+| Robot micro-ROS UART | **UART9**: RX **PD14**, TX **PD15**, AF11, Zio CN7-16 (D10) and CN7-18 (D9), no flow control, 8N1; the baud is a **build setting** (CMake cache variable `OAMR_MICROROS_UART_BAUD` feeding the named parameter): 115200 for bring-up, 921600 planned once the link is stable (estimate: micro-ros-link-load.md), 3.3 V logic | .ioc, `MX_UART9_Init`, MSP, `UART9_IRQHandler`, `OAMR_MICROROS_UART_ROBOT`, preset `Release-Robot` |
 | Bench micro-ROS UART | unchanged: USART3 on PD8/PD9 (ST-LINK VCP); the default build | |
-| Y32 input | **PC8** (CN8-2, D43), digital input, no internal pull, EXTI line 8 on both edges (counted only); the level is read and debounced in the main loop | .ioc, `Y32_IN`, `board_io`, `board_loop` |
-| Y32 hardware | divider 33 kohm (top) and 4.7 kohm (bottom), 10 nF across the 4.7 kohm, BAV199 clamp to 3V3 for faults only | not in the firmware; recorded here and in the first power-up checklist |
+| Y32 input | **PC8** (CN8-2, D43), digital input, **inverted** (PC8 low = Y32 high = contacts closed), internal pull-up on as a backup of the external 10 kohm, EXTI line 8 on both edges (counted only); the level is read and debounced in the main loop (10 ms, accepted). Polarity is the build constant `OAMR_Y32_CONTACTS_CLOSED_LEVEL` (0) | .ioc, `Y32_IN`, `board_io`, `board_loop` |
+| Y32 hardware | optocoupler **Vishay SFH617A-3**: Y32 -> 4.7 kohm -> LED anode, 10 kohm across the LED, LED cathode -> PNOZ 0 V; the transistor pulls PC8 low; external 10 kohm pull-up to 3V3 (17 Dec; it replaces the 33 kohm / 4.7 kohm divider and the clamp) | not in the firmware; recorded here and in the first power-up checklist |
 
 ## Robot UART
 
@@ -82,51 +82,97 @@ the same Jetson UART, a different connector.
 Sources: DS13313 Tables 6, 7 and 8; UM2407 Table 19 (PC8 is D43 on CN8 pin 2); SYSCFG_EXTICRx selects one port per line (RM0468
 section 12.4).
 
-### The owner's hardware, and the check of it
+### The front end: an optocoupler (owner's decision of 17 Dec, replacing the divider)
 
-R1 = 33 kohm from Y32 to the pin, R2 = 4.7 kohm from the pin to ground, C = 10 nF across R2, a BAV199 clamp from the pin to
-3V3 for faults only. k = R2 / (R1 + R2) = 4.7 / 37.7 = 0.12467. The PNOZ s3 supply is 24 V DC, -15 % / +10 %, i.e.
-**20.4 to 26.4 V** (Pilz, "Technical details").
+**Part and circuit.** Vishay **SFH617A-3** (document 83740, Rev. 2.5, 18-Aug-2025, https://www.vishay.com/docs/83740/sfh617a.pdf).
+Y32 -> 4.7 kohm -> LED anode; **10 kohm across the LED** (so that the 0.1 mA residual current of Y32 does not light it); LED cathode ->
+PNOZ 0 V. The phototransistor emitter is at the STM32 ground and its collector pulls PC8 low; an external **10 kohm pull-up to 3V3**, and the
+internal pull-up of PC8 as a backup. The opto isolates the PNOZ side from the STM32 side (isolation test voltage 5300 VRMS, data sheet).
 
-| Case | Y32 high | Pin voltage | Against |
-|---|---|---|---|
-| supply at its maximum | 26.4 V | **3.29 V** | at or below 3V3, so the clamp diode is reverse-biased (it conducts only above 3V3 plus a forward drop; with +/-1 % resistors the pin is at most 3.35 V, 50 mV above 3V3, still inside that drop); far below the pin limit min(VDD + 4.0 V, 6 V) (DS13313 Table 9) |
-| nominal | 24 V | 2.99 V | |
-| supply at its minimum | 20.4 V | **2.54 V** | VIH min 0.7 VDD = **2.31 V** (CMOS, DS13313 Table 51): margin 0.23 V; the "based on simulation" figure 0.47 VDD + 0.25 V = 1.80 V is met by 0.74 V |
-| minimum, resistors +/-1 % in the worst direction | 20.4 V | 2.50 V | still above 2.31 V (margin 0.19 V) |
-| VDD at its maximum 3.6 V | 20.4 V | 2.54 V | 0.7 VDD = 2.52 V: **marginal** (0.02 V), and 2.50 V with +/-1 % resistors is below it |
-| Y32 low, residual current 0.1 mA | | 0.1 mA x 4.7 kohm = 0.47 V | VIL max 0.3 VDD = 0.99 V (0.4 VDD - 0.1 V = 1.22 V simulated): margin 0.52 V; the pin leakage (250 nA) adds about 1 mV |
+**Polarity: inverted.** PC8 **low = Y32 high = safety contacts closed**. PC8 **high** = contacts open, or Y32 off, or a broken wire, or the opto
+open. The polarity is the build constant `OAMR_Y32_CONTACTS_CLOSED_LEVEL` (default 0); `board_io_y32_contacts()` returns unknown, open or closed.
+**The rule (step 2.2, not implemented here): open or unknown is a stop after the 10 ms debounce; closed never enables anything by itself;
+a fresh firmware enable is still needed.**
 
-- **Time constant:** the node sees R1 in parallel with R2 = 4.11 kohm, so tau = 4.11 kohm x 10 nF = **41 us** rising and, with Y32 off
-  (R2 alone), 4.7 kohm x 10 nF = **47 us** falling; five time constants are 0.2 ms, far below one main-loop pass and below the
-  debounce time. The capacitor is noise filtering, not timing.
-- **Load on Y32:** 26.4 V / 37.7 kohm = **0.70 mA**, below its 20 mA rating.
-- **No internal pull:** DS13313 Table 9 note 4: no internal pull-up or pull-down above 4 V; the divider is the only network.
-- **Hysteresis** of the I/O is 250 mV (Table 51). Injected current on FT pins is limited to -5 / +0 mA (Table 10); the clamp is for faults only.
-- A broken or disconnected Y32 wire reads low (R2 pulls the pin down), which is the safe reading.
+**CTR bin, checked against the data sheet.** Evans gives 100 to 200 % at IF = 10 mA and at least 34 % at IF = 1 mA. SFH617A data sheet,
+table "Current transfer ratio" (page 3): SFH617A-3, IF = 10 mA, VCE = 5 V: CTR 100 % min, 200 % max; IF = 1 mA, VCE = 5 V: 34 % min, 70 % max.
+**Both numbers are confirmed.** Other data used (same document, "Electrical characteristics", page 2): VF at IF = 60 mA 1.35 V typ, 1.65 V max;
+VCEsat at IF = 10 mA, IC = 2.5 mA 0.25 V typ, 0.4 V max; ICEO (SFH617A-3, VCE = 10 V) 5 nA typ, 100 nA max; absolute maximum: VR 6 V,
+IF 60 mA (page 2). The forward-voltage curve is Fig. 4 (page 5, typical values) and the normalised CTR is Fig. 10 (page 6, typical values); the
+data sheet says that typical values are for information only and are not part of the testing requirements.
 
-DS13313 Table 51 is on pages 126 and 127 (VIH, VIL, hysteresis, leakage; 1500 nA maximum above VDD).
+**Evans's check (recorded).** At about 4 mA LED current the worst-case CTR gives at least 1.4 mA of collector current, against at most about
+0.4 mA needed to pull PC8 down against the pull-ups: PC8 <= 0.4 V when Y32 is high.
+
+**The same check, with the arithmetic and the sources.** LED current = (Vy32 - VLED) / 4.7 kohm - VLED / 10 kohm, with VLED from Fig. 4
+(typical curves, solved for -55, 25 and 110 degC):
+
+| Y32 high | series current | parallel (10 kohm) | **LED current** (-55 / 25 / 110 degC) | minimum IC at CTR 34 % (25 degC) |
+|---|---|---|---|---|
+| 26.4 V (supply maximum) | 5.37 mA | 0.12 mA | **5.22 / 5.26 / 5.29 mA** | 1.79 mA |
+| 24 V | 4.86 mA | 0.12 mA | 4.71 / 4.75 / 4.78 mA | 1.62 mA |
+| 20.4 V (supply minimum, -15 %) | 4.10 mA | 0.11 mA | **3.95 / 3.98 / 4.02 mA** (Evans: "about 4 mA") | **1.35 mA** (Evans: 1.4 mA, rounded) |
+| 15.4 V (20.4 V less the 5 V maximum internal drop of Y32, Pilz) | 3.04 mA | 0.11 mA | 2.89 / 2.92 / 2.96 mA | 0.99 mA |
+
+34 % is the minimum at IF = 1 mA, so it is a lower bound for every LED current above 1 mA (the 10 mA minimum is 100 %); the data sheet
+does not guarantee a CTR at 4 mA, so the bound is conservative. The current through the 4.7 kohm and the LED at 26.4 V is 5.4 mA, below the
+20 mA of Y32 (Pilz, "Technical details"); the resistor dissipates (5.37 mA)^2 x 4.7 kohm = 0.135 W (see the suggestions below).
+
+**Current needed to pull PC8 down.** The pin is pulled up by the external 10 kohm and by the internal pull-up, which DS13313 Rev 5 Table 51
+gives as 30 / 40 / 50 kohm (min / typ / max). At PC8 = 0.4 V: (3.3 - 0.4) V / 10 kohm + (3.3 - 0.4) V / 30 kohm = 0.29 + 0.097 = **0.39 mA**
+(worst case, the 30 kohm internal pull-up); with VDD at its 3.6 V maximum, (3.6 - 0.4) V / 10 kohm + (3.6 - 0.4) V / 30 kohm = 0.43 mA.
+
+**Margin.** 1.35 mA / 0.39 mA = **3.4** at the 20.4 V supply minimum; 0.99 mA / 0.43 mA = **2.3** even in the 15.4 V worst case, and the lowest
+Y32 voltage that still gives 0.43 mA (IF = 0.43 / 0.34 = 1.26 mA) is about 1.1 V + 4.7 kohm x (1.26 + 0.11) mA = **7.6 V**. The 5 V maximum
+internal drop of Y32, which was an open point with the divider, is no problem with the opto. VCEsat is specified at IF = 10 mA and IC = 2.5 mA
+(CTR 25 %); here IC / IF is at most 0.1, deeper saturation, so **VOL <= 0.4 V** holds (the data sheet maximum). A temperature or ageing loss of the CTR
+down to 29 % of the guaranteed minimum is still covered at 20.4 V (the margin is 3.4); Fig. 8 gives the temperature dependence, the data sheet gives
+no ageing figure ("low CTR degradation" is a feature line only).
+
+**Against the input levels (DS13313 Rev 5 Table 51, pages 126 and 127).** VIL max = 0.3 VDD = **0.99 V** (CMOS; 0.4 VDD - 0.1 V = 1.22 V from the
+simulation): the margin of VOL = 0.4 V is **0.59 V**. With Y32 off the transistor is dark: ICEO <= 100 nA x 7.5 kohm (the two pull-ups in parallel) = 0.8 mV,
+so PC8 sits at about VDD against VIH min 0.7 VDD = 2.31 V. The input hysteresis is 250 mV. DS13313 Table 9: the pin limit is not approached (the pin never
+exceeds VDD).
+
+**The 10 kohm across the LED, at the 0.1 mA residual current of Y32.** The residual current is the worst case "off" state. If the LED took none of it, the
+voltage across the 10 kohm would be 0.1 mA x 10 kohm = **1.0 V**. SFH617A Fig. 4 (typical): VF at IF = 0.1 mA is **0.98 V at 25 degC** and 0.80 V at 110 degC
+(1.14 V at -55 degC). So 1.0 V is **at the knee of the LED**: the LED takes part of the current. Solving the parallel circuit with the curve (below 0.1 mA
+extrapolated with the slope of the curve): at 25 degC VLED = 0.88 V and the LED takes **12 uA** (88 uA through the 10 kohm); at 110 degC VLED = 0.72 V and the
+LED takes 28 uA. Fig. 10 (typical): the normalised CTR at IF = 0.1 mA is at most 0.17 of the value at 10 mA, so CTR <= 0.17 x 200 % = 34 % at 0.1 mA and less below; the
+collector current is then at most 34 % x 28 uA = **10 uA**. The collector current that would pull PC8 down to VIH (2.31 V) is (3.3 - 2.31) V / 7.5 kohm =
+0.13 mA, so there is a margin of **more than 10** and PC8 stays above 3.2 V. **1.0 V therefore keeps the LED off in the sense that matters (PC8 reads open), but not
+dark**: it is a weak, temperature-dependent glow, and the figures rest on typical curves.
+**Suggestion for Evans (his values are unchanged): 4.7 kohm across the LED** would put 0.1 mA x 4.7 kohm = **0.47 V** across it, where the LED current is about 0.002 uA
+at 25 degC and 0.4 uA at 110 degC (more than 1000 times less), at the cost of 0.12 mA of LED current (3.86 mA instead of 3.98 mA at 20.4 V, a CTR margin of 3.3
+instead of 3.4). The 10 kohm is adequate by the numbers above; 4.7 kohm is margin, not a need.
+
+**Other points for Evans, no value changed.** (1) The 4.7 kohm series resistor dissipates 0.135 W at 26.4 V: a 0.125 W part is overloaded, use 0.25 W or more. (2) VR of the LED is 6 V
+(absolute maximum): in normal operation Y32 is positive with respect to the PNOZ 0 V and the LED is forward biased, but a miswire (reverse polarity) would put up to
+26.4 V x 10 / 14.7 = 18 V across the LED in reverse; an anti-parallel small-signal diode across the LED would remove that risk. (3) The opto part number is now
+recorded; the sourcing and the package option (DIP-4 or SMD, data sheet ordering information) are TODO(Evans).
+
+**Fault cases.** Read as **open (stop)**: the opto LED open, a broken Y32 wire, Y32 off, the opto transistor open, the external pull-up missing (the internal pull-up keeps PC8
+high). Read as **closed** and **not detectable by this input**: PC8 shorted to ground, a shorted opto transistor. That is acceptable because **Y32 is diagnostic only
+and the stop is hardwired** (Architecture E, 7.17-K): the PNOZ s3 manual itself says that Y32 should not be used for safety circuits ("Wiring").
+
+**Bonding.** With the divider, Y32 was referenced to the SD-50B minus rail and the bond to the pack minus mattered. **With the opto it does not**: the PNOZ side and the STM32
+side are isolated, no common reference is needed for this input. (The PNOZ manual's advice to connect together the 0 V connections of all the external power supplies stays
+a PNOZ wiring rule; it is no longer a condition for Y32.) First power-up item 19 checks the isolation instead.
 
 ### What Pilz says (PNOZ s3 operating manual 21395-EN-21)
 
 - **Polarity confirmed:** "Status indicators", OUT: "Safety contacts are closed and semiconductor output Y32 carries a high signal". High = contacts closed.
-- "Technical details", semiconductor outputs: voltage 24 V, current 20 mA, residual current at "0" signal 0.1 mA, **maximum internal voltage drop 5 V**, lowest operating current 0 mA (DC-12). The supply is 24 V DC -15 % / +10 %.
-- **Minimum load: none.** The lowest operating current is 0 mA, so 0.70 mA through 37.7 kohm is not below a minimum. The residual current is 0.1 mA.
-- "Wiring": Y32 is an auxiliary output (for example for a display) and "should not be used for safety circuits"; this matches the design (diagnostic only). The manual also says to connect together the 0 V connections of all external power supplies (see the bonding item below).
-
-**A point that does not contradict the divider but needs a measurement:** with a maximum internal drop of 5 V, Y32 "high" can be as low as 20.4 - 5 = 15.4 V at the full 20 mA load; the pin would then see 1.92 V, above the simulated VIH (1.80 V) but **below the CMOS VIH of 2.31 V**. At the actual 0.70 mA the drop is not stated. TODO(Evans): measure the Y32 high voltage with this divider at 20.4 V supply (first power-up item 11); if it is below about 18.5 V (2.31 V at the pin) the divider ratio needs a change.
-
-### Bonding of the reference
-
-Y32 is referenced to the 0 V of the PNOZ supply, the SD-50B minus rail (-V). The STM32 ground is the pack P-. **The SD-50B -V must be bonded to the pack P- at one point**; without the bond the divider's bottom resistor has no reference and the pin floats (first power-up item 19). One point only, so that the bond does not make a second return path for load current.
+- "Technical details", semiconductor outputs: voltage 24 V, current 20 mA, residual current at "0" signal 0.1 mA, **maximum internal voltage drop 5 V**, lowest operating current 0 mA (DC-12). The supply is 24 V DC -15 % / +10 %, 20.4 to 26.4 V.
+- **Minimum load: none** (lowest operating current 0 mA); the opto loop draws 5.4 mA at 26.4 V.
+- "Wiring": Y32 is an auxiliary output (for example for a display) and "should not be used for safety circuits".
 
 ### Firmware
 
-- `oamr_board_pins.h`: `Y32_IN`, PC8, pull NONE, EXTI both edges, signal `GPXTI8`. `.ioc`: `PC8` label `Y32_IN`, `GPIO_NOPULL`, `GPIO_MODE_IT_RISING_FALLING`, `NVIC.EXTI9_5_IRQn` 5, 0.
-- `board_io`: one portable debouncer (starts "unknown"), `board_io_init/poll/reset`, `board_io_y32_state()` (HIGH = contacts closed). The loop polls it each pass, resets it on a clock discontinuity, and the inputs check is back in `OAMR_LOOP_REQUIRED_CHECKS`. EXTI only counts edges.
-- `OAMR_Y32_STABLE_US` = 10 ms is a **placeholder, TODO(Evans)** (static asserts keep it below the sampling gap and below the 50 ms Y32 stop budget of step 2.2). The contact bounce measurement (first power-up item 12) sets it.
-- **Not done (step 2.2):** low or unknown is a stop; the 50 ms budget; a fresh, deliberate enable.
-- Renode: the tests drive PC8 explicitly (docs/guides/renode-h723.md); Renode cannot model a floating input (an undriven input reads low), which is why the bonding item is a hardware check.
+- `oamr_board_pins.h`: `Y32_IN`, PC8, pull from `OAMR_Y32_PULL` (the internal pull-up for the default polarity), EXTI both edges, signal `GPXTI8`. `.ioc`: `PC8` label `Y32_IN`, `GPIO_PULLUP`, `GPIO_MODE_IT_RISING_FALLING`, `NVIC.EXTI9_5_IRQn` 5, 0.
+- `board_io`: one portable debouncer (starts "unknown"), `board_io_init/poll/reset`, `board_io_y32_state()` (the electrical level) and `board_io_y32_contacts()` (unknown, open, closed). The loop polls it each pass, resets it on a clock discontinuity, and the inputs check is in `OAMR_LOOP_REQUIRED_CHECKS`. EXTI only counts edges.
+- `OAMR_Y32_STABLE_US` = 10 ms, accepted by the owner (17 Dec); static asserts keep it below the sampling gap and below the 50 ms Y32 stop budget of step 2.2.
+- **Not done (step 2.2):** open or unknown is a stop; the 50 ms budget; a fresh, deliberate enable.
+- Renode: the tests drive PC8 explicitly with the polarity of the header (docs/guides/renode-h723.md). Renode models neither a floating input nor a pull-up: an undriven input reads low, which is "closed" with this polarity, the opposite of the hardware; a test documents it, and the real fault cases are first power-up items.
 
 ## Pins in use and the conflict check
 
@@ -136,7 +182,6 @@ solder bridges, the USB pins, or any solder bridge of UM2407 Table 14. `test_ioc
 
 ## Open items for the owner
 
-1. TODO(Evans): the Y32 stable (debounce) time.
-2. TODO(Evans): the Y32 high voltage under this divider at 20.4 V supply (the 5 V maximum internal drop).
-3. TODO(Evans): the `VDD_UART` voltage of J8, how the UART1 enable is made permanent, flow control, and an external pull-up on the RX line.
-4. TODO(Evans): the baud rate micro-ROS will use (115200 now).
+1. TODO(Evans): the sourcing and package of the SFH617A-3; the points in "Other points for Evans" (4.7 kohm across the LED as an option, a 0.25 W series resistor, an anti-parallel diode).
+2. TODO(Evans): the `VDD_UART` voltage of J8, flow control, and an external pull-up on the RX line. Host side (not firmware): making `/dev/ttyTHS1` permanent on the Jetson (the UART1 enable); it is item 22 of the first power-up checklist.
+3. TODO(Evans): the baud rate micro-ROS will use once the link is stable (115200 for bring-up, 921600 planned; the estimate is in micro-ros-link-load.md).
