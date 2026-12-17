@@ -106,6 +106,17 @@ oamr_optional_setting(OAMR_WHEEL_LEFT_SIGN "Mounting sign of the left wheel, 1 o
 oamr_optional_setting(OAMR_WHEEL_RIGHT_SIGN "Mounting sign of the right wheel, 1 or -1 (bench, TODO(Evans))")
 oamr_optional_setting(OAMR_ENCODER_COUNTS_PER_REV "Counts of 6064h per wheel revolution (no default: measured wheels up, TODO(Evans))")
 
+# Settings of the Daly BMS on FDCAN2 and of FW-6 (Config/oamr_bms_config.h, step 2.3): empty = the default of the header, otherwise the value is
+# passed to the compiler as NAME_BUILD and range-checked there (#error) as well. The FW-6 threshold is 22400 mV (22.4 V) or higher.
+oamr_optional_setting(OAMR_BMS_BOARD_NUMBER "Board number of the Daly BMS, 1 to 127 (default 1)")
+oamr_optional_setting(OAMR_BMS_POLL_PERIOD_MS "Period of the BMS query in ms, 100 to 10000 (default 1000; the sheet shows 2000)")
+oamr_optional_setting(OAMR_BMS_STALE_PERIODS "Poll periods without a sign of life before the BMS is stale, 1 to 10 (default 3)")
+oamr_optional_setting(OAMR_FW6_LOW_BATTERY_MV "FW-6 low-battery threshold in mV, 22400 or higher (default 22400)")
+oamr_optional_setting(OAMR_FW6_HYSTERESIS_MV "FW-6 recovery band in mV above the threshold, 0 to 5000 (default 500, TODO(Evans))")
+if(NOT "${OAMR_FW6_LOW_BATTERY_MV}" STREQUAL "" AND OAMR_FW6_LOW_BATTERY_MV LESS 22400)
+    message(FATAL_ERROR "OAMR_FW6_LOW_BATTERY_MV must be 22400 (22.4 V) or higher, not ${OAMR_FW6_LOW_BATTERY_MV}")
+endif()
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 
@@ -128,7 +139,9 @@ set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/board_boot.c
+    App/Src/board_bms.c
     App/Src/board_can.c
+    App/Src/board_can2.c
     App/Src/board_clock.c
     App/Src/board_debug.c
     App/Src/board_drive.c
@@ -142,6 +155,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_average.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/battery_fw6.c
+    ${OAMR_REPO_ROOT}/firmware/bms_daly/src/bms_daly.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
@@ -165,7 +180,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_can.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
+    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
     App/Src/board_drive_cfg.c App/Src/board_io.c App/Src/board_loop.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
@@ -178,6 +193,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/common/include
     ${OAMR_REPO_ROOT}/firmware/timebase/include
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
+    ${OAMR_REPO_ROOT}/firmware/bms_daly/include
     ${OAMR_REPO_ROOT}/firmware/safety_io/include
     ${OAMR_REPO_ROOT}/firmware/transport/include
     ${OAMR_REPO_ROOT}/firmware/canopen/include

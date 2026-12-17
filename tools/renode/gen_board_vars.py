@@ -30,6 +30,8 @@ PIN_MONITOR_ADDRESS = 0xF0000000
 
 INCLUDE_DIRS = (
     "boards/stm32/OpenAMRobot/Config",
+    "boards/stm32/OpenAMRobot/App/Inc",
+    "firmware/bms_daly/include",
     "firmware/common/include",
     "firmware/battery_monitor/include",
     "firmware/safety_io/include",
@@ -37,8 +39,13 @@ INCLUDE_DIRS = (
 )
 
 
+BMS_SETTINGS = (("bms_board", "OAMR_BMS_BOARD_NUMBER_BUILD"), ("bms_poll_ms", "OAMR_BMS_POLL_PERIOD_MS_BUILD"),
+                ("bms_stale_periods", "OAMR_BMS_STALE_PERIODS_BUILD"), ("fw6_low_mv", "OAMR_FW6_LOW_BATTERY_MV_BUILD"),
+                ("fw6_hysteresis_mv", "OAMR_FW6_HYSTERESIS_MV_BUILD"))
+
+
 def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_baud="", zlac_comm_loss="", zlac_regen_3="",
-                       zlac_regen_4=""):
+                       zlac_regen_4="", bms_board="", bms_poll_ms="", bms_stale_periods="", fw6_low_mv="", fw6_hysteresis_mv=""):
     """Compile and run oamr_board_dump.c, return its stdout."""
     if hse_source not in HSE_SOURCES:
         raise ValueError("hse_source must be one of %r, not %r" % (HSE_SOURCES, hse_source))
@@ -46,7 +53,10 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
         raise ValueError("microros_baud must be one of %r, not %r" % (MICROROS_BAUDS, microros_baud))
     if microros_uart not in MICROROS_UARTS:
         raise ValueError("microros_uart must be one of %r, not %r" % (MICROROS_UARTS, microros_uart))
-    for name, value in (("zlac_comm_loss", zlac_comm_loss), ("zlac_regen_3", zlac_regen_3), ("zlac_regen_4", zlac_regen_4)):
+    bms = dict(bms_board=bms_board, bms_poll_ms=bms_poll_ms, bms_stale_periods=bms_stale_periods, fw6_low_mv=fw6_low_mv,
+               fw6_hysteresis_mv=fw6_hysteresis_mv)
+    for name, value in (("zlac_comm_loss", zlac_comm_loss), ("zlac_regen_3", zlac_regen_3), ("zlac_regen_4", zlac_regen_4),
+                        *bms.items()):
         if value and not value.isdigit():
             raise ValueError("%s must be a whole number, not %r" % (name, value))
     cc = cc or os.environ.get("CC", "cc")
@@ -67,6 +77,10 @@ def build_and_run_dump(repo, hse_source="", cc=None, microros_uart="", microros_
                              ("OAMR_ZLAC_REGEN_4_DV_BUILD", zlac_regen_4)):
             if value:
                 cmd.append("-D%s=%s" % (macro, value))
+        # The BMS and FW-6 settings (OAMR_BMS_*, OAMR_FW6_*), the same way.
+        for key, macro in BMS_SETTINGS:
+            if bms[key]:
+                cmd.append("-D%s=%s" % (macro, bms[key]))
         subprocess.run(cmd, check=True)
         return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
 
@@ -91,6 +105,8 @@ def parse_dump(text):
             board["sense"] = dict(zip(("r_top", "r_bottom", "vref_mv", "bits"), (int(v) for v in value.split(","))))
         elif key == "pll1":
             board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
+        elif key == "bms_record":
+            board["bms_record"] = {name: int(offset) for name, _, offset in (item.partition(":") for item in value.split(","))}
         elif key in ("hse_source", "microros_uart", "microros_instance"):
             board[key] = value
         else:
@@ -117,6 +133,13 @@ def board_repl(board, platform_path):
     lines += [
         "zlac: Miscellaneous.OamrZlacModel @ sysbus",
         "    nodeId: %d" % board["zlac_node_id"],
+        "",
+    ]
+    # The Daly BMS of CAN2 (tests/renode/models/OamrDalyModel.cs), on the board number of the firmware's header; the resc attaches it
+    # to the CAN2 hub.
+    lines += [
+        "daly: Miscellaneous.OamrDalyModel @ sysbus",
+        "    boardNumber: %d" % board["bms_board_number"],
         "",
     ]
     by_port = {}
@@ -166,18 +189,27 @@ def main(argv=None):
     ap.add_argument("--zlac-comm-loss", default="", help="OAMR_ZLAC_COMM_LOSS_MS of the build under test (empty = default)")
     ap.add_argument("--zlac-regen-3", default="", help="OAMR_ZLAC_REGEN_3_DV of the build under test (empty = default)")
     ap.add_argument("--zlac-regen-4", default="", help="OAMR_ZLAC_REGEN_4_DV of the build under test (empty = default)")
+    ap.add_argument("--bms-board", default="", help="OAMR_BMS_BOARD_NUMBER of the build under test (empty = default)")
+    ap.add_argument("--bms-poll-ms", default="", help="OAMR_BMS_POLL_PERIOD_MS of the build under test (empty = default)")
+    ap.add_argument("--bms-stale-periods", default="", help="OAMR_BMS_STALE_PERIODS of the build under test (empty = default)")
+    ap.add_argument("--fw6-low-mv", default="", help="OAMR_FW6_LOW_BATTERY_MV of the build under test (empty = default)")
+    ap.add_argument("--fw6-hysteresis-mv", default="", help="OAMR_FW6_HYSTERESIS_MV of the build under test (empty = default)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
     board = parse_dump(build_and_run_dump(repo, args.hse_source, microros_uart=args.microros_uart,
                                                          microros_baud=args.microros_baud, zlac_comm_loss=args.zlac_comm_loss,
-                                                         zlac_regen_3=args.zlac_regen_3, zlac_regen_4=args.zlac_regen_4))
+                                                         zlac_regen_3=args.zlac_regen_3, zlac_regen_4=args.zlac_regen_4,
+                                                         bms_board=args.bms_board, bms_poll_ms=args.bms_poll_ms,
+                                                         bms_stale_periods=args.bms_stale_periods, fw6_low_mv=args.fw6_low_mv,
+                                                         fw6_hysteresis_mv=args.fw6_hysteresis_mv))
     if args.elf:
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
-                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback")}
+                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback",
+                                                                           "board_bms_record", "can2_stats")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

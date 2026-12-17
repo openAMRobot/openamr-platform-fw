@@ -65,6 +65,41 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", zlac_regen_4="28v")
 
+    def test_bms_settings_follow_the_build(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (1, 1000, 3, 1))
+        self.assertEqual((b["fw6_low_battery_mv"], b["fw6_hysteresis_mv"], b["fw6_disagree_mv"], b["fw6_disagree_hysteresis_mv"]),
+                         (22400, 500, 1000, 200))
+        self.assertEqual((b["bms_filter_id"], b["bms_filter_mask"]), (0x04008001, 0x1F00FFFF))
+        # The record of the BMS module: all 32-bit words, offsets from the firmware's own header, in order.
+        rec = b["bms_record"]
+        self.assertEqual(b["bms_record_size"], 4 * len(rec))
+        self.assertEqual((rec["magic"], rec["version"], rec["size_bytes"]), (0, 4, 8))
+        self.assertEqual(sorted(rec.values()), list(range(0, 4 * len(rec), 4)))
+        for name in ("pack_dv", "fw6_faults", "fw6_inhibit", "progress_us_lo", "now_us_hi", "id0e", "fault_page2_4_6"):
+            self.assertIn(name, rec)
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", bms_board="2", bms_poll_ms="500", bms_stale_periods="4", fw6_low_mv="23000",
+                                              fw6_hysteresis_mv="600"))
+        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"]), (2, 500, 4))
+        self.assertEqual((b["fw6_low_battery_mv"], b["fw6_hysteresis_mv"]), (23000, 600))
+        self.assertEqual(b["bms_filter_id"], 0x04008002)
+        # Out of range: refused by the header (compile error), never below 22.4 V.
+        for kwargs in ({"fw6_low_mv": "22399"}, {"fw6_low_mv": "0"}, {"bms_board": "0"}, {"bms_board": "128"}, {"bms_poll_ms": "99"},
+                       {"bms_poll_ms": "10001"}, {"bms_stale_periods": "0"}, {"bms_stale_periods": "11"}, {"fw6_hysteresis_mv": "5001"},
+                       {"fw6_low_mv": "27600", "fw6_hysteresis_mv": "500"}):
+            with self.assertRaises(subprocess.CalledProcessError, msg=str(kwargs)):
+                g.build_and_run_dump(REPO, "", **kwargs)
+        with self.assertRaises(ValueError):
+            g.build_and_run_dump(REPO, "", bms_board="1v")
+        g.build_and_run_dump(REPO, "", fw6_low_mv="22400")  # the floor itself is accepted
+
+    def test_daly_is_declared_on_the_board_number(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, "", bms_board="5"))
+        text = g.board_repl(b, "/x/stm32h723.repl")
+        self.assertIn("daly: Miscellaneous.OamrDalyModel @ sysbus", text)
+        self.assertIn("boardNumber: 5", text)
+        self.assertIn("zlac: Miscellaneous.OamrZlacModel @ sysbus", text)
+
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "X4")

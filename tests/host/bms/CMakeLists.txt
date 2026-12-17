@@ -51,3 +51,11 @@ oamr_add_bms_test(test_bms_daly)
 oamr_add_bms_test(test_bms_poll)
 oamr_add_bms_test(test_battery_fw6)
 oamr_add_bms_test(test_bms_fw6_chain)
+
+# The board's BMS configuration header (no HAL): the defaults, the bit rate and the filter of FDCAN2.
+oamr_add_bms_test(test_bms_config)
+target_include_directories(test_bms_config PRIVATE
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/Config
+    ${REPO_ROOT}/firmware/safety_io/include
+    ${REPO_ROOT}/firmware/timebase/include
+)
