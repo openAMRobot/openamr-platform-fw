@@ -347,7 +347,7 @@ jobs:
 
       - name: Cache of the ROS side (micro-ROS agent, micro_ros_msgs, openamr_base_msgs)
         id: rosside
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ros_ws/install
           key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
@@ -355,6 +355,13 @@ jobs:
       - name: Build the micro-ROS agent (from source, at the pinned commit) and the interface package
         if: steps.rosside.outputs.cache-hit != 'true'
         run: bash tools/uros/build_ros_side.sh "$PWD/ros_ws"
+
+      - name: Save the ROS side in the cache (only after it was built)
+        if: steps.rosside.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
 
       - name: What the ROS side is
         run: |

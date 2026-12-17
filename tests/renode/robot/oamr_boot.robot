@@ -662,7 +662,7 @@ Dump Uros Logs
     FOR    ${name}    IN    agent    probe
         ${found}    ${text}=    Run Keyword And Ignore Error    Get File    ${UROS_WORK}/${name}.log
         ${shown}=    Evaluate    ($text if $found == 'PASS' else '(no file)').splitlines()
-        ${head}=    Evaluate    '\n'.join($shown[:40] + (['...'] + $shown[-25:] if len($shown) > 65 else $shown[40:]))
+        ${head}=    Evaluate    chr(10).join($shown[:40] + (['...'] + $shown[-25:] if len($shown) > 65 else $shown[40:]))
         Log To Console    ---- ${name}.log ----\n${head}\n---- end of ${name}.log ----
     END
 
