@@ -361,45 +361,66 @@ static uint64_t clock_us(void)
   return t;
 }
 
+/* A publish on a reliable stream that the agent does not confirm within OAMR_UROS_PUBLISH_TIMEOUT_MS returns an error although the message is in the stream. The message is then kept
+ * (msg_status or msg_aux is not touched until the next fill) and sent again before any newer one, so that the sequence never skips: a consumer may see a repeat, never a gap. */
+static bool status_retry;
+static bool aux_retry;
+
+static bool publish_status_message(void)
+{
+  const rcl_ret_t rc = rcl_publish(&pub_status, &msg_status, NULL);
+
+  if (rc == RCL_RET_OK)
+  {
+    board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
+    publish_error_streak = 0U;
+    return true;
+  }
+  board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
+  board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 100U;
+  board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
+  publish_error_streak++;
+  return false;
+}
+
+static bool publish_aux_message(void)
+{
+  const rcl_ret_t rc = rcl_publish(&pub_aux, &msg_aux, NULL);
+
+  if (rc == RCL_RET_OK)
+  {
+    board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
+    publish_error_streak = 0U;
+    return true;
+  }
+  board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
+  board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 101U;
+  board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
+  publish_error_streak++;
+  return false;
+}
+
 static void publish_pending(void)
 {
-  if (board_base_status_pending())
+  if (status_retry)
+  {
+    status_retry = !publish_status_message();
+  }
+  if (!status_retry && board_base_status_pending())
   {
     fill_status_message(board_base_status_msg());
-    const rcl_ret_t rc_pub_status = rcl_publish(&pub_status, &msg_status, NULL);
-
-    if (rc_pub_status == RCL_RET_OK)
-    {
-      board_base_status_published();
-      board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
-      publish_error_streak = 0U;
-    }
-    else
-    {
-      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_status);
-      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 100U;
-      board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
-      publish_error_streak++;
-    }
+    board_base_status_published();
+    status_retry = !publish_status_message();
   }
-  if (board_base_aux_pending())
+  if (aux_retry)
+  {
+    aux_retry = !publish_aux_message();
+  }
+  if (!aux_retry && board_base_aux_pending())
   {
     fill_aux_message(board_base_aux_msg());
-    const rcl_ret_t rc_pub_aux = rcl_publish(&pub_aux, &msg_aux, NULL);
-
-    if (rc_pub_aux == RCL_RET_OK)
-    {
-      board_base_aux_published();
-      board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
-      publish_error_streak = 0U;
-    }
-    else
-    {
-      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_aux);
-      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 101U;
-      board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
-      publish_error_streak++;
-    }
+    board_base_aux_published();
+    aux_retry = !publish_aux_message();
   }
 }
 
@@ -411,6 +432,8 @@ static void lose_agent(void)
   last_try_us = clock_us();
   ping_misses = 0U;
   publish_error_streak = 0U;
+  status_retry = false;
+  aux_retry = false;
 }
 
 void board_uros_init(void)
