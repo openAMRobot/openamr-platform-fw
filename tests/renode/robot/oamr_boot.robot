@@ -100,7 +100,13 @@ ${CAN_STATS_SIZE}       48
 ${STATE_CONFIGURING}    1
 ${STATE_CONFIGURED}     2
 ${STATE_FAULT}          3
+${FAULT_SDO_ABORT}      3
 ${FAULT_SDO_TIMEOUT}    4
+${FAULT_READBACK_MISMATCH}    5
+${FAULT_VERIFY}         6
+${FAULT_NMT_CONFIRM}    7
+${FAULT_HEARTBEAT_LOST}    10
+${FAULT_DRIVE_RESTARTED}    13
 # SDO request identifier to node 1 (0x600 + 1), upload request command byte.
 ${SDO_REQUEST_ID}       ${0x601}
 ${SDO_UPLOAD}           ${0x40}
@@ -367,6 +373,106 @@ Output Pin Name
     ${pin}=    Evaluate    [o['port'] + str(o['pin']) for o in $BOARD['outputs'] if o['name'] == $name][0]
     RETURN    P${pin}
 
+A Wrong Value Is Refused
+    [Arguments]    ${index}    ${sub}    ${bad}
+    Create Board
+    Execute Command    zlac SetObject ${index} ${sub} ${bad}
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_READBACK_MISMATCH}
+    Drive Record Should Be    fault_first    ${FAULT_READBACK_MISMATCH}
+    Drive Record Should Be    first_bad    ${{ (${index} << 8) | ${sub} }}
+    Drive Record Should Be    fail_read_value    ${bad}
+    Drive Record Should Be    nmt_start_sent    0
+    ${kept}=    Zlac Object    ${index}    ${sub}
+    Should Be Equal As Integers    ${kept}    ${bad}    the board wrote to an object that it only reads back
+    ${log}=    Execute Command    zlac SdoLog
+    Should Not Contain    ${log}    W${{ '%X.%d' % (${index}, ${sub}) }}=
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    0
+    ${cw}=    Zlac Value    ControlwordWrites
+    Should Be Equal As Integers    ${cw}    0
+    ${store}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${store}    0
+
+A Slow Or Absent Heartbeat Is Refused
+    [Arguments]    ${power_up_ms}
+    Create Board
+    Execute Command    zlac SetPowerUpObject 0x1017 0 ${power_up_ms}
+    Execute Command    zlac PowerCycle
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_NMT_CONFIRM}
+    Drive Record Should Be    nmt_start_sent    0
+    Drive Record Should Be    downloads_sent    0
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    0
+    ${store}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${store}    0
+    ${cw}=    Zlac Value    ControlwordWrites
+    Should Be Equal As Integers    ${cw}    0
+
+Zlac Value
+    [Documentation]    A counter or state of the ZLAC model (Renode monitor getter, printed in hex).
+    [Arguments]    ${name}
+    ${value}=    Monitor Number    zlac ${name}
+    RETURN    ${value}
+
+Zlac Object
+    [Arguments]    ${index}    ${sub}
+    ${value}=    Monitor Number    zlac GetObject ${index} ${sub}
+    RETURN    ${value}
+
+Zlac Writes
+    [Documentation]    The SDO writes the model received, in order, as "1601.0=0" strings (the model's own log).
+    ${log}=    Execute Command    zlac SdoLog
+    ${writes}=    Evaluate    re.findall(r'W([0-9A-F]+\\.[0-9]+=[0-9A-F]+);', $log)    modules=re
+    RETURN    ${writes}
+
+Run Until Drive State
+    [Documentation]    Runs in 20 ms steps of virtual time until the drive record has the state (board_drive_state_t), at most the limit in
+    ...    seconds; returns the virtual seconds used.
+    [Arguments]    ${state}    ${limit}=5.0
+    ${steps}=    Evaluate    int(${limit} / 0.02)
+    FOR    ${step}    IN RANGE    0    ${steps}
+        ${now}=    Drive Record    state
+        IF    ${now} == ${state}    BREAK
+        Run For    0.02
+    END
+    ${now}=    Drive Record    state
+    IF    ${now} != ${state}
+        ${fault}=    Drive Record    fault
+        ${where}=    Drive Record    first_bad
+        ${phase}=    Drive Record    cfg_phase
+        ${abort}=    Drive Record    fail_abort_code
+        Fail    the drive path did not reach state ${state} within ${limit} s: state ${now}, fault ${fault}, object ${{ '%06X' % ${where} }}, configuration phase ${phase}, abort code ${{ '%08X' % ${abort} }}
+    END
+    RETURN    ${step}
+
+The Expected Boot Writes
+    [Documentation]    What the boot writes to a drive with the factory values, in order (objects as "index.sub=value" in hex): the PDO map
+    ...    of the pinned table (RPDO 60FFh:01/:02, TPDO0 6064h, TPDO1 606Ch, TPDO2 6041h, event timers 20 ms), then 2000h and the two regen
+    ...    thresholds from the build's own header. 1017h is not written when the drive already has 100 ms.
+    ${writes}=    Evaluate    ['1601.0=0', '1601.1=60FF0120', '1601.2=60FF0220', '1601.0=2', '1A00.0=0', '1A00.1=60640120', '1A00.2=60640220', '1A00.0=2', '1800.5=14', '1A01.0=0', '1A01.1=606C0120', '1A01.2=606C0220', '1A01.0=2', '1801.5=14', '1A02.0=0', '1A02.1=60410010', '1A02.0=1', '1802.5=14', '2000.0=%X' % ${BOARD['zlac_comm_loss_ms']}, '2027.3=%X' % ${BOARD['zlac_regen_3_dv']}, '2027.4=%X' % ${BOARD['zlac_regen_4_dv']}]
+    RETURN    ${writes}
+
+Boot To Configured
+    Run To Main Loop
+    Run Until Drive State    ${STATE_CONFIGURED}
+
+Zlac Signed Speed
+    [Arguments]    ${name}
+    ${raw}=    Monitor Number    zlac ${name}
+    ${value}=    Evaluate    ${raw} - (1 << 32) if ${raw} >= (1 << 31) else ${raw}
+    RETURN    ${value}
+
+Zlac Cia402 State Should Be
+    [Arguments]    ${expected}
+    ${state}=    Zlac Value    Cia402State
+    Should Be Equal As Integers    ${state}    ${expected}
+
 *** Test Cases ***
 Release Image Reaches The Main Loop At The Right Clock
     [Documentation]    Reset vector, init, and the first pass of board_loop_pass (found by its symbol in the ELF),
@@ -468,7 +574,9 @@ Only FDCAN1 Is Active At Boot
     ...    started: nothing is transmitted on them from reset through init and one second of main loop. FDCAN1 is the ZLAC8015D bus: the
     ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects,
     ...    and every frame the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). A frame
-    ...    sent by another node is counted (control), so silence is not a monitor that sees nothing.
+    ...    sent by another node is counted (control), so silence is not a monitor that sees nothing. The ZLAC model on FDCAN1 is
+    ...    silenced here: this test is about what the firmware sends.
+    Execute Command    zlac Silence true
     Run To Main Loop
     Run For    1.0
     FOR    ${bus}    IN    can2mon    can3mon
@@ -525,7 +633,8 @@ A Drive That Does Not Answer Is Named And Never Enabled
     [Documentation]    No drive on CAN1: the boot read of the pinned objects times out, the record names the fault (SDO timeout, the first
     ...    object that was not answered) and the drive stays disabled: nothing was written to it (no download, no NMT command), no
     ...    controlword and no store (2010h) was ever attempted, and the enable is refused for four reasons (rulings open, not
-    ...    configured, a fault, and part B's enable not built).
+    ...    configured, a fault, and part B's enable not built). The ZLAC model is silenced (a drive that is off).
+    Execute Command    zlac Silence true
     Run To Main Loop
     Run For    3.0
     Drive Record Should Be    state    ${STATE_FAULT}
@@ -541,6 +650,264 @@ A Drive That Does Not Answer Is Named And Never Enabled
     Should Be True    ${requests} >= 1
     ${received}=    Can1 Stat    rx_frames
     Should Be Equal As Integers    ${received}    0
+
+Boot Reaches Configured And Disabled With The Expected SDO Sequence
+    [Documentation]    A factory ZLAC model on FDCAN1: the firmware reads the pinned objects, writes exactly the expected list to the drive's RAM
+    ...    (2000h and the regen thresholds from the build settings, the PDO map), reads each back, starts the drive's NMT and stops
+    ...    there: "configured, disabled". No controlword, no velocity target, no store object 2010h, no RPDO ever reaches the drive; the
+    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 and FDCAN3 stay silent.
+    Boot To Configured
+    Drive Record Should Be    fault    0
+    Drive Record Should Be    fault_first    0
+    Drive Record Should Be    readback    2
+    Drive Record Should Be    heartbeat_class    2
+    Drive Record Should Be    nmt_start_sent    1
+    Drive Record Should Be    nmt_preop_sent    1
+    Drive Record Should Be    tx_blocked    0
+    Drive Record Should Be    tx_store_2010h    0
+    Drive Record Should Be    tx_controlword    0
+    # Configured and no fault: the enable is still refused, because the rulings are open (bit 0) and the enable is part B (bit 3).
+    Drive Record Should Be    enable_refused    9
+    ${expected}=    The Expected Boot Writes
+    ${writes}=    Zlac Writes
+    Should Be Equal    ${writes}    ${expected}
+    Drive Record Should Be    downloads_ok    ${{ len(${expected}) }}
+    Drive Record Should Be    verify_ok    ${{ len(${expected}) }}
+    # The drive holds what was written, to its RAM only.
+    ${comm}=    Zlac Object    0x2000    0
+    Should Be Equal As Integers    ${comm}    ${BOARD['zlac_comm_loss_ms']}
+    ${r3}=    Zlac Object    0x2027    3
+    ${r4}=    Zlac Object    0x2027    4
+    Should Be Equal As Integers    ${r3}    ${BOARD['zlac_regen_3_dv']}
+    Should Be Equal As Integers    ${r4}    ${BOARD['zlac_regen_4_dv']}
+    Run For    1.0
+    FOR    ${counter}    IN    Writes2010    ControlwordWrites    Rpdo1Frames    SdoAborts
+        ${value}=    Zlac Value    ${counter}
+        Should Be Equal As Integers    ${value}    0    ${counter}
+    END
+    ${state}=    Zlac Value    Cia402State
+    Should Be Equal As Integers    ${state}    1    the drive left CiA 402 switch on disabled
+    ${status}=    Zlac Value    Statusword
+    Should Be Equal As Integers    ${status}    80
+    ${nmt}=    Zlac Value    NmtState
+    Should Be Equal As Integers    ${nmt}    5
+    ${tpdo}=    Zlac Value    TpdoFrames
+    Should Be True    ${tpdo} > 10    the drive's feedback PDOs did not run
+    Drive Record Should Be    state    ${STATE_CONFIGURED}
+    FOR    ${bus}    IN    can2mon    can3mon
+        ${frames}=    Monitor Number    ${bus} FrameCount
+        Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame
+    END
+
+A Normal Boot Never Writes 2010h
+    [Documentation]    2010h is the drive's store object (non-volatile memory). Nothing in a normal boot writes it, whatever the drive holds: from a
+    ...    factory drive through configured and a minute of virtual time, the model counts no write to 2010h, its log has none, and the
+    ...    firmware's own guard counter is 0. Same for a drive that holds wrong values (the fault path does not store either).
+    Boot To Configured
+    Run For    5.0
+    ${count}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${count}    0
+    ${log}=    Execute Command    zlac SdoLog
+    Should Not Contain    ${log}    W2010
+    Should Not Contain    ${log}    W6040
+    Drive Record Should Be    tx_store_2010h    0
+    # The commissioning entry point that stores (board_drive_commissioning_store) is not called by anything: the linker left it, and its
+    # counter, out of the image altogether.
+    Should Not Contain    ${BOARD['symbols']}    board_drive_commissioning_store
+    Should Not Contain    ${BOARD['symbols']}    board_drive_stores_2010h
+
+Wrong Value Of A Read-Back Object Keeps The Drive Disabled
+    [Documentation]    The drive holds a value that is not the expected one in an object the board only reads back (never writes): the boot stops
+    ...    with the named fault "read-back mismatch", naming the object and the value read; the object keeps the wrong value (nothing
+    ...    was written to it), the NMT start was not sent, nothing was enabled or stored.
+    [Template]    A Wrong Value Is Refused
+    0x2030    7    5
+    0x2030    8    5
+    0x2030    2    9
+    0x2026    3    7
+    0x2026    5    2
+
+Wrong Value Of A Written Object Is Written And Read Back
+    [Documentation]    Wrong values in the objects the board does write (2000h, 2027h:03/:04, 1017h): the boot corrects them in the drive's RAM,
+    ...    reads them back, and reaches configured. A wrong 1017h (here 200 ms, still inside the three-period window while the board writes) is written too.
+    Execute Command    zlac SetObject 0x2000 0 0x7FFF
+    Execute Command    zlac SetObject 0x2027 3 1
+    Execute Command    zlac SetObject 0x2027 4 2
+    Execute Command    zlac SetObject 0x1017 0 200
+    Boot To Configured
+    ${writes}=    Zlac Writes
+    Should Contain    ${writes}    2000.0=${{ '%X' % ${BOARD['zlac_comm_loss_ms']} }}
+    Should Contain    ${writes}    1017.0=64
+    Should Contain    ${writes}    2027.3=${{ '%X' % ${BOARD['zlac_regen_3_dv']} }}
+    ${hb}=    Zlac Object    0x1017    0
+    Should Be Equal As Integers    ${hb}    100
+    ${comm}=    Zlac Object    0x2000    0
+    Should Be Equal As Integers    ${comm}    ${BOARD['zlac_comm_loss_ms']}
+    ${count}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${count}    0
+
+An SDO Abort Keeps The Drive Disabled
+    [Documentation]    The drive aborts an SDO: of a read (an object the drive refuses to give, abort 0x06090030) and of a write (2000h refused,
+    ...    0x06010002). Either way the boot stops with the named fault "SDO abort", the object and the abort code in the record, the drive
+    ...    is not started and nothing is enabled.
+    Execute Command    zlac InjectAbort 0x2026 3 0x06090030
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SDO_ABORT}
+    Drive Record Should Be    first_bad    2106883
+    Drive Record Should Be    fail_abort_code    101253168
+    Drive Record Should Be    nmt_start_sent    0
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    0
+    ${cw}=    Zlac Value    ControlwordWrites
+    Should Be Equal As Integers    ${cw}    0
+
+An SDO Abort Of A Write Keeps The Drive Disabled
+    Execute Command    zlac InjectAbort 0x2000 0 0x06010002
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SDO_ABORT}
+    Drive Record Should Be    first_bad    2097152
+    Drive Record Should Be    fail_abort_code    100728834
+    Drive Record Should Be    nmt_start_sent    0
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    0
+
+A Write That The Drive Does Not Keep Keeps It Disabled
+    [Documentation]    The drive acknowledges the write of 2027h:03 and keeps the old value: the read-back differs, the fault is "verify", the drive is
+    ...    not started.
+    Execute Command    zlac IgnoreWrites 0x2027 3
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_VERIFY}
+    Drive Record Should Be    first_bad    2107139
+    Drive Record Should Be    nmt_start_sent    0
+
+An Object That Is Never Answered Keeps The Drive Disabled
+    Execute Command    zlac InjectNoAnswer 0x2030 7
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SDO_TIMEOUT}
+    Drive Record Should Be    first_bad    2109447
+    Drive Record Should Be    nmt_start_sent    0
+
+A Drive That Powers Up In Pre-Operational Is Configured
+    [Documentation]    The drive comes up in NMT pre-operational (heartbeat running): the boot writes the list, starts the drive and reaches configured.
+    Execute Command    zlac PowerUpNmtOperational false
+    Execute Command    zlac PowerCycle
+    Boot To Configured
+    Drive Record Should Be    nmt_start_sent    1
+    Drive Record Should Be    fault    0
+    ${writes}=    Zlac Writes
+    ${expected}=    The Expected Boot Writes
+    Should Be Equal    ${writes}    ${expected}
+    ${nmt}=    Zlac Value    NmtState
+    Should Be Equal As Integers    ${nmt}    5
+
+A Drive Whose Heartbeat Cannot Confirm Pre-Operational Is Refused
+    [Documentation]    The configuration sequence of the drive core writes only while the drive's heartbeat shows pre-operational within the three-period
+    ...    window (300 ms): a drive that powers up with 1017h = 0 (no heartbeat) or 500 ms (slower than the window) cannot be configured
+    ...    by it. The boot stops with the named fault "NMT not confirmed" before anything is written, the drive is not started, nothing is
+    ...    enabled or stored. What the real drive's power-up value of 1017h is, is open (TODO(Evans), bench).
+    [Template]    A Slow Or Absent Heartbeat Is Refused
+    0
+    500
+
+A Drive That Restarts During The Boot Configuration Is Configured Again
+    [Documentation]    The drive's boot-up message arrives while the first configuration is under way (the drive was powered after the controller):
+    ...    the sequence starts again and reaches configured.
+    Run To Main Loop
+    Run For    0.05
+    Execute Command    zlac PowerCycle
+    Run Until Drive State    ${STATE_CONFIGURED}    8.0
+    Drive Record Should Be    fault    0
+    Drive Record Should Be    nmt_start_sent    1
+    ${count}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${count}    0
+
+A Drive That Restarts After The Configuration Is A Named Fault
+    [Documentation]    The drive loses its RAM settings (power cycle, boot-up message) after it was configured: the firmware names the fault, writes
+    ...    nothing and starts nothing again by itself.
+    Boot To Configured
+    ${writes_before}=    Zlac Value    SdoWrites
+    ${starts_before}=    Zlac Value    NmtStarts
+    Execute Command    zlac PowerCycle
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_DRIVE_RESTARTED}
+    ${writes}=    Zlac Value    SdoWrites
+    Should Be Equal As Integers    ${writes}    ${writes_before}
+    ${starts}=    Zlac Value    NmtStarts
+    Should Be Equal As Integers    ${starts}    ${starts_before}
+    ${cw}=    Zlac Value    ControlwordWrites
+    Should Be Equal As Integers    ${cw}    0
+
+The ZLAC Model Follows CiA 402 And The Velocity PDO
+    [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
+    ...    (shutdown 06h, switch on 07h, enable operation 0Fh) give "ready to switch on", "switched on" and "operation enabled" (statusword 0x37); the velocity RPDO
+    ...    (0x301, left 100 and right -100 r/min, as mapped by the boot) ramps the feedback to the target at the model's ramp; quick stop brings it to 0; a drive fault
+    ...    stops it and only a fault reset (80h) clears it. Nothing here is the firmware's doing: the firmware has no enable in part A.
+    Boot To Configured
+    Execute Command    zlac WriteObject 0x6040 0 0x06
+    Zlac Cia402 State Should Be    2
+    Execute Command    zlac WriteObject 0x6040 0 0x07
+    Zlac Cia402 State Should Be    3
+    Execute Command    zlac WriteObject 0x6040 0 0x0F
+    Zlac Cia402 State Should Be    4
+    ${status}=    Zlac Value    Statusword
+    Should Be Equal As Integers    ${status}    ${0x37}
+    Execute Command    zlac SendFrame 0x301 "64 00 00 00 9C FF FF FF"
+    Run For    0.3
+    ${left}=    Zlac Signed Speed    SpeedLeftTenth
+    ${right}=    Zlac Signed Speed    SpeedRightTenth
+    Should Be Equal As Integers    ${left}    1000
+    Should Be Equal As Integers    ${right}    -1000
+    ${rpdo}=    Zlac Value    Rpdo1Frames
+    Should Be Equal As Integers    ${rpdo}    1
+    Execute Command    zlac WriteObject 0x6040 0 0x02
+    Run For    0.1
+    Zlac Cia402 State Should Be    5
+    ${left}=    Zlac Signed Speed    SpeedLeftTenth
+    Should Be Equal As Integers    ${left}    0
+    Execute Command    zlac InjectFault 0x4
+    Zlac Cia402 State Should Be    6
+    Execute Command    zlac WriteObject 0x6040 0 0x0F
+    Zlac Cia402 State Should Be    6
+    Execute Command    zlac WriteObject 0x6040 0 0x80
+    Zlac Cia402 State Should Be    1
+
+ZLAC Heartbeat Loss Is Detected After Three Missed Periods
+    [Documentation]    The drive stops its heartbeat (everything else works). Counted from the last heartbeat the drive produced: not lost 10 ms before
+    ...    three periods (300 ms), lost within one main-loop pass after 300 ms (at most 20 ms at this CPU speed); the fault is
+    ...    "heartbeat lost", it stays in the record as the first fault, and the drive path leaves "configured".
+    Boot To Configured
+    Run For    0.3
+    Execute Command    zlac HeartbeatOff true
+    ${last}=    Zlac Value    LastHeartbeatMs
+    ${now}=    Zlac Value    NowMs
+    # Run to 290 ms after the last heartbeat: still alive.
+    Run For    ${{ (${last} + 290 - ${now}) / 1000.0 }}
+    Drive Record Should Be    heartbeat_class    2
+    Drive Record Should Be    fault    0
+    # Then in 2 ms steps until the record shows the fault; the time since the last heartbeat is the detection time.
+    FOR    ${step}    IN RANGE    0    40
+        Run For    0.002
+        ${fault}=    Drive Record    fault
+        IF    ${fault} != 0    BREAK
+    END
+    ${at}=    Zlac Value    NowMs
+    ${missed}=    Evaluate    ${at} - ${last}
+    Log To Console    heartbeat lost detected ${missed} ms after the last heartbeat
+    Should Be True    300 <= ${missed} <= 320    heartbeat loss detected ${missed} ms after the last heartbeat
+    Drive Record Should Be    fault    ${FAULT_HEARTBEAT_LOST}
+    Drive Record Should Be    fault_first    ${FAULT_HEARTBEAT_LOST}
+    Drive Record Should Be    state    ${STATE_FAULT}
+    ${cw}=    Zlac Value    ControlwordWrites
+    Should Be Equal As Integers    ${cw}    0
 
 IMU INT1 Edges Are Counted By EXTI
     [Documentation]    The test drives PG12 (IMU INT1, the only discrete input left since Architecture E removed the

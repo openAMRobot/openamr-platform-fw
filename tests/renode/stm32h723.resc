@@ -24,12 +24,13 @@ $mips?=20
 
 include $repo/tests/renode/models/OamrPinMonitor.cs
 include $repo/tests/renode/models/OamrCanBusMonitor.cs
+include $repo/tests/renode/models/OamrZlacModel.cs
 
 mach create "oamr-h723"
 machine LoadPlatformDescription $board
 
 # The three CAN buses of the board, each on a hub with a monitor that counts every frame any node sends
-# (FDCAN1 ZLAC8015D, FDCAN2 Daly BMS, FDCAN3 CTL-017 lift node). The device models are a later step.
+# (FDCAN1 ZLAC8015D, FDCAN2 Daly BMS, FDCAN3 CTL-017 lift node). Only the ZLAC8015D has a device model so far (tests/renode/models/OamrZlacModel.cs).
 emulation CreateCANHub "can1hub"
 emulation CreateCANHub "can2hub"
 emulation CreateCANHub "can3hub"
@@ -39,6 +40,10 @@ connector Connect sysbus.fdcan3 can3hub
 emulation CreateOamrCanBusMonitor "can1mon" can1hub
 emulation CreateOamrCanBusMonitor "can2mon" can2hub
 emulation CreateOamrCanBusMonitor "can3mon" can3hub
+
+# The ZLAC8015D of CAN1: a model of the drive's CANopen node (tests/renode/models/OamrZlacModel.cs), declared in the board
+# platform. FDCAN2 and FDCAN3 have no device on them.
+connector Connect sysbus.zlac can1hub
 
 sysbus LoadELF $elf
 cpu PerformanceInMips $mips

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_drive_cfg.h"
 
+#include "oamr/co_sdo_download.h"
 #include "oamr_drive_config.h"
 
 #include <stddef.h>
@@ -125,8 +126,14 @@ board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, 
   return BOARD_DRIVE_FRAME_BLOCKED;
 }
 
-board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, bool bus_off, uint32_t tx_blocked,
-                                               uint16_t *first_index, uint8_t *first_sub, uint32_t *abort_code)
+bool board_drive_store_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t value)
+{
+  return oamr_co_sdo_encode_download_expedited(node, 0x2010u, 0x00u, (uint32_t)value, 2u, frame);
+}
+
+board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, bool configured_once, bool bus_off,
+                                               uint32_t tx_blocked, uint16_t *first_index, uint8_t *first_sub,
+                                               uint32_t *abort_code)
 {
   const oamr_zlac_cfg_state_t *c = &b->cfgseq;
 
@@ -158,6 +165,12 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
       return BOARD_DRIVE_FAULT_TX;
     }
   }
+  if (c->phase == OAMR_ZLAC_CFG_HELD)
+  {
+    /* The backend saw the drive restart (its boot-up message) or the bus recover: it reads and reports, writes nothing and
+     * starts nothing until a deliberate reconfigure. */
+    return BOARD_DRIVE_FAULT_DRIVE_RESTARTED;
+  }
   if (bus_off)
   {
     return BOARD_DRIVE_FAULT_BUS_OFF;
@@ -167,7 +180,7 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
     return BOARD_DRIVE_FAULT_BLOCKED_FRAME;
   }
   /* A drive that has not been heard yet is not "lost": the unanswered requests above name that case. */
-  if (b->hb.seen && b->hb_class == OAMR_CO_HB_LOST)
+  if (configured_once && b->hb.seen && b->hb_class == OAMR_CO_HB_LOST)
   {
     return BOARD_DRIVE_FAULT_HEARTBEAT_LOST;
   }

@@ -11,9 +11,10 @@ chip; see "What the tests prove" below.
 | File | Content |
 |---|---|
 | `tests/renode/platforms/stm32h723.repl` | the platform, derived from Renode v1.17.1 (e91f8232b77f) `stm32h7.repl`, `stm32h743.repl`, `nucleo_h753zi.repl` |
-| `tests/renode/stm32h723.resc` | the machine: platform of the image under test, three CAN hubs with frame counters, the ELF, the instruction rate |
+| `tests/renode/stm32h723.resc` | the machine: platform of the image under test, three CAN hubs with frame counters, the ZLAC model on the CAN1 hub, the ELF, the instruction rate |
 | `tests/renode/models/OamrPinMonitor.cs` | test instrument: records every change of the board's output pins (and four scratch words) |
 | `tests/renode/models/OamrCanBusMonitor.cs` | test instrument: counts every frame sent on a CAN hub |
+| `tests/renode/models/OamrZlacModel.cs` | model of the ZLAC8015D V4.2 CANopen node on CAN1 (NMT, heartbeat, SDO server, CiA 402, PDOs, injections), see "The ZLAC8015D model" |
 | `tests/renode/robot/oamr_boot.robot` | the boot tests |
 | `tools/renode/gen_board_vars.py`, `oamr_board_dump.c` | board numbers from the firmware's own config headers: the platform for this build (HSE frequency, output wiring) and `board.json` |
 | `tools/renode/check_h723_map.py` | checks the platform against RM0468 (and Zephyr, with `--zephyr-dir`); the table is in [renode-map-check](../hardware/stm32h723/renode-map-check.md) |
@@ -34,12 +35,14 @@ On a Linux machine with Renode 1.17.1 (portable build) and the Arm GNU Toolchain
 cd boards/stm32/OpenAMRobot && cmake --preset Release && cmake --build --preset Release   # or Release-X3
 export OAMR_ELF=$PWD/build/Release/OpenAMRobot.elf      # OAMR_HSE_SOURCE=X3_25MHZ for Release-X3
 export OAMR_RENODE_OUT=$PWD/build/renode
+# only if the image was built with non-default ZLAC settings (cmake -DOAMR_ZLAC_COMM_LOSS_MS=... -DOAMR_ZLAC_REGEN_3_DV=... -DOAMR_ZLAC_REGEN_4_DV=...):
+# export OAMR_ZLAC_COMM_LOSS_MS=200 OAMR_ZLAC_REGEN_3_DV=300 OAMR_ZLAC_REGEN_4_DV=295
 renode-test tests/renode/robot/oamr_boot.robot
 ```
 
 `renode-test` needs the Python packages of Renode's `tests/requirements.txt` (Robot Framework 6.1). The run prints
-the SHA-256 of the ELF and puts it in the suite metadata of `robot_output.xml`. A suite run takes under a minute of
-wall time per image on one slow core: the instruction rate is the variable `$mips` of the script (20 million per virtual
+the SHA-256 of the ELF and puts it in the suite metadata of `robot_output.xml`. A suite run takes about four minutes of
+wall time per image on one slow core (the ZLAC tests run several seconds of virtual time each): the instruction rate is the variable `$mips` of the script (20 million per virtual
 second), virtual time is exact for any value, and the boot takes about 37000 instructions. Timing rules in the tests
 (watchdog, debounce) are in virtual time. The rate is **not** the speed of the chip: the first full sense pass of
 the main loop takes about 154000 instructions, 7.7 ms here, against about 1.1 ms of ADC time on the device (the
@@ -58,7 +61,18 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | Release Image Reaches The Main Loop At The Right Clock | The first pass of `board_loop_pass` has stamped its TIM13 time into the A reading (`board_sense_t.time_us` of the `latest` symbol, within 0.3 s of virtual time); `SystemCoreClock` is 192 MHz (within the named tolerance for the fractional X3 image); `uwTick` advances one per virtual millisecond (so the clock tree the HAL programmed and the HSE of the platform agree); the loop's own microsecond clock follows virtual time |
 | Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: the reserved outputs PG0 and PG1 have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
-| No FDCAN Frame Is Sent At Boot | A hub and a frame counter on each of the three FDCAN buses: no frame from reset through one second of main loop; a frame sent by another node on bus 1 is counted (the monitor is not blind) and bus 2 stays at 0 |
+| Only FDCAN1 Is Active At Boot | A hub and a frame counter on each of the three FDCAN buses, the ZLAC model silenced: FDCAN2 and FDCAN3 send no frame from reset through one second of main loop; every frame on FDCAN1 is an SDO upload request to node 1 (identifier 0x601, command 0x40) and their number is the firmware's own transmit counter (`can1_stats.tx_ok`); a frame sent by another node on bus 2 is counted (the monitor is not blind) and bus 3 stays at 0 |
+| The Drive Boot Record Holds The Settings In Use | The symbol `board_drive_record`: magic, node, 2000h, the drive heartbeat period, the two regen thresholds and "rulings open" are the numbers of the build's own header (`board.json`); the CI image Release-Robot-921600 is built with non-default ZLAC settings (200 ms, 300 and 295) and the test compares them with what was given to CMake |
+| A Drive That Does Not Answer Is Named And Never Enabled | The model silenced: after 3 s of virtual time the record is in the fault state "SDO timeout" naming an object, and nothing was written (no download, no NMT command, no controlword, no store); the enable is refused for four reasons |
+| Boot Reaches Configured And Disabled With The Expected SDO Sequence | A factory model: the writes the model received are exactly the expected list (the PDO map, 2000h, 2027h:03/:04 from the header), each verified; the drive holds them; the drive's NMT is operational and CiA 402 stays in "switch on disabled" (statusword 0x0050); no write to 2010h or 6040h, no RPDO, no abort; the feedback PDOs run; FDCAN2 and FDCAN3 are silent |
+| A Normal Boot Never Writes 2010h | The model's counter and log show no write to 2010h or 6040h through a boot and five more seconds; the firmware's guard counter is 0; the commissioning store function and its counter are not in the ELF |
+| Wrong Value Of A Read-Back Object Keeps The Drive Disabled | Five rows (2030h:07, 2030h:08, 2030h:02, 2026h:03, 2026h:05): the model holds a wrong value, the boot stops with the fault "read-back mismatch" naming the object and the value read, the object keeps the wrong value (never written), the NMT start was not sent |
+| Wrong Value Of A Written Object Is Written And Read Back | Wrong 2000h, 2027h:03/:04 and 1017h: all four are written to the drive's RAM and read back, and the boot reaches configured |
+| An SDO Abort Keeps The Drive Disabled, An SDO Abort Of A Write Keeps The Drive Disabled | An injected abort of a read (0x06090030) and of a write (0x06010002): the fault "SDO abort" with the object and the abort code, no NMT start |
+| A Write That The Drive Does Not Keep Keeps It Disabled, An Object That Is Never Answered Keeps The Drive Disabled | The drive acknowledges a write and keeps the old value: fault "verify" on that object; an object that never answers: fault "SDO timeout" on it; no NMT start |
+| A Drive That Powers Up In Pre-Operational Is Configured, A Drive Whose Heartbeat Cannot Confirm Pre-Operational Is Refused | A drive in NMT pre-operational is configured with the same writes; a drive with no heartbeat (1017h = 0) or a slower one (500 ms) is refused with the fault "NMT not confirmed" before anything is written (the core's rule, docs/hardware/stm32h723/zlac-drive-path.md section 9) |
+| A Drive That Restarts During The Boot Configuration Is Configured Again, A Drive That Restarts After The Configuration Is A Named Fault | A power cycle of the model 50 ms into the boot: the sequence starts again and reaches configured; after the configuration: fault "drive restarted", nothing written or started again, no controlword |
+| ZLAC Heartbeat Loss Is Detected After Three Missed Periods | The model stops its heartbeat: 290 ms after the last one the drive is still alive; the fault "heartbeat lost" appears 300 to 320 ms after the last heartbeat (302 ms in the runs) |
 | IMU INT1 Edges Are Counted By EXTI | The test drives PG12 (the only discrete input left; the E-stop and RESET contact inputs were removed with Architecture E): each of three edges reaches EXTI line 12, the NVIC and the firmware's HAL callback, and is counted. The Y32 input (PC8) has its own tests below |
 | Y32 Contacts Start Unknown, Settle After The Debounce Time, And A Glitch Is Ignored | The test drives PC8 explicitly (`sysbus.gpioPortC OnGPIO 8`, from the board table) with the polarity of the firmware's header (`y32_closed_level` in `board.json`: the optocoupler pulls PC8 **low** when the safety contacts are closed). Contacts closed from the start: the debounced state (symbol `debouncer`: 0 unknown, 1 low, 2 high) is unknown in the first loop pass and at half the stable time, the state of "closed" after it; contacts opened: still "closed" at half the stable time, "open" after it; a closed pulse of half the stable time changes no state, adds no transition, adds one glitch and two EXTI edges (`edge_count`). The stable time is `OAMR_Y32_STABLE_US` (10 ms, accepted). The Y32 stop logic is step 2.2 and is not tested here |
 | Y32 Open Contacts From The Start Never Read As Closed | PC8 driven to the "open" level from the first instruction: the debounced state is unknown, then "open", and is never the state of "closed" at any moment (the one-way rule of step 2.2 rests on it) |
@@ -107,7 +121,11 @@ peer must decide again.
   outputs end inactive.
 - The watchdog is configured with the run values and, in the model, refreshes in the loop and resets after the
   configured period when the loop stops.
-- Nothing is sent on the CAN buses at boot, by a monitor that is shown to see frames.
+- FDCAN2 and FDCAN3 send nothing at boot, by monitors that are shown to see frames; FDCAN1 sends only SDO read requests to the drive until
+  the drive answers.
+- Against the model of the ZLAC8015D (below): the boot configures the drive by exactly the expected writes to its RAM, reads them back,
+  starts it and stays disabled; every failure (a wrong value, an abort, a write not kept, no answer, no heartbeat, a restart, a lost
+  heartbeat) leaves it disabled with a named fault; no write to 2010h and no controlword ever reaches the drive.
 - The EXTI line of the IMU INT1 input reaches the CPU and its edges are counted.
 - A voltage set on the model's ADC channel of A is read back by the firmware, scaled through the divider and averaged, within
   one 12-bit code.
@@ -117,14 +135,45 @@ peer must decide again.
 
 ## What they do not prove
 
+The ZLAC model is the know-how of the fw6 SIL emulator and the vendor routine, not a measurement of a drive: object sizes, the power-up state
+and heartbeat, the answer latency, what 2000h counts as communication and what the drive does with a write of 2010h are assumptions (list in
+the model's header and in docs/hardware/stm32h723/zlac-drive-path.md). The tests prove that the firmware does the right thing against a drive
+that behaves like the model, not that the drive behaves like the model.
+
 Any electrical or timing property of the real board: the oscillator, supply and reset behaviour, pin levels before
 initialisation, real watchdog timing and tolerance (the LSI is 29.4 to 33.6 kHz), the option bytes, CAN bit timing
 and wiring, ADC values, wheel direction, the Y32 stop chain, a micro-ROS session. Those are the first power-up
 checklist ([h723-first-power-up-checklist](../bringup/h723-first-power-up-checklist.md)).
 
-## Planned for step 2.2 (not implemented in step 2.1)
+## The ZLAC8015D model
 
-Recorded here so that it is not lost; nothing below exists in the firmware or in Renode yet (the debounced Y32 level, on PC8, does exist since step 2.1; what it means for motion does not).
+`tests/renode/models/OamrZlacModel.cs` is a Renode peripheral (`Miscellaneous.OamrZlacModel`, implements `ICAN`) declared in the generated board
+platform as `zlac: Miscellaneous.OamrZlacModel @ sysbus` with the node number of the firmware's header, and attached to the CAN1 hub by the script
+(`connector Connect sysbus.zlac can1hub`). It is a test instrument: it is not in the image and the image has no knowledge of it.
+
+It models only what the board's backend uses: NMT (start, stop, pre-operational, reset), boot-up and heartbeat (1017h), an expedited SDO server over an
+object dictionary with read-only and write-only objects, the CiA 402 state machine on 6040h/6041h, the velocity RPDO and the three feedback TPDOs as
+the master maps them, a velocity ramp, 2000h as a link-loss timer and 2010h as a counted store. It answers one SDO request per virtual millisecond
+and has no bus timing or arbitration. The port of the Python SIL emulator of the platform repository (`tools/can_sil/zlac8015d_emulator.py` and
+`canopen_common.py`, branch fw/can-sil-clock-hook) is the source of the object list, the reduced controlword, the ramp, 2000h and 2010h and the
+abort codes.
+
+Test hooks (monitor commands, all virtual-time safe): `SetObject`, `SetPowerUpObject`, `AddObject`, `InjectAbort`, `InjectNoAnswer`, `IgnoreWrites`,
+`Silence`, `HeartbeatOff`, `PowerCycle`, `InjectFault`, `PowerUpNmtOperational`; getters (printed in hex): `SdoLog`, the counters of SDO reads, writes
+and aborts, `Writes2010`, `ControlwordWrites`, `Rpdo1Frames`, `NmtStarts`, `NmtPreOps`, `HeartbeatsSent`, `TpdoFrames`, the NMT and CiA 402 state,
+`Statusword`, `GetObject`. The complete list is in the header of the file.
+
+What it assumes, each a TODO(Evans) to settle on the real drive: the object sizes (2 bytes for 2000h, 1017h, 2026h, 2027h, 2030h, 6040h and 6041h), power-up in
+NMT operational with a 100 ms heartbeat, an empty factory PDO map, the abort 0x06070010 for a download of the wrong size, the CiA 301 rules for the
+PDO objects (strict, switchable), the answer latency, 2000h counted from any frame addressed to the node, 2010h = 1 stores the persistent objects.
+
+In CI the image Release-Robot-921600 is built with non-default ZLAC settings; the other three images use the defaults. Reading the model's counters
+from a test needs no firmware symbol.
+
+## Planned for step 2.2 part B (not implemented)
+
+Recorded here so that it is not lost; nothing below exists in the firmware or in Renode yet (the debounced Y32 level, on PC8, does exist since step 2.1;
+what it means for motion does not).
 
 **Y32 stop logic** (the PNOZ s3 Y32 semiconductor output on PC8; the decision record is
 `docs/hardware/stm32h723/y32-and-robot-uart-proposal.md`; the hardwired stop of Architecture E, 7.17-K, never depends on it):
@@ -133,17 +182,8 @@ Recorded here so that it is not lost; nothing below exists in the firmware or in
   included, and blocks motion.
 - After a stop, motion needs a fresh, deliberate enable from the host. "Y32 high for 2 s" is **not** an enable.
 - A lost or implausible Y32 inhibits motion and never affects the hardwired stop.
-- The Renode test of the stop builds on the Y32 debounce tests above and replaces the contact-input test removed in step 2.1.
-- Arm poses and the lift permit: STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, and the CARRY limits stay
-  named but unused parameters.
+- The Renode test of the stop builds on the Y32 debounce tests above and the ZLAC model, with the instruction rate fixed from a stated basis (a slower
+  CPU than the real one is the conservative case for a time budget).
+- Arm poses and the lift permit: STOWED only (OD-6); CARRY is future work, and the CARRY limits stay named but unused parameters.
 
-**Daly BMS** (FDCAN2, 250 kbit/s, board number 1, internal 120 ohm terminator):
-
-- The BMS answers only after a query (request-response, extended identifiers); it does not send by itself.
-- Daly frames follow the vendor's 2026 CAN protocol (layout `0x04 | DataID | Dest | Src`, query `0x0400FF80`;
-  the details stay out of this repository until the owner approves publishing them). The query identifier is a
-  **named parameter**, not a constant in the code.
-- A new decoder replaces the approach of platform-fw #51 (branch fw/telemetry-image), which implements a different
-  frame layout and is not reused as it is.
-- The firmware polls with a period that is TODO(Evans) (1 s proposed); the C# Daly model in Renode answers only when
-  queried; "stale BMS data" means no reply for three poll periods.
+**Other buses**: the battery management system on FDCAN2 and the lift node on FDCAN3 are later steps; both buses stay silent until then.

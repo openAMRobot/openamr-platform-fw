@@ -229,3 +229,12 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 | `UART9_IRQHandler` and `USART3_IRQHandler`: `board_transport_uart_irq()` only for the selected UART (`OAMR_MICROROS_UART`), `HAL_UART_IRQHandler` for the other; `EXTI9_5_IRQHandler` with one call for PC8; `#include "oamr_board_config.h"` in USER CODE Includes | section 2, "Other files" |
 | Board CMakeLists/presets: `OAMR_MICROROS_UART` cache variable (empty, BENCH or ROBOT) and `Release-Robot` | section 2, "Other files" |
 | The micro-ROS baud is a build setting (CMake cache variable `OAMR_MICROROS_UART_BAUD`, default 115200, presets `Release-Robot` and `Release-Robot-921600`): the generated `MX_USART3_UART_Init` and `MX_UART9_Init` and the .ioc keep 115200 (`OAMR_MICROROS_UART_BAUD_DEFAULT`); `board_transport_init()` writes `USART_BRR` when the build asks for another rate. A regeneration must not change the rate | section 2, "Other files" |
+
+## 6. Items added in Phase 2, step 2.2 part A (the ZLAC8015D on FDCAN1)
+
+| Item | Where in this list |
+|---|---|
+| FDCAN1 is started by `board_can1_start()` (called from `board_drive_init()` in `board_loop_init()`), **not** by `main.c`: a regeneration must not add `HAL_FDCAN_Start`, `HAL_FDCAN_ConfigFilter` or `HAL_FDCAN_ActivateNotification` for FDCAN1 to `main.c` (the contract test forbids `HAL_FDCAN_Start` there); the generated FDCAN1 settings are unchanged (prescaler 6, one standard filter, 16 receive FIFO 0 elements, 4 transmit FIFO elements: `tools/ci/check_fdcan_config.py`) | section 1 |
+| `FDCAN1_IT0_IRQn` stays enabled at 5, 0 (the receive interrupt of `board_can.c`); `FDCAN1_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan1)`, which calls the strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c` | section 1, "NVIC" |
+| Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS`: the receive callback is the weak-symbol override | section 2, "Other files" |
+| FDCAN2 and FDCAN3 stay initialised and never started (no filter, no notification) | section 1 |

@@ -112,6 +112,13 @@ def board_repl(board, platform_path):
         "    numberOfPins: %d" % len(board["outputs"]),
         "",
     ]
+    # The ZLAC8015D of CAN1 (tests/renode/models/OamrZlacModel.cs), on the node number of the firmware's header; the
+    # resc attaches it to the CAN1 hub.
+    lines += [
+        "zlac: Miscellaneous.OamrZlacModel @ sysbus",
+        "    nodeId: %d" % board["zlac_node_id"],
+        "",
+    ]
     by_port = {}
     for index, out in enumerate(board["outputs"]):
         by_port.setdefault(out["port"], []).append((out["pin"], index))
@@ -170,7 +177,8 @@ def main(argv=None):
         symbols = elf_symbols(args.elf)
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
-                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats")}
+                                                                           "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats",
+                                                                           "board_drive_commissioning_store", "board_drive_stores_2010h")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

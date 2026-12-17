@@ -37,6 +37,7 @@ static unsigned downloads_2010;
 static unsigned downloads_6040;
 static unsigned guard_blocked;
 static bool drive_silent;
+static bool configured_once_flag;
 static uint16_t ignore_write_index;
 static uint8_t ignore_write_sub;
 static uint16_t abort_write_index;
@@ -200,6 +201,7 @@ static void reset(void) {
   downloads_2010 = 0;
   downloads_6040 = 0;
   guard_blocked = 0;
+  configured_once_flag = false;
   drive_silent = false;
   ignore_write_index = 0;
   ignore_write_sub = 0;
@@ -222,7 +224,10 @@ static unsigned count_downloads_of(uint16_t index) {
 }
 
 static board_drive_fault_t fault_now(uint16_t *index, uint8_t *sub, uint32_t *abort_code) {
-  return board_drive_classify_fault(&zb, false, 0u, index, sub, abort_code);
+  if (zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL) {
+    configured_once_flag = true;
+  }
+  return board_drive_classify_fault(&zb, configured_once_flag, false, 0u, index, sub, abort_code);
 }
 
 static void start(void) {
@@ -403,6 +408,50 @@ static void test_a_lost_heartbeat_is_named_after_three_periods(void) {
   CHECK(downloads_2010 == 0u && downloads_6040 == 0u);
 }
 
+static void test_a_slow_heartbeat_before_the_configuration_is_not_a_lost_drive(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+
+  reset();
+  od_find(0x1017u, 0u)->value = 500u; /* the drive's power-up heartbeat period: longer than the 300 ms three-period timeout */
+  nmt_state = 0x05u;
+  start();
+  run_ms(700u);
+  /* The consumer says "lost" between two heartbeats of 500 ms, but the drive has not been configured yet: that is no fault. */
+  CHECK(fault_now(&index, &sub, &abort_code) != BOARD_DRIVE_FAULT_HEARTBEAT_LOST);
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  CHECK(od_find(0x1017u, 0u)->value == OAMR_ZLAC_HEARTBEAT_PERIOD_MS); /* the sequence wrote it */
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_NONE);
+}
+
+static void test_a_restart_of_the_drive_after_the_configuration_is_a_named_fault(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+  oamr_co_frame_t bootup;
+  unsigned writes_before;
+
+  reset();
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  writes_before = count_downloads_of(0x2000u) + count_downloads_of(0x2027u);
+  (void)memset(&bootup, 0, sizeof(bootup));
+  bootup.id = 0x700u + NODE;
+  bootup.dlc = 1u;
+  bootup.data[0] = 0x00u; /* boot-up: the drive came up again with its power-up values */
+  (void)oamr_zlac_backend_on_frame(&zb, &bootup, now);
+  run_ms(500u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_HELD);
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_DRIVE_RESTARTED);
+  /* Held: nothing is written again and the drive is not started again by itself. */
+  CHECK(count_downloads_of(0x2000u) + count_downloads_of(0x2027u) == writes_before);
+  CHECK(zb.cfgseq.nmt_start_sent == 1u);
+  CHECK(downloads_2010 == 0u && downloads_6040 == 0u);
+}
+
 static oamr_co_frame_t sdo_down(uint16_t index, uint8_t sub, uint8_t cs) {
   oamr_co_frame_t f;
   (void)memset(&f, 0, sizeof(f));
@@ -489,6 +538,19 @@ static void test_the_frame_guard(void) {
 #undef CLS
 }
 
+static void test_the_store_frame_is_the_one_the_guard_refuses(void) {
+  oamr_co_frame_t f;
+
+  reset();
+  CHECK(board_drive_store_frame(&f, NODE, 0x1234u));
+  CHECK(f.id == 0x600u + NODE && f.dlc == 8u && (f.data[0] & 0xE3u) == 0x23u);
+  CHECK(f.data[1] == 0x10u && f.data[2] == 0x20u && f.data[3] == 0x00u); /* 2010h:0 */
+  CHECK(f.data[4] == 0x34u && f.data[5] == 0x12u);
+  /* The guard refuses it on the boot path, whatever the entry list says. */
+  CHECK(board_drive_frame_class(&f, board_drive_extra_pins(&(uint8_t){0}), 11u, NODE) == BOARD_DRIVE_FRAME_BLOCKED_STORE_2010H);
+  CHECK(!board_drive_store_frame(NULL, NODE, 1u));
+}
+
 static void test_the_parameters_are_the_named_ones(void) {
   uint8_t ne = 0;
   const oamr_zlac_pin_t *x = board_drive_extra_pins(&ne);
@@ -526,7 +588,10 @@ int main(void) {
   RUN(test_a_write_that_is_not_kept_keeps_it_disabled);
   RUN(test_a_silent_drive_is_not_configured);
   RUN(test_a_lost_heartbeat_is_named_after_three_periods);
+  RUN(test_a_slow_heartbeat_before_the_configuration_is_not_a_lost_drive);
+  RUN(test_a_restart_of_the_drive_after_the_configuration_is_a_named_fault);
   RUN(test_the_frame_guard);
+  RUN(test_the_store_frame_is_the_one_the_guard_refuses);
   RUN(test_the_parameters_are_the_named_ones);
   return TEST_END();
 }

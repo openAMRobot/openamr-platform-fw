@@ -8,6 +8,8 @@
  *         The UARTs have no DMA at all.
  *   ADC   The A battery-voltage reading is a software-started single conversion of one channel, polled for the
  *         end of the conversion and averaged in firmware: no DMA, no continuous mode, no scan, no interrupt.
+ *   STORE The drive's store object 2010h is written only by board_drive_commissioning_store(), which nothing calls: the function
+ *         is named in its declaration and definition and nowhere else in the image sources.
  *   IDLE  The UART receive path is the RXNE (RXFNE) interrupt into a ring buffer. The IDLE flag, its interrupt
  *         and the HAL receive-to-idle calls are not used anywhere in the image sources.
  *
@@ -214,6 +216,12 @@ static unsigned int idle_violations(const char *text)
         n += count_substr(text, idle_words[i]);
     }
     return n;
+}
+
+/* Every mention of the commissioning store that is not its declaration or definition (those have a uint16_t parameter). */
+static unsigned int store_call_violations(const char *text)
+{
+    return count_substr(text, "board_drive_commissioning_store") - count_substr(text, "board_drive_commissioning_store(uint16_t");
 }
 
 static const char *const adc_source_words[] = {
@@ -443,6 +451,19 @@ static void test_image_sources_have_no_circular_or_double_buffer_dma_or_half_tra
     CHECK(violations == 0u);
 }
 
+static void test_the_commissioning_store_is_never_called_by_the_image(void)
+{
+    unsigned int files = 0u;
+
+    /* The rule sees a call and a function pointer, and lets the declaration and the definition through. */
+    CHECK(store_call_violations("bool board_drive_commissioning_store(uint16_t value);") == 0u);
+    CHECK(store_call_violations("bool ok = board_drive_commissioning_store(5u);") == 1u);
+    CHECK(store_call_violations("fn = board_drive_commissioning_store;") == 1u);
+    CHECK(store_call_violations("bool board_drive_commissioning_store(uint16_t v) { board_drive_commissioning_store(v); }") == 1u);
+    CHECK(scan_image(store_call_violations, &files) == 0u);
+    CHECK(files >= 20u);
+}
+
 static void test_image_sources_never_use_the_uart_idle_flag(void)
 {
     unsigned int files = 0u;
@@ -455,6 +476,7 @@ static void test_image_sources_never_use_the_uart_idle_flag(void)
 int main(void)
 {
     RUN(test_rules_see_what_they_forbid);
+    RUN(test_the_commissioning_store_is_never_called_by_the_image);
     RUN(test_adc_rules_see_what_they_forbid);
     RUN(test_adc_is_a_software_started_polled_single_conversion_averaged_in_firmware);
     RUN(test_no_dma_stream_is_circular_or_double_buffered_in_the_ioc);

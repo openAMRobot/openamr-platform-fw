@@ -10,9 +10,11 @@
 #include <string.h>
 
 board_drive_record_t board_drive_record;
+uint32_t board_drive_stores_2010h;
 
 static oamr_zlac_backend_t zlac;
 static bool started;
+static bool configured_once; /* the sequence has reached OPERATIONAL once */
 static uint32_t init_fault;
 
 static uint64_t submission_us(void *ctx)
@@ -82,6 +84,22 @@ void board_drive_init(void)
   }
 }
 
+bool board_drive_commissioning_store(uint16_t value)
+{
+  oamr_co_frame_t frame;
+
+  if (!started || board_drive_record.state != (uint32_t)BOARD_DRIVE_STATE_CONFIGURED_DISABLED || board_drive_record.fault != 0U)
+  {
+    return false;
+  }
+  if (!board_drive_store_frame(&frame, OAMR_ZLAC_NODE_ID, value) || !board_can1_send(NULL, &frame))
+  {
+    return false;
+  }
+  board_drive_stores_2010h++;
+  return true;
+}
+
 static void update_record(uint64_t now_us)
 {
   board_drive_record_t *r = &board_drive_record;
@@ -103,8 +121,8 @@ static void update_record(uint64_t now_us)
   r->fail_reason = zlac.cfgseq.fail_reason;
   r->fail_read_value = zlac.cfgseq.fail_read_value;
   fault = (init_fault != 0U) ? init_fault
-                             : (uint32_t)board_drive_classify_fault(&zlac, can1_stats.bus_off != 0U, r->tx_blocked, &bad_index,
-                                                                    &bad_sub, &abort_code);
+                             : (uint32_t)board_drive_classify_fault(&zlac, configured_once, can1_stats.bus_off != 0U, r->tx_blocked,
+                                                                    &bad_index, &bad_sub, &abort_code);
   if (fault != 0U && (bad_index != 0U || bad_sub != 0U))
   {
     r->first_bad = ((uint32_t)bad_index << 8) | (uint32_t)bad_sub;
@@ -167,6 +185,17 @@ void board_drive_poll(uint64_t now_us)
     oamr_zlac_backend_set_bus_off(&zlac, can1_stats.bus_off != 0U, now_us);
     oamr_zlac_backend_set_transport_health(&zlac, false, can1_stats.error_passive != 0U, false);
     (void)oamr_zlac_backend_ops.poll(&zlac, now_us);
+    if (zlac.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL)
+    {
+      configured_once = true;
+    }
+    else if (zlac.cfgseq.phase == OAMR_ZLAC_CFG_HELD && !configured_once)
+    {
+      /* The drive restarted (boot-up message) before the first configuration was complete: it was powered after the
+       * controller, or reset by it; nothing had been enabled. Start the sequence again. After the first configuration a
+       * restart is a fault that stays until a deliberate reconfigure. */
+      (void)oamr_zlac_backend_reconfigure(&zlac, now_us);
+    }
     while (oamr_zlac_backend_ops.pop_fault(&zlac, &report))
     {
       board_drive_record.fault_events++;
