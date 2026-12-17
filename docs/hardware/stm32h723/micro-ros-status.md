@@ -101,4 +101,4 @@ document of the step. The baud rate stays a build setting (`OAMR_MICROROS_UART_B
 1. The names and types of the three subscribed topics and the I8 session protocol (the proposal says its wire details live in I8).
 2. The fields that PR #38 does not have: base_stopped, and the Y32 state in the aux message; a decision on a field or a separate topic for the base-stopped evidence (Decisions 1 and 8 of the proposal).
 3. The RNG for the boot identity; the reset-cause mapping (decision 6); the stale limits are the consumer's and are not enforced here.
-4. The micro-ROS agent for the robot runs on the Jetson (platform-manifest pins the source of micro_ros_agent at 7c932329); CI uses the Jazzy binary package of the same distribution, not that commit.
+4. The micro-ROS agent for the robot runs on the Jetson (platform-manifest pins the source of micro_ros_agent at 7c932329); CI builds the agent from source at that same commit (tools/uros/build_ros_side.sh; the Debian package ros-jazzy-micro-ros-agent does not exist) together with micro_ros_msgs and openamr_base_msgs, and caches the result.

@@ -39,12 +39,11 @@ env:
   RENODE_REVISION: e91f8232b77f0b73d8f0804da6d2b231be4af046
 
 jobs:
-  # libmicroros for the images of step 2.4 (cached by the content of tools/uros).
+  # libmicroros for the images of step 2.4 (cached by the content of its inputs); the job renode-uros below links it.
   microros-lib:
     uses: ./.github/workflows/firmware-microros-lib.yml
 
   renode-boot:
-    needs: microros-lib
     name: Renode boot tests (Release, both clock sources)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -114,64 +113,8 @@ jobs:
           cmake --build build/Release-Rulings-Open
           arm-none-eabi-size build/Release-Rulings-Open/OpenAMRobot.elf
 
-      # Step 2.4: the images with the micro-ROS client. They link libmicroros (the artifact of the job above). On these images only the tests tagged uros run (a real micro-ROS agent
-      # on the PTY of the UART, and a ROS 2 Jazzy node): the client owns the receive path of the UART, so the UART tests of the other images do not apply to them.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: libmicroros
-          path: libmicroros
-
-      - name: ROS 2 Jazzy, the micro-ROS agent and the interface package of the probe node
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
-          sudo curl --fail --silent --show-error --location --retry 5 -o /usr/share/keyrings/ros-archive-keyring.gpg https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$UBUNTU_CODENAME") main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-micro-ros-agent python3-colcon-common-extensions
-          source tools/uros/versions.env
-          mkdir -p ros_ws/src/openamrobot-interfaces
-          curl --fail --silent --show-error --location --retry 5 "https://codeload.github.com/openAMRobot/openamrobot-interfaces/tar.gz/${UROS_INTERFACES_SHA}" | tar -xz -C ros_ws/src/openamrobot-interfaces --strip-components=1
-          rm -rf ros_ws/src/openamrobot-interfaces/ros2/openamr_nav_msgs ros_ws/src/openamrobot-interfaces/ros2/openamr_ui_msgs
-          (source /opt/ros/jazzy/setup.bash && cd ros_ws && colcon build --base-paths src --packages-select openamr_base_msgs)
-          {
-            echo "### ROS side of the micro-ROS tests"
-            echo '```'
-            dpkg-query -W -f='${Package} ${Version}\n' ros-jazzy-micro-ros-agent ros-jazzy-ros-base ros-jazzy-rmw-fastrtps-cpp
-            echo "openamr_base_msgs: openamrobot-interfaces ${UROS_INTERFACES_SHA}"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Build Release-Robot-Uros (UART9 at 115200, micro-ROS client, test settings)
-        working-directory: boards/stm32/OpenAMRobot
-        run: |
-          cmake --preset Release-Robot -B build/Release-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
-          cmake --build build/Release-Robot-Uros
-          arm-none-eabi-size build/Release-Robot-Uros/OpenAMRobot.elf
-
-      - name: Build Release-Robot-921600-Uros (UART9 at 921600, micro-ROS client, test settings)
-        working-directory: boards/stm32/OpenAMRobot
-        run: |
-          cmake --preset Release-Robot-921600 -B build/Release-Robot-921600-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
-          cmake --build build/Release-Robot-921600-Uros
-          arm-none-eabi-size build/Release-Robot-921600-Uros/OpenAMRobot.elf
-
-      - name: Build Debug-Robot-Uros (UART9, micro-ROS client; the hang test needs board_debug_stall_request)
-        working-directory: boards/stm32/OpenAMRobot
-        run: |
-          cmake --preset Debug -B build/Debug-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_UART=ROBOT -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
-          cmake --build build/Debug-Robot-Uros
-          arm-none-eabi-size build/Debug-Robot-Uros/OpenAMRobot.elf
-
       - name: Hash the ELFs
         run: |
-          mkdir -p renode-artifacts/uros renode-artifacts/uros921600 renode-artifacts/urosdebug
-          cp boards/stm32/OpenAMRobot/build/Release-Robot-Uros/OpenAMRobot.elf renode-artifacts/uros/
-          cp boards/stm32/OpenAMRobot/build/Release-Robot-921600-Uros/OpenAMRobot.elf renode-artifacts/uros921600/
-          cp boards/stm32/OpenAMRobot/build/Debug-Robot-Uros/OpenAMRobot.elf renode-artifacts/urosdebug/
-          (cd renode-artifacts/uros && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
-          (cd renode-artifacts/uros921600 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
-          (cd renode-artifacts/urosdebug && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
           mkdir -p renode-artifacts/default renode-artifacts/x3 renode-artifacts/robot renode-artifacts/robot921600 renode-artifacts/defaults renode-artifacts/rulings-open
           cp boards/stm32/OpenAMRobot/build/Release-Defaults/OpenAMRobot.elf renode-artifacts/defaults/
           cp boards/stm32/OpenAMRobot/build/Release-Rulings-Open/OpenAMRobot.elf renode-artifacts/rulings-open/
@@ -194,9 +137,6 @@ jobs:
             echo "Release-Robot-921600 $(cut -d' ' -f1 renode-artifacts/robot921600/OpenAMRobot.elf.sha256)"
             echo "Release-Defaults $(cut -d' ' -f1 renode-artifacts/defaults/OpenAMRobot.elf.sha256)"
             echo "Release-Rulings-Open $(cut -d' ' -f1 renode-artifacts/rulings-open/OpenAMRobot.elf.sha256)"
-            echo "Release-Robot-Uros $(cut -d' ' -f1 renode-artifacts/uros/OpenAMRobot.elf.sha256)"
-            echo "Release-Robot-921600-Uros $(cut -d' ' -f1 renode-artifacts/uros921600/OpenAMRobot.elf.sha256)"
-            echo "Debug-Robot-Uros $(cut -d' ' -f1 renode-artifacts/urosdebug/OpenAMRobot.elf.sha256)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -363,6 +303,108 @@ jobs:
           grep -q "$want" renode-artifacts/rulings-open/robot/robot_output.xml
           echo "Robot ran ELF $want (Release-Rulings-Open)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: renode-h723-boot
+          path: |
+            renode-artifacts/
+          if-no-files-found: error
+
+  renode-uros:
+    needs: microros-lib
+    name: Renode micro-ROS tests (real agent, ROS 2 Jazzy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+          curl --fail --silent --show-error --location --retry 5 -o "${RUNNER_TEMP}/arm-gcc.tar.xz" "${ARM_GCC_URL}"
+          echo "${ARM_GCC_SHA256}  ${RUNNER_TEMP}/arm-gcc.tar.xz" | sha256sum --check
+          mkdir -p "${RUNNER_TEMP}/arm-gcc"
+          tar -xf "${RUNNER_TEMP}/arm-gcc.tar.xz" -C "${RUNNER_TEMP}/arm-gcc" --strip-components=1
+          echo "${RUNNER_TEMP}/arm-gcc/bin" >> "$GITHUB_PATH"
+
+      # Step 2.4: the images with the micro-ROS client. They link libmicroros (the artifact of the job above). On these images only the tests tagged uros run (a real micro-ROS agent
+      # on the PTY of the UART, and a ROS 2 Jazzy node): the client owns the receive path of the UART, so the UART tests of the other images do not apply to them.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: libmicroros
+          path: libmicroros
+
+      - name: ROS 2 Jazzy (apt) and the build dependencies of the agent
+        run: |
+          set -eo pipefail # no -u: the ROS 2 setup scripts read variables that they do not set
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
+          sudo curl --fail --silent --show-error --location --retry 5 -o /usr/share/keyrings/ros-archive-keyring.gpg https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$UBUNTU_CODENAME") main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base python3-colcon-common-extensions libasio-dev libtinyxml2-dev libssl-dev
+
+      - name: Cache of the ROS side (micro-ROS agent, micro_ros_msgs, openamr_base_msgs)
+        id: rosside
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
+
+      - name: Build the micro-ROS agent (from source, at the pinned commit) and the interface package
+        if: steps.rosside.outputs.cache-hit != 'true'
+        run: bash tools/uros/build_ros_side.sh "$PWD/ros_ws"
+
+      - name: What the ROS side is
+        run: |
+          set -eo pipefail
+          {
+            echo "### ROS side of the micro-ROS tests"
+            echo '```'
+            cat ros_ws/install/ROS_SIDE_INPUTS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Release-Robot-Uros (UART9 at 115200, micro-ROS client, test settings)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-Robot -B build/Release-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Release-Robot-Uros
+          arm-none-eabi-size build/Release-Robot-Uros/OpenAMRobot.elf
+
+      - name: Build Release-Robot-921600-Uros (UART9 at 921600, micro-ROS client, test settings)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-Robot-921600 -B build/Release-Robot-921600-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Release-Robot-921600-Uros
+          arm-none-eabi-size build/Release-Robot-921600-Uros/OpenAMRobot.elf
+
+      - name: Build Debug-Robot-Uros (UART9, micro-ROS client; the hang test needs board_debug_stall_request)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Debug -B build/Debug-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_UART=ROBOT -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Debug-Robot-Uros
+          arm-none-eabi-size build/Debug-Robot-Uros/OpenAMRobot.elf
+
+      - name: Hash the ELFs
+        run: |
+          mkdir -p renode-artifacts/uros renode-artifacts/uros921600 renode-artifacts/urosdebug
+          cp boards/stm32/OpenAMRobot/build/Release-Robot-Uros/OpenAMRobot.elf renode-artifacts/uros/
+          cp boards/stm32/OpenAMRobot/build/Release-Robot-921600-Uros/OpenAMRobot.elf renode-artifacts/uros921600/
+          cp boards/stm32/OpenAMRobot/build/Debug-Robot-Uros/OpenAMRobot.elf renode-artifacts/urosdebug/
+          (cd renode-artifacts/uros && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/uros921600 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/urosdebug && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          {
+            echo "### ELF SHA-256 (the files Renode runs, micro-ROS images)"
+            echo '```'
+            echo "Release-Robot-Uros $(cut -d' ' -f1 renode-artifacts/uros/OpenAMRobot.elf.sha256)"
+            echo "Release-Robot-921600-Uros $(cut -d' ' -f1 renode-artifacts/uros921600/OpenAMRobot.elf.sha256)"
+            echo "Debug-Robot-Uros $(cut -d' ' -f1 renode-artifacts/urosdebug/OpenAMRobot.elf.sha256)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Point the tests at the Release-Robot-Uros ELF
         if: always()
         run: |
@@ -462,18 +504,10 @@ jobs:
           grep -q "$want" renode-artifacts/urosdebug/robot/robot_output.xml
           echo "Robot ran ELF $want (Debug-Robot-Uros)" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Back to the images without the client
-        if: always()
-        run: |
-          {
-            echo "OAMR_UROS=0"
-            echo "OAMR_UROS_DEBUG=0"
-          } >> "$GITHUB_ENV"
-
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: renode-h723-boot
+          name: renode-h723-uros
           path: |
             renode-artifacts/
           if-no-files-found: error
