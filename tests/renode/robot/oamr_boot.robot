@@ -665,8 +665,7 @@ Dump Uros Logs
         ${w}=    Read Word    ${{ ${base} + 4 * ${index} }}
         Set To Dictionary    ${words}    ${field}=${w}
     END
-    Log To Console    ---- board_uros_record ----
-${words}
+    Log To Console    ---- board_uros_record: ${words}
     FOR    ${name}    IN    agent    probe
         ${found}    ${text}=    Run Keyword And Ignore Error    Get File    ${UROS_WORK}/${name}.log
         ${shown}=    Evaluate    ($text if $found == 'PASS' else '(no file)').splitlines()
