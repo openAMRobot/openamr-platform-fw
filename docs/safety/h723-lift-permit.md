@@ -166,11 +166,10 @@ STOWED the permit is judged as in any build. It can never make the lift permit g
 | TPDO1 gap limit and resync frames | 3 and 3 | D15 (constants) |
 | `OAMR_BENCH_NO_ARMS`, `OAMR_DEPLOY_PROFILE` | off, on in release | section 6 |
 
-The boot identity is **provisional**: the source of the I8 boot_id is not defined in this repository. The firmware mixes the device's unique id (FNV-1a) and uses the low 16 bits (never 0); the
-word that should change from boot to boot is 0 for now, so the identity is **the same at every boot of one device**. Consequence at CTL-017: a restart of the base does not change the identity, and the new boot's sequence starts again at 1, which CTL-017 sees as "backwards" (lift-motion 4.2 rule 4): it
-withdraws, takes that frame as the new baseline and grants again at the next forward frame (about one period later). What is lost is the identity check of rule 7: a delayed frame of the old boot whose
-sequence happens to be 1 to 32767 ahead of the new boot's would refresh the permit (the residual case of lift-motion 4.3). Evans decides the source (a counter in non-volatile memory,
-the RNG, the micro-ROS session id); the phase 2 `/base/status` must publish the same value.
+The boot identity is the **I8 boot_id of /base/status** (step 2.4, `board_base_boot_id()`; `board_lift_init()` runs after `board_base_status_init()`): a counter in a no-init RAM that counts up across a reset that keeps power,
+and a hash of the SRAM pattern, the unique device id and the reset flags at power-up (`oamr_boot_id_next`, firmware/base_status). The permit frame carries its **low 16 bits**. So the frame's identity changes with
+every warm reset (65536 resets until it repeats), and at power-up repeats with the probability of a 16-bit collision (contract 4.2 and 4.3 name both limits). A restart of the base is therefore seen by CTL-017 as a boot
+identity change (lift-motion 4.2 rule 7: withdraw, new baseline, a grant at the next forward frame), and the frame's identity and /base/status carry the same boot_id (a Robot test compares them).
 
 ## 8. Tests and evidence
 
@@ -197,7 +196,7 @@ the RNG, the micro-ROS session id); the phase 2 `/base/status` must publish the 
 
 1. **Reason mapping.** BASE_STOP_NOT_QUALIFIED is sent as BASE_MOVING (2); BOOT and NOT_CONFIGURED as UNKNOWN (1); the UNKNOWN window of the first second (section 3).
 2. **Re-grant.** The flag is granted again as soon as the evidence is complete (model.py, the vectors); the contract's "never restored automatically" is read as being about the lift's motion (section 2). A latch is a decision for you.
-3. **Boot identity** is constant per device (section 7); the source is open.
+3. **Boot identity** is the 32-bit boot_id of step 2.4 cut to 16 bits (section 7): 16 bits repeat by chance at power-up, and after 65536 warm resets; the contract (4.2) already lists the 32-bit variants (a full 8-byte frame).
 4. **ArmStatus** schema, freshness limit, and the combined pose field (section 5).
 5. **Link alive** includes the operational state and the TPDO1 status (section 4); the contract does not define it.
 6. **Stop criterion**: per wheel in rpm (decided) against the v / w of the vectors (section 2).
@@ -205,3 +204,5 @@ the RNG, the micro-ROS session id); the phase 2 `/base/status` must publish the 
 8. **Blocking fault** is a drive-path fault, Y32 not confirmed closed, or FDCAN3 bus-off; a statusword fault of the drive that the part B supervisor handles is not in it.
 9. **The contract documents and lift-motion.md differ** in the numbering of RPDO1 ops (the OD: 2 CLEAR_FAULT and 3 START_HOMING; lift-motion 3: 2 START_HOMING and 3 CLEAR_FAULT); the base sends no command, so this firmware does not depend on it, and the model implements STOP and MOVE_TO_STOP only.
 10. **Contract gaps**: no byte order is stated for the permit; the "boot identity changes and the flag stays permit" vector (P6) ends in an unfinished sentence ("not trusted until (owner rule)"); lift-motion 4.2 rule 1 and 7 resolve it as a baseline frame plus one forward frame, which the model follows.
+11. **/base/aux_status**: `lift_permit`, its reason code and `lift_permit_max_age_ms` are still the placeholders of step 2.4 (UNKNOWN, 1, 0): the phase 2 Robot and host tests assert them, so they are not overridden here. The values are available: `board_lift_record` holds the flag and the reason code, and the stale time CTL-017 applies is `OAMR_LIFT_PERMIT_STALE_MS`. Hooking them is two lines in `board_base_status.c` and the change of three expectations of the phase 2 tests.
+12. **base_stopped** is computed twice with the same rule and separate settings: `oamr_base_stopped_t` of step 2.4 (`OAMR_BASE_STOPPED_RPM_X100`, `OAMR_BASE_STOPPED_HOLD_MS`, for the status record) and the permit's (`OAMR_LIFT_STOP_WHEEL_MRPM`, `OAMR_LIFT_STOP_HOLD_MS`). The permit's is the one that gates the lift; `board_lift_base_stopped()` returns it. Unifying the two settings is a decision for Evans and the phase 2 owner.

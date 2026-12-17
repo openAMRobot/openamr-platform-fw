@@ -173,6 +173,12 @@ Ctl
     ${value}=    Monitor Number    ctl017 ${name}
     RETURN    ${value}
 
+Base Boot Id
+    [Documentation]    The I8 boot_id of /base/status (word 2 of board_base_record, BOARD_BASE_REC_BOOT_ID of board_base_status.h): the permit frame carries its low 16 bits.
+    ${base}=    Set Variable    ${BOARD['symbols']['board_base_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 8 }}
+    RETURN    ${value}
+
 Zlac Value
     [Arguments]    ${name}
     ${value}=    Monitor Number    zlac ${name}
@@ -415,7 +421,8 @@ Boot Denies The Permit With UNKNOWN And Sends A Frame Every 50 Ms
     Lift Record Should Be    permit    0
     Lift Record Should Be    reason_wire    ${R_UNKNOWN}
     ${boot_id}=    Lift Record    boot_id
-    Should Be True    (${boot_id} & 0xFFFF) != 0
+    ${base_boot}=    Base Boot Id
+    Should Be Equal As Integers    ${boot_id}    ${base_boot}    the boot identity of the permit is not the boot_id of /base/status
     ${log}=    Execute Command    ctl017 PermitLog
     ${frames}=    Evaluate    [tuple(int(x) for x in f) for f in re.findall(r'([0-9]+):([0-9]+):([0-9]+):([0-9]+):([0-9]+):([0-9]+);', $log)]    modules=re
     ${count}=    Evaluate    len($frames)
@@ -603,8 +610,8 @@ After A Watchdog Reset The Permit Is Denied Until Fresh Evidence
     [Documentation]    From a granted permit the CPU is stopped; the watchdog resets the machine after 100 ms (the whole machine, the models included, as a power cycle of the lift
     ...    node and the drive). The new boot's record is empty: the permit is 0 with UNKNOWN, the sequence restarts at 1, and it is never 1 in the first 0.5 s, nor before the
     ...    drive is configured again, the node is operational again and the hold has passed; then it is granted again from fresh evidence (the feeder keeps feeding: the
-    ...    ArmStatus that was in RAM before the reset is not a message). The boot identity is the same after the reset (docs/safety/h723-lift-permit.md, open question 1):
-    ...    the node sees the new sequence as going backwards and withdraws, and a baseline frame precedes the next grant.
+    ...    ArmStatus that was in RAM before the reset is not a message). The boot identity is the I8 boot_id of /base/status: it is another one after the reset (a
+    ...    warm reset counts it up), the node sees the frame of another boot identity, drops its permit and starts a new session, and a baseline frame precedes the next grant.
     Require Deploy Image
     Granted Base
     ${boot_before}=    Lift Record    boot_id
@@ -617,8 +624,10 @@ After A Watchdog Reset The Permit Is Denied Until Fresh Evidence
     Lift Record Should Be    permit    0
     Lift Record Should Be    reason_wire    ${R_UNKNOWN}
     ${boot_after}=    Lift Record    boot_id
-    Should Be Equal As Integers    ${boot_after}    ${boot_before}
-    ${seq}=    Lift Record    permit_seq
+    Should Be True    ${boot_after} != ${boot_before}    the boot identity did not change with the reset
+    Should Be True    (${boot_after} & 0xFFFF) != (${boot_before} & 0xFFFF)    the low 16 bits (the ones in the frame) did not change with the reset
+    ${base_boot}=    Base Boot Id
+    Should Be Equal As Integers    ${boot_after}    ${base_boot}    the permit frame carries another boot_id than /base/status    ${seq}=    Lift Record    permit_seq
     Should Be True    1 <= ${seq} <= 8    the sequence after the reset is ${seq}
     FOR    ${step}    IN RANGE    50
         Lift Record Should Be    permit    0
@@ -626,8 +635,8 @@ After A Watchdog Reset The Permit Is Denied Until Fresh Evidence
     END
     Step Until Lift Record    permit    1    8.0
     Step Until Ctl    PermitValid    1    1.0
-    ${backwards}=    Ctl    PermitBackwards
-    Should Be True    ${backwards} >= 1    the node did not see the restarted sequence as going backwards
+    ${changes}=    Ctl    PermitBootChanges
+    Should Be True    ${changes} >= 1    the node did not see the new boot identity
 
 Without ArmStatus After A Reset The Permit Stays Denied
     [Documentation]    The arms stop feeding, then the watchdog resets the machine: the ArmStatus in RAM from before the reset is not a message, the counter that is there at start is

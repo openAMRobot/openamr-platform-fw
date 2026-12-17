@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_lift.h"
 
+#include "board_base_status.h"
 #include "board_can3.h"
 #include "board_clock.h"
 #include "board_drive.h"
@@ -83,7 +84,7 @@ void board_lift_init(void)
   uint32_t boot_id;
 
   (void)board_clock_now_us(&now_us);
-  boot_id = oamr_lift_boot_id_mix(HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2(), 0U);
+  boot_id = board_base_boot_id(); /* the I8 boot_id of /base/status (step 2.4): changes on every boot; board_base_status_init() has run */
 
   (void)memset(r, 0, sizeof(*r));
   r->magic = BOARD_LIFT_RECORD_MAGIC;

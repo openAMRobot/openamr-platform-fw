@@ -524,20 +524,8 @@ static void test_the_wire_carries_the_decision_and_the_reason(void)
     CHECK(l.permit_frames == 1u);
 }
 
-static void test_the_boot_id_mix(void)
-{
-    uint32_t a = oamr_lift_boot_id_mix(1u, 2u, 3u, 0u);
-
-    CHECK(a == oamr_lift_boot_id_mix(1u, 2u, 3u, 0u)); /* deterministic */
-    CHECK(a != oamr_lift_boot_id_mix(1u, 2u, 3u, 1u)); /* a different boot word, a different identity */
-    CHECK(a != oamr_lift_boot_id_mix(1u, 2u, 4u, 0u)); /* a different device */
-    CHECK((a & 0xFFFFu) != 0u);
-    CHECK((oamr_lift_boot_id_mix(0u, 0u, 0u, 0u) & 0xFFFFu) != 0u); /* the all-zero identity of a model with no unique id */
-}
-
 int main(void)
 {
-    RUN(test_the_boot_id_mix);
     RUN(test_boot_denies_with_unknown_and_nothing_carries_over);
     RUN(test_the_unknown_report_is_only_a_report);
     RUN(test_every_condition_is_needed_for_a_grant);

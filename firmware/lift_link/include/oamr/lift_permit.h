@@ -112,13 +112,6 @@ typedef struct {
     uint32_t session_changes;
 } oamr_lift_permit_t;
 
-/*
- * The boot identity: a 32-bit mix (FNV-1a over four words) of the device's unique identity and a boot-specific word. The frame carries its
- * low 16 bits, never 0. PROVISIONAL: the source of the I8 boot_id is not defined in this repository (TODO(Evans)); with a boot-specific word that
- * does not change from one boot to the next the identity is constant per device (docs/safety/h723-lift-permit.md, open question 1).
- */
-uint32_t oamr_lift_boot_id_mix(uint32_t uid0, uint32_t uid1, uint32_t uid2, uint32_t boot_word);
-
 #define OAMR_LIFT_WHEEL_SESSION 1u /* the wheel evidence is local: one session for the whole boot */
 
 void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *cfg, uint64_t now_us);

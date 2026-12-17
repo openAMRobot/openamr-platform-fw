@@ -70,7 +70,7 @@ The same Release image built from the phase 2 head d4eff2b (without Phase 3): te
 | Wheel Motion Withdraws The Permit And The Hold Starts Again | pass / skipped | host command 0.2 m/s: BASE_MOVING; after the stop, not granted at 0.3 s, granted at 0.8 s |
 | The Model Of CTL-017 Sees Stale When The Frames Stop | pass / skipped | valid until the age of 200 ms, stale at 200 to 202 ms, one timeout counted; the firmware's flag stays 1; a new generation after the frames return |
 | A Frame Of Another Boot Identity Is Not A Grant | pass / skipped | withdrawn at once, two boot changes, valid again after the baseline and one forward frame |
-| After A Watchdog Reset The Permit Is Denied Until Fresh Evidence | pass / skipped | record empty, UNKNOWN, sequence restarts, never 1 in the first 0.5 s, granted again from fresh evidence; the node sees the sequence go backwards (same boot identity) |
+| After A Watchdog Reset The Permit Is Denied Until Fresh Evidence | pass / skipped | record empty, UNKNOWN, sequence restarts, never 1 in the first 0.5 s, granted again from fresh evidence; the boot identity of the frame is another one (the counter of step 2.4) and the node sees the change |
 | Without ArmStatus After A Reset The Permit Stays Denied | pass / skipped | ARM_STATUS_MISSING with every other condition in order, zero messages; granted at the first message |
 | The Motion Interlock Rejects Wheel Commands Without Fresh STOWED Idle Arms | pass / skipped | no velocity target without ArmStatus; targets with it; each of stale, CARRY pose, motion, fault, combined pose stops them and the same condition restored lets them flow; the decision is in the record |
 | The Deploy Image Reports The Deploy Profile And The Bench Profile Is Off | pass / skipped | deploy_profile 1, bench_no_arms 0, as the header of the image |
@@ -102,7 +102,7 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 | `tests/renode/robot/oamr_boot.robot` | the feeder started in `Create Board`; the two checks that FDCAN3 is silent now say that it carries only the lift link's frames (and no lift command); a tolerance of the 4 transmit FIFO elements in the frame count | the interlock needs fresh arms for the base to move; FDCAN3 is started |
 | `tests/renode/models/OamrCanBusMonitor.cs`, `stm32h723.resc`, `tools/renode/gen_board_vars.py`, `oamr_board_dump.c`, `test_gen_board_vars.py` | the per-identifier count, the node and the feeder declared and attached, the lift numbers | |
 | `.github/workflows/firmware-renode-h723.yml` | OAMR_DEPLOY_PROFILE in the build definitions; the lift suite on the Release image and on a Bench-NoArms image; the bench refusal step | |
-| docs | the Renode guide, the CubeMX checklist (section 7), the first power-up checklist (rows 33 to 35) | |
+| docs | the Renode guide, the CubeMX checklist (section 8), the first power-up checklist (rows 36 to 38) | |
 
 ## CI (PR #99, head 7641071)
 
@@ -118,4 +118,4 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 
 ## What is not proven
 
-The model of CTL-017 is made from the contract documents, not from CTL-017's code or a measurement. Renode has no CAN bit timing, arbitration or error counters, so the real period, the withdrawal latency on the bus and the bus load are first power-up items (rows 33 to 35 of the checklist). The wheel feedback is a model of the drive; the ArmStatus schema is a placeholder; the thresholds are decisions or TODO(Evans) settings, not validated values. The boot identity is constant per device (design document, section 7). No safety integrity claim is made: the hardwired stop chain does not depend on any of this.
+The model of CTL-017 is made from the contract documents, not from CTL-017's code or a measurement. Renode has no CAN bit timing, arbitration or error counters, so the real period, the withdrawal latency on the bus and the bus load are first power-up items (rows 36 to 38 of the checklist). The wheel feedback is a model of the drive; the ArmStatus schema is a placeholder; the thresholds are decisions or TODO(Evans) settings, not validated values. The boot identity of the permit frame is the low 16 bits of the boot_id of step 2.4, which repeats by chance (design document, section 7). No safety integrity claim is made: the hardwired stop chain does not depend on any of this.

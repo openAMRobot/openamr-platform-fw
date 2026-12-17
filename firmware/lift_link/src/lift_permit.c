@@ -5,25 +5,6 @@
 #include <math.h>
 #include <string.h>
 
-uint32_t oamr_lift_boot_id_mix(uint32_t uid0, uint32_t uid1, uint32_t uid2, uint32_t boot_word)
-{
-    const uint32_t words[4] = {uid0, uid1, uid2, boot_word};
-    uint32_t h = UINT32_C(2166136261);
-    unsigned i;
-    unsigned b;
-
-    for (i = 0u; i < 4u; i++) {
-        for (b = 0u; b < 4u; b++) {
-            h ^= (words[i] >> (8u * b)) & 0xFFu;
-            h *= UINT32_C(16777619);
-        }
-    }
-    if ((h & 0xFFFFu) == 0u) {
-        h |= 1u;
-    }
-    return h;
-}
-
 void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *cfg, uint64_t now_us)
 {
     memset(p, 0, sizeof(*p));
