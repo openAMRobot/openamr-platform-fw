@@ -20,12 +20,13 @@ ${OUT}                   %{OAMR_RENODE_OUT=${REPO}/build/renode}
 # Virtual seconds. Init takes about 40000 instructions (2 ms at 20 MIPS); the boot watchdog period is 500 ms.
 ${BOOT_LIMIT}            0.3
 # Renode 1.17.1's RCC model (STM32H7_RCC.cs) computes PLL1 P from DIVM, DIVN and DIVP only: PLL1FRACEN and FRACN1 are
-# tags, they are written and read back as 0. For an image built for the 25 MHz crystal (fractional divider, FRACN 6554)
-# the HAL therefore computes SystemCoreClock = 5 MHz * 76 / 2 = 190 MHz, the same 190 MHz that the model runs SysTick
-# at (so the HAL tick stays exact), and not the 192.000122 MHz of the real PLL: -1.04 %. Only an image with FRACN not 0
-# gets this tolerance, and only on the SystemCoreClock comparison of the clock test. The 8 MHz image keeps the exact
-# check, and the tick-rate checks stay exact for both (they also catch the HSE of the platform being wrong).
-${FRACN_MODEL_TOLERANCE_PERCENT}    1.1
+# tags, they are written and read back as 0. For an image with a fractional PLL (the 25 MHz crystal: DIVM 2, DIVN 30,
+# FRACN 5898) the HAL therefore computes SystemCoreClock = HSE / DIVM * DIVN / DIVP = 187.5 MHz, the same 187.5 MHz that
+# the model runs SysTick at (so the HAL tick stays exact), and not the 191.999816 MHz of the real PLL. Only an image with
+# FRACN not 0 gets a tolerance, only on the SystemCoreClock comparison of the clock test, and it is not a number
+# chosen by hand: Clock Tolerance Percent computes it from the board numbers as the smallest value that covers exactly
+# that omission. The 8 MHz image keeps the exact check, and the tick-rate checks stay exact for both (they also catch
+# the HSE of the platform being wrong).
 # IWDG1 PR and RLR (RM0468 section 50.4, base 0x58004800 from Table 7); GPIOG IDR and ODR (section 11.4, base 0x58021800).
 ${IWDG_KR}               ${0x58004800}
 # The test instrument (OamrPinMonitor) sits at 0xF0000000, outside the device's memory map; scratch words at 0x10.
@@ -79,16 +80,17 @@ Prepare Board
     ...    msg=board_sense_t has changed size: the tests read its fields by offset
 
 Clock Tolerance Percent
-    [Documentation]    0 for an image whose PLL has no fractional part; FRACN_MODEL_TOLERANCE_PERCENT otherwise, after
-    ...    checking that the tolerance is just wide enough for what the model leaves out (the error of ignoring FRACN).
-    ${fracn}=    Set Variable    ${BOARD['pll1']['fracn']}
-    IF    ${fracn} == 0    RETURN    ${0}
+    [Documentation]    0 for an image whose PLL has no fractional part. Otherwise the smallest tolerance (percent) that
+    ...    covers what the model leaves out: the model's SystemCoreClock is HSE / DIVM * DIVN / DIVP (fraction ignored), the
+    ...    real PLL gives sysclk_actual_hz (both from the firmware's own config header through board.json). A relative margin of
+    ...    1e-9 only absorbs the floating-point division.
     ${pll}=    Set Variable    ${BOARD['pll1']}
-    ${model_error}=    Evaluate    abs(1 - (${pll['divn']}) / (${pll['divn']} + ${pll['fracn']} / 8192.0)) * 100
-    Log    model ignores FRACN: SYSCLK off by ${model_error} %
-    Should Be True    ${model_error} <= ${FRACN_MODEL_TOLERANCE_PERCENT} < ${model_error} + 0.1
-    ...    the named tolerance is not the model error rounded up by at most 0.1 %
-    RETURN    ${FRACN_MODEL_TOLERANCE_PERCENT}
+    IF    ${pll['fracn']} == 0    RETURN    ${0}
+    ${model_hz}=    Evaluate    ${BOARD['hse_hz']} / ${pll['divm']} * ${pll['divn']} / ${pll['divp']}
+    ${tolerance}=    Evaluate    abs(${BOARD['sysclk_actual_hz']} - ${model_hz}) * 100.0 / ${BOARD['sysclk_actual_hz']} * (1 + 1e-9)
+    Log    the model ignores FRACN: SystemCoreClock ${model_hz} Hz against ${BOARD['sysclk_actual_hz']} Hz, tolerance ${tolerance} %
+    Should Be True    0 < ${tolerance} < 5    the model error is not a small fraction of the clock: the platform and the header disagree
+    RETURN    ${tolerance}
 
 Create Board
     Reset Emulation
@@ -226,7 +228,7 @@ Release Image Reaches The Main Loop At The Right Clock
     ${clock_address}=    Symbol Address    SystemCoreClock
     ${core_clock}=    Read Word    ${clock_address}
     # SystemCoreClock is what the HAL computes from the PLL registers: exactly the header's SYSCLK in integer mode;
-    # for an image with a fractional PLL, within the named tolerance (see FRACN_MODEL_TOLERANCE_PERCENT).
+    # for an image with a fractional PLL, within the computed tolerance (see Clock Tolerance Percent).
     ${tolerance}=    Clock Tolerance Percent
     Should Be True    abs(${core_clock} - ${BOARD['sysclk_actual_hz']}) <= ${BOARD['sysclk_actual_hz']} * ${tolerance} / 100    SystemCoreClock ${core_clock}
     ${tick_address}=    Symbol Address    uwTick

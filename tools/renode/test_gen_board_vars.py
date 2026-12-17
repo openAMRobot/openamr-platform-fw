@@ -29,9 +29,9 @@ class BoardVars(unittest.TestCase):
         self.assertEqual((b["hse_hz"], b["hse_bypass"]), (25000000, 0))
         self.assertEqual(b["sysclk_hz"], 192000000)
         self.assertEqual(b["fdcan_kernel_hz"], 48000000)
-        self.assertEqual(b["pll1"], {"divm": 5, "divn": 76, "divp": 2, "divq": 8, "divr": 2, "fracn": 6554})
-        self.assertEqual(b["pll1_vci_hz"], 5000000)
-        self.assertEqual(b["sysclk_actual_hz"], 192000122)  # 5 MHz x (76 + 6554 / 8192) / 2, whole hertz
+        self.assertEqual(b["pll1"], {"divm": 2, "divn": 30, "divp": 2, "divq": 8, "divr": 2, "fracn": 5898})
+        self.assertEqual(b["pll1_vci_hz"], 12500000)
+        self.assertEqual(b["sysclk_actual_hz"], 191999816)  # 12.5 MHz x (30 + 5898 / 8192) / 2, whole hertz
 
     def test_unknown_source_is_refused(self):
         with self.assertRaises(ValueError):

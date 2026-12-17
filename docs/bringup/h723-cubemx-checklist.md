@@ -127,11 +127,11 @@ puts the literal default values back. After every regeneration:
 **To switch to the 25 MHz crystal X3 in the .ioc** (when the owner decides to make it the default, or only to
 see the numbers in CubeMX): in RCC set HSE to "Crystal/Ceramic Resonator" (PH0 and PH1 become RCC_OSC_IN and
 RCC_OSC_OUT), set the HSE input frequency to 25 MHz (`RCC.HSE_VALUE=25000000`), then in the Clock
-Configuration tab PLL1: source HSE, DIVM1 5, DIVN1 76, **FRACN1 6554** (fractional mode, platform-fw issue #67),
-DIVP1 2, DIVQ1 8, DIVR1 2, input range 4 to 8 MHz (PLL1RGE 10), VCO wide range. Check that SYSCLK reads
-192.000122 MHz (+0.64 ppm) and the FDCAN clock 48.00003 MHz; CubeMX shows rounded numbers. In the .ioc the fraction
-is `RCC.PLLFRACN=6554`. The arithmetic, the data sheet caveat for fractional mode at a 5 MHz input and the DIVM 2
-alternative are in `clock-source-x3.md`. The exact string that CubeMX writes for the crystal mode of PH0 was not
+Configuration tab PLL1: source HSE, DIVM1 2, DIVN1 30, **FRACN1 5898** (fractional mode),
+DIVP1 2, DIVQ1 8, DIVR1 2, input range 8 to 16 MHz (PLL1RGE 11), VCO wide range. Check that SYSCLK reads
+191.999816 MHz (-0.96 ppm) and the FDCAN clock 47.999954 MHz; CubeMX shows rounded numbers. In the .ioc the fraction
+is `RCC.PLLFRACN=5898`. The arithmetic and the data sheet condition for fractional mode (input of 8 MHz or more) are in
+`clock-source-x3.md`. The exact string that CubeMX writes for the crystal mode of PH0 was not
 seen here and is not guessed. Then make X3 the default in
 `oamr_clock_config.h` (`OAMR_HSE_SOURCE`) and update the expectations in `test_ioc_contract` (it reads the
 default source: HSE bypass, DIVM1, DIVN1, FRACN, VCO, PH0 mode) in the same commit; the contract test compares the .ioc VCO
@@ -206,7 +206,7 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 
 | Item | Where in this list |
 |---|---|
-| X3 clock: DIVM1 5, DIVN1 76, FRACN1 6554 | section 1, "HSE source" |
+| X3 clock: DIVM1 2, DIVN1 30, FRACN1 5898, input range 8 to 16 MHz | section 1, "HSE source" |
 | No DMA, no UART IDLE | section 1, "No DMA (step 2.1)" |
 | Architecture E: PD14, PD15, PF3 and PC0 removed, PG0 and PG1 labels `RESERVED_OUT_PG0`/`RESERVED_OUT_PG1`, ADC1 with one conversion (scan disabled), `EXTI3_IRQn` removed | section 1, "ADC1" and "GPIO and EXTI" |
 | USART3 (micro-ROS UART) receive interrupt: `stm32h7xx_it.c` `USART3_IRQHandler` calls `board_transport_uart_irq()` (CubeMX regenerates `HAL_UART_IRQHandler(&huart3)`: put the call back; the RXNE and error interrupts are enabled by `board_transport_init()`, not by CubeMX). Keep FIFO mode disabled (`HAL_UARTEx_DisableFifoMode`) and NVIC `USART3_IRQn` 5, 0 | section 2, "Other files" |

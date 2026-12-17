@@ -2,7 +2,7 @@
 /*
  * Arithmetic of the clock source option (Config/oamr_clock_config.h): the numbers of the selected source, the
  * same nominal numbers for both sources side by side, the actual numbers that the PLL settings produce (the 25 MHz
- * source uses the fractional divider: DIVM 5, DIVN 76, FRACN 6554), the legality rules of RM0468 and DS13313,
+ * source uses the fractional divider: DIVM 2, DIVN 30, FRACN 5898), the legality rules of RM0468 and DS13313,
  * and exhaustive searches of the PLL1 settings that show why the integer settings of the 25 MHz source need a
  * 1 MHz PLL input and which fractional settings stay within 1 ppm. The file is built twice (CMake): once for the
  * default source and once with OAMR_HSE_SOURCE_X3_25MHZ, so the compile-time asserts in the header and the
@@ -30,7 +30,7 @@ typedef struct {
 /* The two sources, written out independently of the header's macros. */
 static const pll_setting_t sources[] = {
     {"STLINK_MCO_8MHZ", 8000000u, 2u, 96u, 0u, 2u, 8u, 2u},
-    {"X3_25MHZ", 25000000u, 5u, 76u, 6554u, 2u, 8u, 2u},
+    {"X3_25MHZ", 25000000u, 2u, 30u, 5898u, 2u, 8u, 3u},
 };
 
 static uint32_t range_min(uint32_t code)
@@ -88,14 +88,15 @@ static void test_selected_source_numbers(void)
     const pll_setting_t *want = &sources[1];
 
     CHECK(OAMR_HSE_BYPASS == 0u);
-    CHECK(OAMR_PLL1_VCI_HZ == 5000000u);
-    /* RM0468 section 8.5.5: 5 MHz x (76 + 6554 / 8192) = 384 000 244.14 Hz, truncated. */
-    CHECK(OAMR_PLL1_VCO_ACTUAL_HZ == 384000244u);
-    CHECK(OAMR_SYSCLK_ACTUAL_HZ == 192000122u);
-    CHECK(OAMR_PLL1_Q_ACTUAL_HZ == 48000030u);
-    CHECK(OAMR_HCLK_ACTUAL_HZ == 96000061u);
-    CHECK(OAMR_PCLK1_ACTUAL_HZ == 48000030u);
-    CHECK(OAMR_PLL1_VCO_ERROR_PPB == 635u); /* +0.64 ppm */
+    CHECK(OAMR_PLL1_VCI_HZ == 12500000u);
+    CHECK(OAMR_PLL1_VCI_HZ >= 8000000u); /* DS13313 Table 39: the sigma-delta lock time is given for 8 MHz and more */
+    /* RM0468 section 8.5.5: 12.5 MHz x (30 + 5898 / 8192) = 383 999 633.79 Hz, truncated. */
+    CHECK(OAMR_PLL1_VCO_ACTUAL_HZ == 383999633u);
+    CHECK(OAMR_SYSCLK_ACTUAL_HZ == 191999816u);
+    CHECK(OAMR_PLL1_Q_ACTUAL_HZ == 47999954u);
+    CHECK(OAMR_HCLK_ACTUAL_HZ == 95999908u);
+    CHECK(OAMR_PCLK1_ACTUAL_HZ == 47999954u);
+    CHECK(OAMR_PLL1_VCO_ERROR_PPB == 955u); /* -0.96 ppm */
 #else
     const pll_setting_t *want = &sources[0];
 
@@ -175,8 +176,10 @@ static void test_legality_rules_reject_bad_settings(void)
     /* The legal ones. */
     CHECK(rm_legal(8000000u, 2u, 96u, 0u, 2u, 2u));
     CHECK(rm_legal(25000000u, 25u, 384u, 0u, 2u, 0u));
-    CHECK(rm_legal(25000000u, 5u, 76u, 6554u, 2u, 2u));
-    CHECK(rm_legal(25000000u, 5u, 76u, 8191u, 2u, 2u));
+    CHECK(rm_legal(25000000u, 2u, 30u, 5898u, 2u, 3u));
+    CHECK(rm_legal(25000000u, 2u, 30u, 8191u, 2u, 3u));
+    CHECK(!rm_legal(25000000u, 2u, 30u, 5898u, 2u, 2u)); /* 12.5 MHz is not in the range of code 2 */
+    CHECK(rm_legal(25000000u, 5u, 76u, 6554u, 2u, 2u));  /* the setting first proposed: legal for RM0468, below 8 MHz */
 }
 
 typedef struct {
@@ -251,14 +254,15 @@ static void test_search_of_integer_settings(void)
 typedef struct {
     unsigned int within_1_ppm;
     unsigned int selected_found;
-    unsigned int dm2_found;
+    unsigned int in_lock_condition;
+    unsigned int alt_found;
 } frac_search_t;
 
 /* Every fractional setting for a 25 MHz crystal with a whole-hertz PLL input of 2 to 16 MHz (DS13313 Table 39), the
  * ideal FRACN rounded to the nearest integer, that puts the VCO within 1 ppm of 384 MHz. */
 static frac_search_t search_fractional(uint32_t hse)
 {
-    frac_search_t r = {0u, 0u, 0u};
+    frac_search_t r = {0u, 0u, 0u, 0u};
     uint32_t m;
     uint32_t n;
 
@@ -286,8 +290,9 @@ static frac_search_t search_fractional(uint32_t hse)
                 continue;
             }
             r.within_1_ppm++;
-            r.selected_found += (m == 5u && n == 76u && f == 6554) ? 1u : 0u;
-            r.dm2_found += (m == 2u && n == 30u && f == 5898) ? 1u : 0u;
+            r.selected_found += (m == 2u && n == 30u && f == 5898) ? 1u : 0u;
+            r.alt_found += (m == 5u && n == 76u && f == 6554) ? 1u : 0u;
+            r.in_lock_condition += (vci >= 8000000u) ? 1u : 0u;
         }
     }
     return r;
@@ -298,21 +303,23 @@ static void test_search_of_fractional_settings_for_25_mhz(void)
     const frac_search_t r = search_fractional(25000000u);
 
     /* Exactly five settings with a whole-hertz input of 2 to 16 MHz reach the VCO within 1 ppm: DIVM 2, 4, 5, 8
-     * and 10. DIVM 5, DIVN 76, FRACN 6554 (5 MHz input) is one of them. */
+     * and 10. DIVM 2, DIVN 30, FRACN 5898 (12.5 MHz input) is one of them, and the only one with an input of 8 MHz or
+     * more (DS13313 Table 39: the sigma-delta lock time is specified from 8 MHz). */
     CHECK(r.within_1_ppm == 5u);
     CHECK(r.selected_found == 1u);
-    CHECK(r.dm2_found == 1u);
-    /* FRACN 6554 is the best of its neighbours: 6553 and 6555 are further from 384 MHz. */
-    CHECK(error_ppb(vco_hz(25000000u, 5u, 76u, 6554u)) == 635u);
-    CHECK(error_ppb(vco_hz(25000000u, 5u, 76u, 6553u)) == 955u);
-    CHECK(error_ppb(vco_hz(25000000u, 5u, 76u, 6555u)) == 2223u);
-    /* The ideal fraction is (384 / 5 - 76) x 8192 = 6553.6, so 5 x FRACN is 32768 - 3 at 6553 and 32768 + 2 at 6554. */
-    CHECK(5u * 6553u + 3u == 32768u && 5u * 6554u - 2u == 32768u);
-    /* The alternative that meets the 8 MHz input condition of the data sheet's sigma-delta lock time: DIVM 2,
-     * DIVN 30, FRACN 5898, 12.5 MHz input, range code 3, 0.96 ppm low. */
-    CHECK(rm_legal(25000000u, 2u, 30u, 5898u, 2u, 3u));
+    CHECK(r.alt_found == 1u);
+    CHECK(r.in_lock_condition == 1u);
+    /* FRACN 5898 is the best of its neighbours: 5897 and 5899 are further from 384 MHz. */
     CHECK(error_ppb(vco_hz(25000000u, 2u, 30u, 5898u)) == 955u);
+    CHECK(error_ppb(vco_hz(25000000u, 2u, 30u, 5897u)) > 955u);
+    CHECK(error_ppb(vco_hz(25000000u, 2u, 30u, 5899u)) > 955u);
     CHECK(vco_hz(25000000u, 2u, 30u, 5898u) < 384000000u);
+    /* The ideal fraction is (384 / 12.5 - 30) x 8192 = 5898.24: 25 x FRACN is 147450 at 5898, against 147456 x 25 / 25. */
+    CHECK(25u * 5898u + 6u == 5898u * 25u + 6u && 5898u * 25u == 147450u && 147456u / 25u == 5898u);
+    /* The setting first proposed in platform-fw issue 67 (DIVM 5, DIVN 76, FRACN 6554, a 5 MHz input) is within 1 ppm
+     * too (+0.64 ppm) but is outside the 8 MHz condition. */
+    CHECK(error_ppb(vco_hz(25000000u, 5u, 76u, 6554u)) == 635u);
+    CHECK(vco_hz(25000000u, 5u, 76u, 6554u) > 384000000u);
 }
 
 static void test_fractional_alternative_with_divm_3(void)
