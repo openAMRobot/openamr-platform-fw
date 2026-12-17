@@ -38,8 +38,8 @@ renode-test tests/renode/robot/oamr_boot.robot
 ```
 
 `renode-test` needs the Python packages of Renode's `tests/requirements.txt` (Robot Framework 6.1). The run prints
-the SHA-256 of the ELF and puts it in the suite metadata of `robot_output.xml`. Five tests take about 25 s of
-wall time on one slow core: the instruction rate is the variable `$mips` of the script (20 million per virtual
+the SHA-256 of the ELF and puts it in the suite metadata of `robot_output.xml`. A suite run takes under a minute of
+wall time per image on one slow core: the instruction rate is the variable `$mips` of the script (20 million per virtual
 second), virtual time is exact for any value, and the boot takes about 37000 instructions. Timing rules in the tests
 (watchdog, debounce) are in virtual time. The rate is **not** the speed of the chip: the first full sense pass of
 the main loop takes about 154000 instructions, 7.7 ms here, against about 1.1 ms of ADC time on the device (the
@@ -47,7 +47,7 @@ the main loop takes about 154000 instructions, 7.7 ms here, against about 1.1 ms
 rate from a stated basis.
 
 In CI the workflow builds the Release ELF with the toolchain tarball (SHA-256 checked, the one the build evidence
-uses), then runs the suite twice with the action, once per clock source, on the files it just built; the Robot
+uses), then runs the suite three times with the action, once per clock source and once on the robot UART image (UART9), on the files it just built; the Robot
 output must name the SHA-256 of each ELF (a step checks it), and the artifact holds the ELFs, their SHA-256, and for
 each run `robot_output.xml`, `log.html` and `report.html`.
 

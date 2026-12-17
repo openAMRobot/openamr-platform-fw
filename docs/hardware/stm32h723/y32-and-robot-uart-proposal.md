@@ -1,199 +1,142 @@
-# Proposal: the robot micro-ROS USART and the PNOZ s3 Y32 input
+# Decision record: the robot micro-ROS UART (UART9) and the PNOZ s3 Y32 input (PC8)
 
-**Status: a proposal. Nothing here is in `OpenAMRobot.ioc`, `main.c` or the pin table.** The owner approves
-(or changes) each item first; the firmware then gets the .ioc entries, the init code and the contract-test rows in
-one commit. Architecture E (7.17-K) is assumed (docs/hardware/stm32h723/phase2-pins.md).
+**Status: approved by the owner and applied** (Phase 2, step 2.1 follow-up). The file keeps the name of the earlier
+proposal so that existing links stay valid. What is in the firmware: UART9 on PD14 and PD15 (§Robot UART), the Y32 input
+on PC8 with its debouncer (§Y32). **Not in the firmware: the Y32 stop logic**, which is step 2.2
+(docs/guides/renode-h723.md, "Planned for step 2.2"). Architecture E (7.17-K) is assumed
+(docs/hardware/stm32h723/phase2-pins.md); the hardwired stop never depends on anything here.
 
-Two items:
-
-1. the UART that carries micro-ROS to the Jetson on the robot (section 2);
-2. one GPIO that reads the PNOZ s3 Y32 semiconductor output, diagnostic only (section 3).
-
-## 1. Sources and the pins already taken
+## Sources
 
 | Short name | Document |
 |---|---|
 | DS13313 | STM32H723xE/G data sheet, Rev 5: Table 6 (I/O legend), Table 7 (pins), Table 8 (alternate functions), Table 9 (voltage limits), Table 10 (currents), Table 51 (I/O levels) |
 | UM2407 | STM32H7 Nucleo-144 boards (MB1364) user manual, Rev 6: Tables 12 and 14 (USB pins, solder bridges), Tables 15 to 22 (connectors) |
-| MB1364 | schematic MB1364-H723ZG-E01, 9 sheets (searched through the PDF text layer, which keeps net names but not the connector-pin association) |
-| RM0468 | reference manual Rev 3: RCC (UART9 clock enable, USART1/6/9/10 kernel clock selection), SYSCFG_EXTICRx (section 12.4) |
-| Seeed | public Seeed Studio documents for the reComputer J401 (URLs in section 2.4) |
+| RM0468 | reference manual Rev 3: RCC (UART9 clock enable, USART1/6/9/10 kernel clock selection), SYSCFG_EXTICRx (section 12.4), Table 7 (UART9 base address), Table 140 (UART9 interrupt) |
+| Seeed manual | Seeed Studio, "reComputer Robotics User Manual", V0.5 (2025-05-15), https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/8884/100001302.pdf |
+| Seeed wiki | Seeed Studio wiki, "reComputer Robotics J401 Interfaces", https://wiki.seeedstudio.com/recomputer_jetson_robotics_j401_getting_started/ |
+| Pilz | Pilz, PNOZ s3 operating manual 21395-EN-21 (2026-10), https://www.pilz.com/download/open/OM_PNOZ_s3_21395-EN-21.pdf (the editions -EN-18 to -EN-20 agree on every point used here) |
 
-**Pins in use or reserved** (every proposal below is checked against this list): PA0 and PC12, PF7 (unused sensor-UART TX
-pins, released), PA1, PA2, PA7, PC1, PC4, PC5, PB13, PG11, PG13 (Ethernet RMII), PA3 (A, ADC1_INP15), PA13, PA14,
-PA15, PB3, PB4 (SWD, JTAG, SWO), PB6 and PB12 (FDCAN2), PB8 (UART4_RX), PC6 and PC7 (USART6), PC14 and PC15 (LSE), PD0
-and PD1 (FDCAN1), PD2 (UART5_RX), PD5 and PD6 (USART2), PD8 and PD9 (USART3, the bench micro-ROS UART), PD12 and PD13
-(FDCAN3), PE0 and PE1 (UART8, LD2), PE2, PE3, PG2, PG3 (MB7060 triggers), PE11 to PE14 (IMU SPI4), PF6 (UART7_RX), PG0 and
-PG1 (reserved outputs), PG12 (IMU INT1, EXTI12), PH0 (HSE), PB0 (LD1), PB14 (LD3, and the ST-LINK USB DM), PB15 (the
-ST-LINK USB DP), PC13 (B1), PB1 (spare analog input), PA9 to PA12, PD10, PG7 (USB OTG_FS, section 2.3).
-The X3 crystal solder bridges SB3, SB4, SB44, SB45 and SB46 (UM2407 section 7.5.1) belong to PH0/PH1 (PF0/PF1) and touch
-none of the pins below.
+## Decisions
 
-**Pins that Architecture E freed:** PD14, PD15, PF3 (the old E-stop and RESET inputs) and PC0 (the old M divider
-input). They are in their reset (analog) state and are on Zio connectors: PD14 is CN7-16 (D10), PD15 is CN7-18 (D9), PF3
-is CN7-20 (D8), PC0 is CN9-3 (A1) (UM2407 Tables 18 and 20). In MB1364 the nets PD14, PD15 and PF3 appear only on the MCU
-sheet (3) and the connector sheet (5): no on-board part is connected to them (UM2407 Table 14 lists no solder bridge for
-them either).
+| Item | Decision (owner) | Where applied |
+|---|---|---|
+| Robot micro-ROS UART | **UART9**: RX **PD14**, TX **PD15**, AF11, Zio CN7-16 (D10) and CN7-18 (D9), no flow control, 115200 8N1 (the baud is the named parameter OAMR_MICROROS_UART_BAUD), 3.3 V logic | .ioc, `MX_UART9_Init`, MSP, `UART9_IRQHandler`, `OAMR_MICROROS_UART_ROBOT`, preset `Release-Robot` |
+| Bench micro-ROS UART | unchanged: USART3 on PD8/PD9 (ST-LINK VCP); the default build | |
+| Y32 input | **PC8** (CN8-2, D43), digital input, no internal pull, EXTI line 8 on both edges (counted only); the level is read and debounced in the main loop | .ioc, `Y32_IN`, `board_io`, `board_loop` |
+| Y32 hardware | divider 33 kohm (top) and 4.7 kohm (bottom), 10 nF across the 4.7 kohm, BAV199 clamp to 3V3 for faults only | not in the firmware; recorded here and in the first power-up checklist |
 
-## 2. The robot USART for micro-ROS
+## Robot UART
 
-### 2.1 Preferred: UART9 on PD14 (RX) and PD15 (TX), no flow control
+### Pins
 
 | Item | Value | Source |
 |---|---|---|
-| instance | **UART9** (not used by anything else; UART4, 5, 7, 8 and USART2, 3, 6 are taken) | .ioc |
-| RX | **PD14**, AF11 (UART9_RX), CN7-16 (Zio D10) | DS13313 Table 8 (page 79); UM2407 CN7 |
-| TX | **PD15**, AF11 (UART9_TX), CN7-18 (Zio D9) | DS13313 Table 8 (page 79); UM2407 CN7 |
-| I/O structure | both FT_h: 5 V tolerant, high-speed low-voltage | DS13313 Table 7 (page 65), Table 6 |
-| solder bridges, on-board parts | none on either pin | UM2407 Table 14; MB1364 sheets 3 and 5 only |
-| other alternate functions on the pins | TIM4_CH3/CH4, UART8_CTS/RTS (AF8), FMC_D0/D1: none used by the firmware | DS13313 Table 8 |
-| flow control | **none** (RTS/CTS not wired). micro-ROS over a serial transport frames its messages with a CRC and the receive ring counts what it drops, so a flow-control pair buys nothing now. TODO(Evans) if the Jetson side must have one | |
-| clock | APB2 peripheral, `UART9EN` (RCC_APB2ENR bit 6); kernel clock selected by USART16910SEL (default rcc_pclk2) | RM0468 RCC |
-| interrupt | `UART9_IRQn`, priority 5, 0 (the project convention), RXNE and error interrupts into the same ring as the bench UART | |
-| no EXTI, no ADC | PD14 and PD15 are not EXTI lines in use | |
+| instance | UART9 (UART4, 5, 7, 8 and USART2, 3, 6 are taken) | .ioc |
+| RX / TX | **PD14** AF11 UART9_RX (CN7-16) / **PD15** AF11 UART9_TX (CN7-18) | DS13313 Table 8; UM2407 CN7 |
+| I/O structure | both FT_h (5 V tolerant, high-speed low-voltage) | DS13313 Table 7, Table 6 |
+| solder bridges, on-board parts | none on either pin; PD14 and PD15 were the old E-stop inputs and are free since Architecture E | UM2407 Table 14; MB1364 sheets 3 and 5 |
+| flow control | none (RTS/CTS not wired). TODO(Evans) if the Jetson side must have one | |
+| clock | APB2, `UART9EN` (RCC_APB2ENR bit 6); kernel clock USART16910SEL (default PCLK2) | RM0468 RCC |
+| base address, interrupt | 0x40011800 (Table 7), UART9_IRQn 155 (Table 140); priority 5, 0 like the other UARTs | RM0468 |
+| receive path | the same RXNE interrupt into the 1024-byte ring as USART3; both UARTs are initialised in every build, only the selected one has the receive interrupt and the ring (the other has none) | `board_transport.c`, `stm32h7xx_it.c` |
 
-Wiring to the reComputer UART header (Seeed documents, section 2.4): header pin 8 (UART1_TXD, the Jetson's transmit)
-to PD14 (UART9_RX); header pin 10 (UART1_RXD) from PD15 (UART9_TX); header pin 6 (ground) to the board ground. The
-device on the Jetson is `/dev/ttyTHS1`.
+### Wiring to the Jetson (reComputer Robotics J4011)
 
-### 2.2 Alternative: USART1 on PA9 (TX) and PA10 (RX)
+The reComputer Robotics J4011 (Orin NX) carrier has **no 40-pin header** in its interface list (Seeed manual). The earlier
+proposal wired to pins 8, 10 and 6 of the 40-pin header J10 of the classic reComputer J401: that does not apply to this
+carrier and is corrected here. The serial port `/dev/ttyTHS1` of the Jetson is on the **UART GH 1.25 header J8** of the
+power-supply board:
 
-| Item | Value | Source |
-|---|---|---|
-| instance | **USART1** | |
-| TX / RX | **PA9** AF7 (USART1_TX) / **PA10** AF7 (USART1_RX); both FT_u | DS13313 Table 7 (page 65) |
-| on the board | PA9 is the USB VBUS sense and PA10 the USB ID of the USB OTG_FS connector CN13 (UM2407 Tables 12 and 16). **SB23 and SB24 must be OFF** so that the pins are free GPIOs on the morpho connector CN12 (UM2407 Table 14: "PA9 is not connected to USB VBUS; PA9 is used as GPIO on the ST morpho connector (CN12)" and the same for PA10). With them OFF the pins are on the morpho connector only, not on the Zio connectors | UM2407 Tables 12 and 14 |
-| caveats | DS13313 marks both as "(boot)": the system bootloader listens on USART1 (RX PA10) when BOOT0 is high; it matters only in system-memory boot. FT_u pins: above VDD + 0.3 V the internal pulls must be off (Table 51 note 7); at 3.3 V logic that is moot. A hardware change (two solder bridges) is needed, and the USB connector CN13 is then dead | DS13313 Table 7, Table 51 |
-| flow control | none | |
+| Seeed manual, section 2.15 "UART GH-1.25 Header" (page 39), Table 29 | Signal | Meaning (as the manual gives it) | Connect to |
+|---|---|---|---|
+| J8 pin 1 | Ground | | board ground (common) |
+| J8 pin 2 | `UART1_RXD_3V3` | Receive data: the Jetson's RX | **PD15** (UART9_TX of the H723) |
+| J8 pin 3 | `UART1_TXD_3V3` | Transmit data: the Jetson's TX | **PD14** (UART9_RX of the H723) |
+| J8 pin 4 | `VDD_UART` | Power | **do not connect** |
 
-Both options have the same logic level (3.3 V) and the same ring-buffer driver; the switch is the `OAMR_MICROROS_UART_ROBOT`
-row of `oamr_board_config.h`, `board_transport.c` and the generated init.
+Crossed wiring: H723 TX (PD15) to the Jetson RX, H723 RX (PD14) from the Jetson TX, grounds common. J8 is the UART GH 1.25
+header of Tables 5 and 6 (pages 13 and 14). The manual titles Table 29 "I2C GH-1.25 Pin Description -J8", which is a typo in
+the manual (the table lists UART1 signals). The device name: the Seeed wiki, section "UART", tests this header with
+`/dev/ttyTHS1` at 115200. The classic J401's 40-pin header J10 (pins 8, 10, 6 = UART1_TXD, UART1_RXD, GND) is also
+`/dev/ttyTHS1` (Seeed AI Lab, "UART Serial Communication"; Seeed wiki, "J401 carrierboard Hardware Interfaces Usage"):
+the same Jetson UART, a different connector.
 
-### 2.3 What was checked for the USB pins, and what was rejected
+- **Level:** the signal names carry `_3V3` and Seeed documents 3.3 V on its GPIO (wiki, "How to use 40-Pin GPIO on reComputer Jetson Boards"), so the two sides connect directly. **The voltage of the `VDD_UART` rail is not stated** in the manual: TODO(Evans) / first power-up item 20 (measure the signal level on J8 before connecting).
+- **Enable:** the manual (section 7.15, page 64) says "you should enable UART1_EN_3V3 first" and gives no command; the wiki step 1 uses `gpioset --mode=time --sec=100 2 5=0`, which holds the line for 100 s only. TODO(Evans): how the enable is made permanent on the robot.
+- **No pull-up or pull-down on the PD14 line**, and none external below 100 kohm (the reComputer Super manual describes TXB0108 level shifters with a weak drive; the J4011 manual does not say). With the Jetson off the RX line floats and the noise is counted as UART errors and dropped by the driver. TODO(Evans): an external pull-up of 100 kohm or more if that proves noisy.
 
-- **USB pins PA9 to PA12, PD10, PG7** (reserved by Phase 1 for a USB CDC that is now dropped): the Nucleo connects PA9
-  (VBUS) through SB23, PA10 (ID) through SB24, PA11 (DM) and PA12 (DP) through SB21 and SB22 (with SB16 and SB17 OFF) to
-  the USB connector CN13, PD10 (power switch enable) through SB77 and PG7 (over-current alarm) through SB76 (UM2407
-  Table 12, section 7.6.6). Each can be freed to the morpho connector by turning its bridge OFF. Of them only PA9/PA10 make
-  a USART pair (USART1 AF7); PA11/PA12 are USART1_CTS/RTS (AF7) and not a TX/RX pair, so they are not proposed.
-- **PB14 and PB15** (USART1 TX and RX on AF4): rejected, PB14 is LD3 and both are the ST-LINK USB device pair (UM2407
-  Table 15 and section 7.6.1).
-- **PG0 and PG1** (UART9 TX/RX on AF11): rejected, they are the reserved outputs.
-- **USART10** (PE2 or PG12 for RX, PE3 or PG11 for TX): every pin is in use (MB7060 triggers, IMU INT1, Ethernet).
-- **PB6 and PB7** (USART1 on AF7): PB6 is FDCAN2_TX; PB7 has solder bridges SB12, SB34, SB66 and SB68 shared with the
-  LPUART1 virtual COM port and USART3 (UM2407 Table 11).
+### Alternatives that were rejected
 
-### 2.4 Logic level and the header
+- USART1 on PA9 and PA10: needs SB23 and SB24 off, kills the USB connector CN13, and both pins are "(boot)" pins (DS13313 Table 7).
+- PB14 and PB15 (USART1 on AF4): LD3 and the ST-LINK USB pair. PG0 and PG1 (UART9 on AF11): the reserved outputs. USART10: every pin in use. PB6 and PB7: FDCAN2_TX and the VCP solder bridges.
 
-- The STM32 side is VDD = 3.3 V logic (FT pins, DS13313 Table 51: VIH min 0.7 VDD, VIL max 0.3 VDD).
-- The reComputer J401 40-pin header is 3.3 V: "The voltage level per GPIO pin is 3.3V" (Seeed wiki, "How to use 40-Pin
-  GPIO on reComputer Jetson Boards", https://wiki.seeedstudio.com/reComputer_Jetson_GPIO/); header pins 8 and 10 are
-  UART1_TXD and UART1_RXD, pin 6 is ground (Seeed wiki, "Interfaces Usage",
-  https://wiki.seeedstudio.com/J401_carrierboard_Hardware_Interfaces_Usage/); the UART is `/dev/ttyTHS1` (Seeed AI Lab,
-  "UART Serial Communication"). The two sides connect directly. No level shifter is needed.
-- The reComputer Super user manual says every header GPIO is level-shifted through a TXB0108 with a weak drive, and that an
-  external pull-up there must be at least 100 kohm. So: **no pull-up or pull-down on the STM32 RX pin** (the internal pull-up
-  is 30 to 50 kohm, DS13313 Table 51), and none external below 100 kohm. With the Jetson off the RX line floats, and the
-  resulting noise is counted as UART errors and dropped by the driver (TODO(Evans): an external pull-up of 100 kohm or more
-  if that proves noisy). The TXB0108 statement is from the reComputer Super manual; the J401 schematic also has a level-shifter
-  stage on the header (signals named *_LS). Which reComputer model is on the robot is TODO(Evans).
-- Baud rate: 115200 8N1 like the bench UART. TODO(Evans): the rate micro-ROS will use.
+## Y32 (PNOZ s3 semiconductor output)
 
-### 2.5 If approved: what changes
+### Pin
 
-`.ioc`: UART9 asynchronous, 115200 8N1, TX/RX, no flow control; PD14 UART9_RX and PD15 UART9_TX (AF11), no pull; NVIC
-UART9_IRQn 5, 0; `MX_UART9_Init`. Firmware: the ROBOT row of `OAMR_MICROROS_UART`, `UART9_IRQHandler` calling
-`board_transport_uart_irq()`, the MSP for UART9 (clock, pins), the contract-test rows, the CubeMX checklist item, and a
-Renode test with the same pattern as USART3, which needs UART9 added to the platform description first (it is on the list of
-unmodelled peripherals in docs/guides/renode-h723.md; the address comes from RM0468 Table 7). The sensor UARTs keep their
-no-receive state.
+| Pin | Zio | I/O | EXTI | Other functions | Why |
+|---|---|---|---|---|---|
+| **PC8** | CN8-2 (D43) | FT_h, 5 V tolerant | **line 8** (EXTI9_5 vector) | TRACED1, TIM3_CH3, TIM8_CH3, USART6_CK, UART5_RTS, SDMMC1_D0 (none used; the Nucleo has no SD socket) | no solder bridge, no on-board part, not a boot or debug pin, EXTI line 8 is free (the only other line in use is 12, PG12) |
 
-## 3. The PNOZ s3 Y32 input (diagnostic only)
+Sources: DS13313 Tables 6, 7 and 8; UM2407 Table 19 (PC8 is D43 on CN8 pin 2); SYSCFG_EXTICRx selects one port per line (RM0468
+section 12.4).
 
-Facts given by the owner: Y32 is a 24 V high-side semiconductor output, 20 mA maximum, 0.1 mA residual current at "0";
-high means the safety contacts are closed; the firmware only reads it (the hardwired stop never depends on it). It is read
-through a resistor divider and a clamp on one GPIO. The Pilz voltage specification of Y32 is **TODO(Evans)**; until it
-is cited, the low end of "high" is the 20 V battery minimum and the high end is 29.2 V (full pack,
-`OAMR_SENSE_PACK_FULL_MV`).
+### The owner's hardware, and the check of it
 
-### 3.1 Pins
+R1 = 33 kohm from Y32 to the pin, R2 = 4.7 kohm from the pin to ground, C = 10 nF across R2, a BAV199 clamp from the pin to
+3V3 for faults only. k = R2 / (R1 + R2) = 4.7 / 37.7 = 0.12467. The PNOZ s3 supply is 24 V DC, -15 % / +10 %, i.e.
+**20.4 to 26.4 V** (Pilz, "Technical details").
 
-| | Pin | Zio | I/O | EXTI | Other functions | Why |
-|---|---|---|---|---|---|---|
-| **preferred** | **PC8** | CN8-2 (D43) | FT_h, 5 V tolerant | **line 8** (EXTI9_5 vector) | TRACED1, TIM3_CH3, TIM8_CH3, USART6_CK, UART5_RTS, SDMMC1_D0 (none used; the Nucleo has no SD socket) | no solder bridge, no on-board part, not a boot or debug pin, not a pin of the proposed UART, and EXTI line 8 is free |
-| alternative | PF3 | CN7-20 (D8) | FT_ha (5 V tolerant, with the analog option) | line 3 (EXTI3 vector) | OCTOSPIM_P2_IO3, FMC_A3, TIM23_CH4; ADC3_INP5 | it was the RESET pin, so the harness position exists; **DS13313 Table 9 note 5: when an FT_a pin is used by an analog peripheral, the maximum VIN is 4 V** (not the case for a digital input, so the preferred pin avoids the question) |
+| Case | Y32 high | Pin voltage | Against |
+|---|---|---|---|
+| supply at its maximum | 26.4 V | **3.29 V** | at or below 3V3, so the clamp diode is reverse-biased (it conducts only above 3V3 plus a forward drop; with +/-1 % resistors the pin is at most 3.35 V, 50 mV above 3V3, still inside that drop); far below the pin limit min(VDD + 4.0 V, 6 V) (DS13313 Table 9) |
+| nominal | 24 V | 2.99 V | |
+| supply at its minimum | 20.4 V | **2.54 V** | VIH min 0.7 VDD = **2.31 V** (CMOS, DS13313 Table 51): margin 0.23 V; the "based on simulation" figure 0.47 VDD + 0.25 V = 1.80 V is met by 0.74 V |
+| minimum, resistors +/-1 % in the worst direction | 20.4 V | 2.50 V | still above 2.31 V (margin 0.19 V) |
+| VDD at its maximum 3.6 V | 20.4 V | 2.54 V | 0.7 VDD = 2.52 V: **marginal** (0.02 V), and 2.50 V with +/-1 % resistors is below it |
+| Y32 low, residual current 0.1 mA | | 0.1 mA x 4.7 kohm = 0.47 V | VIL max 0.3 VDD = 0.99 V (0.4 VDD - 0.1 V = 1.22 V simulated): margin 0.52 V; the pin leakage (250 nA) adds about 1 mV |
 
-Sources: DS13313 Table 7 (PC8 FT_h, PF3 FT_ha, FT is "5 V tolerant I/O" in Table 6) and Table 8; UM2407 Tables 18
-and 19 for the connector positions (PC8 is D43 on CN8 pin 2, the SDMMC D0 position; PF3 is D8 on CN7 pin 20); MB1364 sheets 3
-and 5 for the absence of on-board connections.
-EXTI: SYSCFG_EXTICRx selects one port per line (RM0468 section 12.4); the only EXTI line in use is 12 (PG12, IMU INT1), so
-line 8 and line 3 are both free. PB8 (UART4_RX) shares the line number 8 but is not an EXTI input.
+- **Time constant:** the node sees R1 in parallel with R2 = 4.11 kohm, so tau = 4.11 kohm x 10 nF = **41 us** rising and, with Y32 off
+  (R2 alone), 4.7 kohm x 10 nF = **47 us** falling; five time constants are 0.2 ms, far below one main-loop pass and below the
+  debounce time. The capacitor is noise filtering, not timing.
+- **Load on Y32:** 26.4 V / 37.7 kohm = **0.70 mA**, below its 20 mA rating.
+- **No internal pull:** DS13313 Table 9 note 4: no internal pull-up or pull-down above 4 V; the divider is the only network.
+- **Hysteresis** of the I/O is 250 mV (Table 51). Injected current on FT pins is limited to -5 / +0 mA (Table 10); the clamp is for faults only.
+- A broken or disconnected Y32 wire reads low (R2 pulls the pin down), which is the safe reading.
 
-### 3.2 Divider design constraints (no values chosen)
+DS13313 Table 51 is on pages 126 and 127 (VIH, VIL, hysteresis, leakage; 1500 nA maximum above VDD).
 
-Let R1 be the resistor from Y32 to the pin, R2 the resistor from the pin to ground, k = R2 / (R1 + R2), VDD the
-GPIO supply (3.3 V nominal) and Vmin, Vmax the lowest and highest voltage that Y32 gives for "high" (20 V and 29.2 V
-until Pilz is cited). Tolerances of R1, R2 and VDD enter every inequality in the unfavourable direction.
+### What Pilz says (PNOZ s3 operating manual 21395-EN-21)
 
-1. **Logic high at the lowest voltage:** k x Vmin >= VIH (plus margin). DS13313 Table 51 and Figure 17 (pages 126 and 127):
-   VIH min = 0.7 VDD (2.31 V at 3.3 V; the CMOS requirement), or 0.47 VDD + 0.25 V (1.80 V; "based on simulation").
-2. **Stay below the pin limit at the highest voltage:** k x Vmax <= min(VDD + 4.0 V, 6 V) (DS13313 Table 9, page 88: input
-   voltage on FT_xxx pins), and <= 5.5 V for the leakage figures of Table 51 (1500 nA maximum above VDD). Injected current
-   on FT pins is limited to -5 / +0 mA (Table 10).
-3. **Stay below the clamp as well:** the clamp must not conduct in normal operation, so the clamp's conduction voltage has
-   to be above k x Vmax (with tolerance). **Consequence:** with the CMOS VIH of constraint 1 (k >= 0.7 VDD / Vmin = 0.1155
-   at 3.3 V and 20 V) and a clamp to the 3.3 V rail (conducts near 3.6 to 3.9 V, k <= about 0.12 to 0.13 at 29.2 V), there is
-   hardly a window (k between 0.1155 and about 0.123, which the resistor tolerances use up); either accept the relaxed VIH of constraint 1 (k >= 0.09), or use a clamp that starts above k x Vmax
-   but below the 5.5 V of constraint 2 (for example a clamp in the 5 V class). The clamp part is TODO(Evans).
-4. **The 0.1 mA residual at "0" reads low:** the residual current flows through R1 and R2, so the pin sits at about
-   0.1 mA x R2, which must stay well below VIL max: VIL max = 0.3 VDD (0.99 V; the simulated figure is 0.4 VDD - 0.1 V =
-   1.22 V). That bounds R2 to a few kilohm (R2 < 9.9 kohm before any margin) and, together with constraint 1, bounds R1.
-   The pin leakage (250 nA, 1500 nA above VDD) adds at most a few millivolts there.
-5. **Y32 load:** the current into the divider at Vmax is Vmax / (R1 + R2), which must stay below the 20 mA of Y32
-   (R1 + R2 > 1.46 kohm at 29.2 V), and the load has to keep Y32 within whatever minimum load Pilz specifies (TODO(Evans)).
-6. **A broken or disconnected Y32 wire reads low** (R2 pulls the pin down), which is the safe reading: Y32 low or unknown
-   is a stop (step 2.2).
-7. **Internal pull-up and pull-down: none.** DS13313 Table 9 note 4: to sustain more than 4 V on a pin the internal
-   pull-up and pull-down must be disabled. A 30 to 50 kohm internal pull-down (Table 51) would sit in parallel with R2 and
-   change k; an internal pull-up would drive current into the pin at "0" and fight constraint 4. The divider is the only
-   network on the pin.
-8. **Filter and surge:** a capacitor across R2 for noise, if any, sets the response time (it adds to the debounce time of the
-   firmware's debouncer, TODO(Evans)); the surge protection of the 24 V side is the owner's design.
+- **Polarity confirmed:** "Status indicators", OUT: "Safety contacts are closed and semiconductor output Y32 carries a high signal". High = contacts closed.
+- "Technical details", semiconductor outputs: voltage 24 V, current 20 mA, residual current at "0" signal 0.1 mA, **maximum internal voltage drop 5 V**, lowest operating current 0 mA (DC-12). The supply is 24 V DC -15 % / +10 %.
+- **Minimum load: none.** The lowest operating current is 0 mA, so 0.70 mA through 37.7 kohm is not below a minimum. The residual current is 0.1 mA.
+- "Wiring": Y32 is an auxiliary output (for example for a display) and "should not be used for safety circuits"; this matches the design (diagnostic only). The manual also says to connect together the 0 V connections of all external power supplies (see the bonding item below).
 
-Left as **TODO(Evans)**: R1 and R2 and their tolerance, the clamp part, the Pilz Y32 output voltage and minimum load, the
-capacitor, the debounce time.
+**A point that does not contradict the divider but needs a measurement:** with a maximum internal drop of 5 V, Y32 "high" can be as low as 20.4 - 5 = 15.4 V at the full 20 mA load; the pin would then see 1.92 V, above the simulated VIH (1.80 V) but **below the CMOS VIH of 2.31 V**. At the actual 0.70 mA the drop is not stated. TODO(Evans): measure the Y32 high voltage with this divider at 20.4 V supply (first power-up item 11); if it is below about 18.5 V (2.31 V at the pin) the divider ratio needs a change.
 
-### 3.3 Firmware, if approved
+### Bonding of the reference
 
-`.ioc`: the pin as GPIO input with an EXTI interrupt on both edges, no pull, label `Y32_IN`; `NVIC.EXTI9_5_IRQn` (or EXTI3)
-at 5, 0. Firmware: the pin table row, `board_io` reading it into the portable debouncer (starts "unknown"; Y32 low or
-unknown is a stop), the inputs check back in `OAMR_LOOP_REQUIRED_CHECKS`, the contract-test rows, and the Renode Y32 test that
-replaces the removed contact-input test. The stop logic itself (50 ms budget, fresh enable, no auto resume) is step 2.2
-(docs/guides/renode-h723.md, "Planned for step 2.2").
+Y32 is referenced to the 0 V of the PNOZ supply, the SD-50B minus rail (-V). The STM32 ground is the pack P-. **The SD-50B -V must be bonded to the pack P- at one point**; without the bond the divider's bottom resistor has no reference and the pin floats (first power-up item 19). One point only, so that the bond does not make a second return path for load current.
 
-## 4. Conflict check
+### Firmware
 
-| Pin / resource | UART9 on PD14, PD15 (preferred) | USART1 on PA9, PA10 (alternative) | Y32 on PC8 (preferred) | Y32 on PF3 (alternative) |
-|---|---|---|---|---|
-| PG0, PG1 (reserved outputs) | no | no | no | no |
-| PD14, PD15, PF3, PC0 (freed) | uses PD14, PD15 | no | no (PF3 only if chosen) | uses PF3 |
-| PG12 (IMU INT1, EXTI12) | no | no | EXTI8, no clash | EXTI3, no clash |
-| PA3 (A) and PB1 | no | no | no | no |
-| sensor UARTs UART4, 5, 7, 8, USART2, 6 | different instance and pins | different | no | no |
-| USART3 (bench, PD8, PD9) | different | different | no | no |
-| FDCAN1, 2, 3 | no | no | no | no |
-| SPI4 (PE11 to PE14) | no | no | no | no |
-| SWD, JTAG, SWO (PA13, PA14, PA15, PB3, PB4) | no | no | no | no |
-| Ethernet RMII (PA1, PA2, PA7, PC1, PC4, PC5, PB13, PG11, PG13) | no | no | no | no |
-| LEDs, B1 (PB0, PE1, PB14, PC13) | no | no | no | no |
-| HSE and LSE (PH0, PH1, PC14, PC15) and SB3, SB4, SB44, SB45, SB46 | no | no | no | no |
-| USB pins | no | SB23 and SB24 OFF, CN13 dead | no | no |
-| UM2407 solder bridge on the pin | none | SB23, SB24 | none | none |
+- `oamr_board_pins.h`: `Y32_IN`, PC8, pull NONE, EXTI both edges, signal `GPXTI8`. `.ioc`: `PC8` label `Y32_IN`, `GPIO_NOPULL`, `GPIO_MODE_IT_RISING_FALLING`, `NVIC.EXTI9_5_IRQn` 5, 0.
+- `board_io`: one portable debouncer (starts "unknown"), `board_io_init/poll/reset`, `board_io_y32_state()` (HIGH = contacts closed). The loop polls it each pass, resets it on a clock discontinuity, and the inputs check is back in `OAMR_LOOP_REQUIRED_CHECKS`. EXTI only counts edges.
+- `OAMR_Y32_STABLE_US` = 10 ms is a **placeholder, TODO(Evans)** (static asserts keep it below the sampling gap and below the 50 ms Y32 stop budget of step 2.2). The contact bounce measurement (first power-up item 12) sets it.
+- **Not done (step 2.2):** low or unknown is a stop; the 50 ms budget; a fresh, deliberate enable.
+- Renode: the tests drive PC8 explicitly (docs/guides/renode-h723.md); Renode cannot model a floating input (an undriven input reads low), which is why the bonding item is a hardware check.
 
-## 5. Open questions for the owner
+## Pins in use and the conflict check
 
-1. Approve the preferred pair (UART9 on PD14 and PD15, Y32 on PC8), choose the alternative, or name other pins.
-2. TODO(Evans): the reComputer model on the robot and the level of its header (the public documents say 3.3 V).
-3. TODO(Evans): flow control (none proposed), the baud rate, an external pull-up on the RX line.
-4. TODO(Evans): the Y32 divider values, the clamp part, the Pilz Y32 voltage and minimum load, the filter capacitor and the
-   debounce time.
+Both new functions use pins that Architecture E freed or that were never used. They do not touch PG0 and PG1 (reserved outputs), PG12 (IMU INT1,
+EXTI12), PA3 (A), the sensor UARTs, USART3, FDCAN1 to 3, SPI4, SWD/JTAG/SWO, Ethernet RMII, the LEDs and B1, the HSE and LSE pins and the X3
+solder bridges, the USB pins, or any solder bridge of UM2407 Table 14. `test_ioc_contract` compares the pins with the .ioc in both directions.
+
+## Open items for the owner
+
+1. TODO(Evans): the Y32 stable (debounce) time.
+2. TODO(Evans): the Y32 high voltage under this divider at 20.4 V supply (the 5 V maximum internal drop).
+3. TODO(Evans): the `VDD_UART` voltage of J8, how the UART1 enable is made permanent, flow control, and an external pull-up on the RX line.
+4. TODO(Evans): the baud rate micro-ROS will use (115200 now).

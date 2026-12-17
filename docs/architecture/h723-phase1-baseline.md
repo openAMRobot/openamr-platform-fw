@@ -157,8 +157,8 @@ and the contactor outputs of the earlier design.
 ## 4. Debug and transport
 
 micro-ROS talks to the host over a UART, on the bench and on the robot (no USB, no Ethernet). On the bench it is
-USART3 through the ST-LINK VCP (PD8/PD9, 115200 baud in the .ioc); on the robot it is a USART wired to the UART header
-of the reComputer, a proposal that waits for the owner (docs/hardware/stm32h723/y32-and-robot-uart-proposal.md).
+USART3 through the ST-LINK VCP (PD8/PD9, 115200 baud in the .ioc); on the robot it is UART9 (PD14 RX, PD15 TX, AF11,
+115200 baud) wired to the UART header J8 of the reComputer Robotics J4011 (decision record: docs/hardware/stm32h723/y32-and-robot-uart-proposal.md).
 `OAMR_MICROROS_UART` in `oamr_board_config.h` is the one selection point; the byte path sits behind one adapter
 (`oamr_byte_transport_t`, `App/Src/board_transport.c`). Receive is the RXNE interrupt into a 1024-byte ring buffer
 (`firmware/transport`, tested on the host and in Renode); transmit is polled and bounded; there is no DMA and no IDLE

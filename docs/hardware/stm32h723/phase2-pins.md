@@ -3,9 +3,9 @@
 **Supersedes `phase1-pins.md`** (removed in the same commit). Status: the assignments below are in
 `OpenAMRobot.ioc`, `main.c`, `oamr_board_pins.h` and `oamr_board_config.h`.
 `test_ioc_contract` compares every table below with the .ioc text and with `main.c` in both
-directions, so a pin that changes on one side only fails CI. Two items are **proposed and not applied**
-(the Y32 input and the robot micro-ROS USART): they are in
-[y32-and-robot-uart-proposal](y32-and-robot-uart-proposal.md) and need the owner's approval first.
+directions, so a pin that changes on one side only fails CI. Two items were approved by the owner and are applied
+(the Y32 input on PC8 and the robot micro-ROS UART9 on PD14 and PD15): the decision record is
+[y32-and-robot-uart-proposal](y32-and-robot-uart-proposal.md).
 
 **Architecture E (7.17-K).** The stop circuit is a safety relay (Pilz PNOZ s3) and two contactors (ABB AF26) in
 series, one pole per zone, fully hardwired, direct switch-on (no soft start). The firmware neither drives nor
@@ -57,8 +57,8 @@ step 2.1 removed the DMA that was set up for USART2 and USART6 (docs/bringup/h72
 
 | Pin | Before (Phase 1) | Now |
 |---|---|---|
-| **PD14** | STOP_CH1_IN (E-stop 1, EXTI14) | **removed**: not configured, reset (analog) state |
-| **PD15** | STOP_CH2_IN (E-stop 2, EXTI15) | **removed**: same |
+| **PD14** | STOP_CH1_IN (E-stop 1, EXTI14) | **removed** as an input; now **UART9_RX** of the robot micro-ROS UART (section 4) |
+| **PD15** | STOP_CH2_IN (E-stop 2, EXTI15) | **removed** as an input; now **UART9_TX** (section 4) |
 | **PF3** | RESET_DIAG_IN (RESET, EXTI3) | **removed**: same; `EXTI3_IRQn` and its handler removed |
 | **PC0** | SENSE_M, ADC1_INP10 (rank 2) | **removed**: same; ADC1 converts one channel |
 | PG0 | CYCLE_OUT | **RESERVED_OUT_PG0**: reserved push-pull output, held low from reset (section 5) |
@@ -66,12 +66,13 @@ step 2.1 removed the DMA that was set up for USART2 and USART6 (docs/bringup/h72
 | PA3 | SENSE_A, ADC1_INP15 (rank 1) | **kept**: the battery voltage A, diagnostics and a backup for FW-6 (section 6) |
 | PG12 | IMU_INT1_IN, EXTI12 | **kept** (section 4) |
 | PB1 | spare analog input | **spare analog input**, not configured |
-| (new) | | **proposed, not applied**: the PNOZ s3 Y32 input and the robot micro-ROS USART (y32-and-robot-uart-proposal.md) |
+| (new) PC8 | | **Y32_IN**, the PNOZ s3 Y32 input (section 4; y32-and-robot-uart-proposal.md) |
+| (new) PD14, PD15 | | **UART9_RX / UART9_TX**, the robot micro-ROS UART (section 4) |
 
 Removed with the pins: the E-stop and RESET dry-contact helpers (`firmware/safety_io/dry_contact` and its host
 test), the contact-sense and stable-time parameters in `oamr_board_config.h`, the M thresholds, the
 A minus M value, the precharge timeout and the "no automatic retry" parameter, and the board code that read the
-three contact inputs. The portable debouncer (`firmware/safety_io/debounce`) stays, with its "unknown" start, for Y32.
+three contact inputs. The portable debouncer (`firmware/safety_io/debounce`) stays, with its "unknown" start, and is used for Y32.
 
 ## 4. Approved pins in use
 
@@ -80,11 +81,14 @@ three contact inputs. The portable debouncer (`firmware/safety_io/debounce`) sta
 | `RESERVED_OUT_PG0` | out, push-pull | **PG0** | CN9-29 (D65) | FT_h, LQFP144 pin 56; AF only OCTOSPIM_P2_IO4, UART9_RX, FMC_A10 | none | internal pull-down | analog (not driven) until the boot code runs |
 | `RESERVED_OUT_PG1` | out, push-pull | **PG1** | CN9-30 (D64) | TT_h, pin 57; AF OCTOSPIM_P2_IO5, UART9_TX, FMC_A11; additional OPAMP2_VINM (not enabled) | none | internal pull-down | analog until driven low |
 | `IMU_INT1_IN` | in | **PG12** | CN10-2 (D7) | FT_h, pin 127; AF includes ETH_MII_TXD1/ETH_RMII_TXD1, which this board does not use (its TXD1 is on PB13) | 12, both edges | internal pull-up | analog until configured |
+| `Y32_IN` (PNOZ s3 Y32, through the owner's 33 kohm / 4.7 kohm divider) | in | **PC8** | CN8-2 (D43) | FT_h; AF include TRACED1, TIM3_CH3, TIM8_CH3, USART6_CK, UART5_RTS, SDMMC1_D0 (none used) | 8, both edges (counted); level read and debounced in the main loop | none | analog until configured |
+| `UART9_RX` (robot micro-ROS UART) | in | **PD14** | CN7-16 (D10) | FT_h; **AF11 UART9_RX** | none | none | analog until configured |
+| `UART9_TX` (robot micro-ROS UART) | out | **PD15** | CN7-18 (D9) | FT_h; **AF11 UART9_TX** | none | none | analog until configured |
 | `SENSE_A` (battery voltage) | ADC1 rank 1 | **PA3** | CN9-1 (A0) | FT_ha, pin 37; **ADC12_INP15**; slow channel | n/a | none | analog (already the right state) |
 
 No solder bridge in UM2407 Table 14 affects any of these pins. One EXTI line per pin number
-(SYSCFG_EXTICRx selects exactly one port for each line, RM0468 Rev 3, section 12.4): only line 12 is in use now
-(vector EXTI15_10). **PB1 (A3, ADC12_INP5, CN9-7) stays a spare analog input: not configured and not named.**
+(SYSCFG_EXTICRx selects exactly one port for each line, RM0468 Rev 3, section 12.4): lines 12 (PG12, vector
+EXTI15_10) and 8 (PC8, vector EXTI9_5) are in use. **PB1 (A3, ADC12_INP5, CN9-7) stays a spare analog input: not configured and not named.**
 
 ## 5. Reserved outputs PG0 and PG1
 
@@ -156,17 +160,18 @@ Read for diagnostics and as a backup for FW-6; **not a safety input**, nothing i
 micro-ROS talks to the host over a UART on the bench and on the robot; USB CDC is not part of the plan and Ethernet
 only once its hard fault is fixed. The ST-LINK USB is bench-only.
 
-- `OAMR_MICROROS_UART` in `oamr_board_config.h` is the single selection point: `BENCH` is USART3 on PD8/PD9 through the
-  ST-LINK VCP (115200 8N1); `ROBOT` is a free USART wired to the UART header of the Seeed reComputer on the Jetson
-  (`/dev/ttyTHS1`). The ROBOT USART is a **proposal** (y32-and-robot-uart-proposal.md): selecting it stops the build until
-  the owner approves an instance and pins. The byte path sits behind one adapter (`oamr_byte_transport_t`, read, write,
+- `OAMR_MICROROS_UART` in `oamr_board_config.h` is the single selection point: `BENCH` (the default) is USART3 on PD8/PD9
+  through the ST-LINK VCP (115200 8N1); `ROBOT` is **UART9 on PD14 (RX) and PD15 (TX), AF11**, 115200 8N1, wired to the UART GH 1.25 header
+  J8 of the Seeed reComputer Robotics J4011 (`/dev/ttyTHS1`), crossed (H723 TX to the Jetson RX) with a common ground
+  (y32-and-robot-uart-proposal.md). The robot image is built with `cmake --preset Release-Robot`
+  (`OAMR_MICROROS_UART=ROBOT`). Both UARTs are initialised in every build; only the selected one has the receive path. The byte path sits behind one adapter (`oamr_byte_transport_t`, read, write,
   available, dropped, errors), so the switch touches this value and `board_transport.c`, never the core.
 - Receive: the RXNE (RXFNE) interrupt, with the error interrupt, into a 1024-byte ring buffer; overrun, framing, noise
   and parity flags are counted and cleared; a byte with a framing, noise or parity flag is dropped. No DMA, no IDLE flag.
   The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) have **no receive path**.
 - **Reserved, checked by the contract test:** PA9, PA10 (VBUS sense, ID), PA11 (OTG_FS DM), PA12 (DP), PD10 (power-switch
   enable) and PG7 (over-current alarm) are not used by any signal and no USB peripheral is enabled. With USB dropped they
-  may become usable; the proposal says what the Nucleo connects to each before any of them is used. PA3 has OTG_HS_ULPI_D0
+  may become usable; the decision record (y32-and-robot-uart-proposal.md) says what the Nucleo connects to each before any of them is used. PA3 has OTG_HS_ULPI_D0
   as AF10 (DS13313 Table 8); the board has no ULPI PHY, so that does not conflict.
 
 ## 8. Rejected candidates
@@ -183,11 +188,11 @@ only once its hard fault is fixed. The ST-LINK USB is bench-only.
 | PF0, PF1 | main-clock solder bridges SB44/SB46 and encoder candidates |
 | PD3, PD4, PD7 | USART2 CTS/RTS/CK on the same connector as the TF-Luna UART; left free |
 | PC2/PC3, PF10/PB8/PB9, PF4/PF5/PF6 | analog-only pins, solder-bridged I2C/ADC pins, UART7 |
-| PC8-PC11 | SDMMC nets on CN8; usable, left as spares |
+| PC9-PC11 | SDMMC nets on CN8; usable, left as spares (PC8 is Y32_IN) |
 | PB1 | spare analog input, not configured |
 
 ## 9. Open items for the owner
 
 1. TODO(Evans): the external pull-down value on PG0 and PG1, if one is fitted.
-2. TODO(Evans): approve, change or reject the Y32 pin and the robot USART in y32-and-robot-uart-proposal.md.
+2. TODO(Evans): the Y32 debounce time, the Y32 high voltage under load, the `VDD_UART` level of the Jetson header and flow control (open items of y32-and-robot-uart-proposal.md).
 3. TODO(Evans): N for the A averaging, and the IMU INT1 pull and edge in Phase 2.

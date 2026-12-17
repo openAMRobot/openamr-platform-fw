@@ -11,9 +11,8 @@ extern "C" {
 
 /*
  * The byte path to the host for micro-ROS (step 2.4 implements the client; step 2.1 only the byte path): a UART, on
- * the bench USART3 through the ST-LINK virtual COM port (PD8/PD9), on the robot a UART wired to the reComputer UART
- * header (OAMR_MICROROS_UART in oamr_board_config.h selects which; the robot USART is a proposal until the owner
- * approves it). Receive is the RXNE (RXFNE) interrupt into a ring buffer (firmware/transport/oamr/uart_rx.h); transmit
+ * the bench USART3 through the ST-LINK virtual COM port (PD8/PD9), on the robot UART9 (PD14/PD15) wired to the reComputer
+ * UART header (OAMR_MICROROS_UART in oamr_board_config.h selects which). Receive is the RXNE (RXFNE) interrupt into a ring buffer (firmware/transport/oamr/uart_rx.h); transmit
  * is polled and bounded. No DMA, no IDLE flag. The sensor UARTs (UART4, UART5, UART7, UART8, USART2, USART6) are
  * initialised and have no receive path.
  *
