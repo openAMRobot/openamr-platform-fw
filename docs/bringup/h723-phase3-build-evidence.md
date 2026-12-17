@@ -25,12 +25,20 @@ The branch was created from the head of feat/h723-phase2 of that moment, **26e54
 | `2c815bc` | the FDCAN3 port, the board glue, the interlock hook, the CTL-017 model, the Robot suite, docs | host jobs, STM32 build, quality green; the Renode job red: the grep of a CMake message that CMake wraps, see below |
 | `041d533` | the workflow step fixed (white space collapsed) | superseded before it finished by the next push |
 | `7641071` | merge of feat/h723-phase2 at 4001cc2 (the part B documents); the rows of the first power-up checklist renumbered | **all jobs green**, below |
-| this commit | this document | see the PR |
+| `5fca70b` | the first version of this document | docs only |
+| `9b510cb` | merge of feat/h723-phase2 at 0787cce (step 2.4 so far) | Renode boot job green; the others green |
+| `2ab9ffc` | merge of feat/h723-phase2 at 137cb96 (the micro-ROS client); the conflicts in the CMake lists, the loop, the Renode tools were kept both ways, the two checklists renumbered | the Renode micro-ROS job red: the same job was red on 137cb96 itself (phase 2 CI work in progress) |
+| `7f0d8f8` | the permit frame carries the I8 boot_id of /base/status (replaces the provisional device identity) | red: the init order of `board_loop.c` was lost in the merge (the frame's boot identity was 0), see below |
+| `de25945` | merge of feat/h723-phase2 at 6a65ada (micro-ROS CI fixes) | |
+| `791adc9` | the Robot test of the watchdog reset: a lost line break | **all jobs green**, below |
+| this commit | merge of feat/h723-phase2 at 10177a0, and this document | see the PR |
 
 Red jobs of earlier commits and what they were (all the first run that saw the cause):
 
 - **26e54e9 (the base) and 6f144e0:** the Renode job failed in three of its six images on "Wrong Value Of A Read-Back Object Keeps The Drive Disabled" (`board_drive_record.first_bad` 1601h:00 instead of the object read). Not caused by Phase 3: the same job failed on 26e54e9 itself. The part B author found the cause (a torn read: update_record() stored a first value and replaced it a few statements later, and Renode can stop the CPU inside the function) and fixed it in d4eff2b; 82d5766 was an earlier attempt that left one image (Release-Rulings-Open) failing, which is what e5a116b merged. Merging d4eff2b (a9b74e6) made the job green.
 - **2c815bc:** the step "The bench profile is refused in a deploy build" compared a line of CMake's message that CMake wraps over two lines, so the grep failed although CMake refused the configuration as it should; the bench image and its Robot run were skipped after it. Fixed in 041d533 (the text is compared with the white space collapsed). The only Phase 3 defect that reached CI.
+- **2ab9ffc, 7f0d8f8 and 2fc56da:** the boot identity moved to the boot_id of step 2.4 (`board_base_boot_id()`), which needs `board_base_status_init()` to have run. In the merge the call order of `board_loop_init()` was the one of the merge, and my edit that put `board_lift_init()` after it was not part of the commit, so the permit frame carried identity 0 and two Robot tests failed (the frame's identity differs from /base/status; the identity does not change with the reset). Fixed in 9e80732 (merged in 2fc56da). A second defect of mine in the same Robot test (an edit that joined two keyword calls on one line, so a variable was not set) was found by running the lift suite locally on the 2fc56da image and fixed in 791adc9. Both were mine; the firmware defect was in the branch for three pushes.
+- **The Renode micro-ROS job** (step 2.4 of phase 2, not part of Phase 3) was red on 2ab9ffc, 7f0d8f8 and 2fc56da, and also on the phase 2 heads 137cb96, c481b19 and 6a65ada: the agent, probe and environment of that job were being fixed by the phase 2 owner (c481b19, 0e67c05, 531ab86, 6a65ada, 4360238). It is green on 791adc9, with no change of mine to it.
 - **7641071, STM32 build, Release:** the step "Install Arm GNU toolchain" (apt) hit its 15 minute limit and was cancelled; the job was re-run (attempt 2) and passed. Infrastructure, not code.
 
 ## Local results (before each push)
@@ -41,20 +49,22 @@ The safety project: `test_base_permit` 13 tests, 104 checks; `test_motion_interl
 
 **The permit vectors of #84** (`tests/spec/vectors/permit_*.yaml`, byte for byte as on #84, branch night-shift/fw3-safety-base-2026-12-03; `tools/spec/model.py` unchanged): ten files, seven of kind permit_base (29 cases, each replayed through the C code by `permit_vector_driver`) and three of kind permit_ctl017 (checked against the model only; the C# model follows the same rules). Results of `tests/spec/test_permit_vectors.py` (55 tests): each of the ten files agrees with the model (10), the mutation of one expectation is detected in each (10), the parameters are named and marked, the unconfigured producer never permits, every vector asks for STOWED only, every reason of the table is exercised, **29 of 29 cases agree with the C code under ASan and UBSan**, and the driver refuses any pose set but STOWED (exit status 3). No vector was changed or weakened. The one change to the driver and to the permit core against #84 is the one decided: STOWED only (OD-6, the mask of CONFLICT C8 is gone), plus a per-wheel stop criterion (E-01 rev 5) that the vectors do not use.
 
-**Images**, arm-none-eabi-gcc 13.2.1, the six images of the CI plus the bench image and Debug (text, data, bss; the SHA-256 is of the ELF; **the SHA-256 of each Release image is the one that the Renode job of 7641071 reports in its "Robot ran ELF" lines**, so Renode ran the files built locally):
+**Images**, arm-none-eabi-gcc 13.2.1, the six images of the CI plus the bench image and Debug (text, data, bss; the SHA-256 is of the ELF; **the SHA-256 of each Release image is the one that the Renode job of 791adc9 reports in its "Robot ran ELF" lines**, so Renode ran the files built locally):
 
 | Image (CMake) | text | data | bss | SHA-256 |
 |---|---|---|---|---|
-| Release, test values and rulings approved | 63824 | 96 | 17536 | f12140886624c8517f5d27eee50df8e7caa6e4300e9527a07287606e6fa55292 |
-| Release-X3, same settings | 63832 | 96 | 17536 | f531266e6103cbbe4ba70b4e9cb7f9326a27af8059b86be13e2df2e8bf9ed115 |
-| Release-Robot, same settings | 63824 | 96 | 17536 | 9fd2a606996d4ef8b1bcbd4757394ff764dcfd4595b273d2dbe5af230f0fef8c |
-| Release-Robot-921600, same settings, 200 ms, 300 and 295 | 63904 | 96 | 17536 | bbf4448374da43543fb1cd6d15caacc3a75e6c24f8a573354645f765fd287f65 |
-| Release-Defaults (no test values, rulings open) | 63776 | 96 | 17536 | 8bdd4a62563bb91c478c232b15bf8319312836d1a46912d9d940774a9f823d60 |
-| Release-Rulings-Open (test values, rulings open) | 63824 | 96 | 17536 | 036aca20486f19606ec8c14722f52095a573e7c935eb13d55156ee87c246de78 |
-| **Bench-NoArms** (bench profile, test values, rulings approved) | 63832 | 96 | 17536 | f4460d609b609289c63ddafcc5ac01de1551b13ea7d94d51a4567fac62c81de3 |
-| Debug (default settings) | 117160 | 96 | 17544 | 678f434c293f8820d82be925d51a4deb4de13f74ab58a3ae91936fca8f1be5d2 |
+| Release, test values and rulings approved | 66160 | 96 | 52896 | 9615912ba63bae6eb1635717fde77f7d03dc49d30c598f5355da96677a1ab3e5 |
+| Release-X3, same settings | 66160 | 96 | 52896 | a55173f5d222587e3bd4c0f0114c840e9fc0dd66fbf0c42875cf69db1496826b |
+| Release-Robot, same settings | 66160 | 96 | 52896 | 0d6e094573d0c24a992ca64d0f3286787f8bcf7a63d14b2fe684fcaf3cb09737 |
+| Release-Robot-921600, same settings, 200 ms, 300 and 295 | 66240 | 96 | 52896 | 78ebabe940e6d0dbe654ce3982f50a7637971f80ceb73582e182dd8e3343d3b5 |
+| Release-Defaults (no test values, rulings open) | 66112 | 96 | 52896 | a5b4145ec6093eb1b29c9914b67aaf599aee9e002ce0cf1860045cde17b25d43 |
+| Release-Rulings-Open (test values, rulings open) | 66160 | 96 | 52896 | 4a872e2e44a36f02815f07b406f0e28026c8f3711301f037e7ca3092a00b9175 |
+| **Bench-NoArms** (bench profile, test values, rulings approved) | 66168 | 96 | 52896 | 832cdad7d4a6d93b4f726890a5191a3b9ccb58debe0a1c537993dcc304f8d529 |
+| Debug (default settings) | 121232 | 96 | 52904 | 4787b2fac31790ccccaadd4ae09bbcd4ec6c88143095e57a2947f595ec115e9d |
 
-The same Release image built from the phase 2 head d4eff2b (without Phase 3): text 58704, data 96, bss 16160; Phase 3 adds 5120 bytes of code and 1376 bytes of RAM (the queue, the link, the permit and the record).
+The bss is 52896 because the phase 2 head carries the buffers of the micro-ROS client (step 2.4). The images were built at the merge of 10177a0; their SHA-256 equal those that the Renode job of 791adc9 ran (Debug: built locally, the CI job builds it without running it in Renode).
+
+The same Release image built from the phase 2 head 10177a0 (without Phase 3): text 61160, data 96, bss 51520; Phase 3 adds 5000 bytes of code and 1376 bytes of RAM (the queue, the link, the permit and the record).
 
 **Robot suites.**
 `oamr_boot.robot` (the existing suite, 53 tests as run; two of its checks changed for FDCAN3, see below): the first local run on the Release image had one failure, the frame count of FDCAN3 (the monitor 32, the firmware's counter 35: frames still in the transmit FIFO when the emulation stopped), which the check now allows for (the 4 FIFO elements, and no refused frame); all 53 pass on each of the six images in CI.
@@ -104,17 +114,19 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 | `.github/workflows/firmware-renode-h723.yml` | OAMR_DEPLOY_PROFILE in the build definitions; the lift suite on the Release image and on a Bench-NoArms image; the bench refusal step | |
 | docs | the Renode guide, the CubeMX checklist (section 8), the first power-up checklist (rows 36 to 38) | |
 
-## CI (PR #99, head 7641071)
+## CI (PR #99, head 791adc9: the last commit with a change of firmware or test; the head of this document adds a merge of phase 2 documents and CI changes)
 
 | Job | Result |
 |---|---|
-| STM32H723 Release | [success (attempt 2)](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342208/job/154636570220) |
-| STM32H723 Debug | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342208/job/154636572813) |
-| Host module tests | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342202/job/154617737780) |
-| host-tests | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342459/job/154617738808) |
-| Renode boot tests (6 images, then the lift suite on Release and on Bench-NoArms) | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342211/job/154617737991): oamr_boot 53 tests on each of six images, oamr_lift_permit 13 on each of two |
-| repository-quality | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50142342632/job/154617740464) (the job quality/test is skipped, as in every run) |
-| DCO | [success](https://github.com/openAMRobot/openamr-platform-fw/runs/154617716537) |
+| STM32H723 Release | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682116/job/154707169240) |
+| STM32H723 Debug | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682116/job/154707169878) |
+| Host module tests | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682269/job/154707169572) |
+| host-tests | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682118/job/154707168666) |
+| Renode boot tests (6 images, then the lift suite on Release and on Bench-NoArms) | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682443/job/154707169736): oamr_boot on each of six images, oamr_lift_permit 13 on each of two |
+| Renode micro-ROS tests (real agent, ROS 2 Jazzy) | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682443/job/154707380287) |
+| microros-lib / libmicroros | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682443/job/154707170194) |
+| repository-quality | [success](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50167682656/job/154707170583) (the job quality/test is skipped, as in every run) |
+| DCO | [success](https://github.com/openAMRobot/openamr-platform-fw/runs/154707142803) |
 
 ## What is not proven
 
