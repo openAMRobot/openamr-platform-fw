@@ -1,9 +1,9 @@
-# ZLAC8015D drive path on CAN1 (Phase 2, step 2.2 part A)
+# ZLAC8015D drive path on CAN1 (Phase 2, step 2.2 parts A and B)
 
-Status: **part A of step 2.2 only: the drive is configured and read back, and stays disabled.** No controlword, no velocity
-target, no enable and no store (2010h) exists in the firmware at any step. Part B (the enable rules, the watchdogs, the speed and
-deceleration limits, odometry, the Y32 stop within 50 ms) is not started. Everything in this document was run only in Renode
-against a model of the drive ([the model](../../guides/renode-h723.md#the-zlac8015d-model)), never on a drive.
+Status: **part A of step 2.2 (this document): the drive is configured and read back, and starts disabled.** Part B (the enable rules, the watchdogs, the speed and
+deceleration limits, odometry, the Y32 stop within 50 ms) is in [zlac-motion-path.md](zlac-motion-path.md). Nothing in the firmware writes the store
+object 2010h at any step, and the controlword (6040h) is written only by the motion supervisor of part B, never by the configuration. Everything in
+these documents was run only in Renode against a model of the drive ([the model](../../guides/renode-h723.md#the-zlac8015d-model)), never on a drive.
 
 Sources: decision D-24 (platform-fw #68, the pinned table and its proposals), the drive core of #95 (`firmware/canopen`,
 `firmware/drive`, `firmware/drive_core`), the vendor CANopen routine V1.07 as cited in the pinned table, H-06b (the regen
@@ -18,14 +18,14 @@ trial values), CiA 301 (SDO, NMT, heartbeat) and CiA 402 (state machine). Values
 | SDO | `co_sdo.c`, `co_sdo_download.c`, `co_upload_sched.c`: expedited upload and download, abort decoding, one request at a time with a timeout | `board_can.c` is the frame interface; the frame guard refuses every write that is not a pinned entry with an owner value; the abort code and the object reach the boot record |
 | Read-back and configuration | `config_readback.c`, `zlac_backend.c`: read every pinned object, write what differs and has an owner value, read each back, read the table again, then start | the board's entry list (section 2) is given to the core through `oamr_zlac_config_t.extra_pins` (a core change, section 10) |
 | Heartbeat consumer | `co_hb_consumer.c`: alive / lost by a timeout | 3 periods of 100 ms = 300 ms (`OAMR_ZLAC_HEARTBEAT_TIMEOUT_US`); named fault after the drive had been configured |
-| PDO | `zlac_telemetry.c` decodes the feedback TPDOs; the backend builds the velocity RPDO | the feedback frames are received and decoded; **no RPDO is sent** in part A (the guard refuses it) |
-| CiA 402 | statusword decoding (`oamr_402_state_from_statusword`); the controlword and the NMT are owned by the safety hooks (`drive_safety_hooks.h`) | none: the controlword is never written in part A (the guard refuses 6040h) |
+| PDO | `zlac_telemetry.c` decodes the feedback TPDOs; the backend builds the velocity RPDO | the feedback frames are received and decoded; the velocity frame is sent only once the drive has been started, zero targets always and other targets only while the supervisor of part B has granted motion |
+| CiA 402 | statusword decoding (`oamr_402_state_from_statusword`); the controlword and the NMT are owned by the safety hooks (`drive_safety_hooks.h`) | the configuration never writes the controlword (the guard refuses 6040h on this path); the motion supervisor of part B has its own sender for four values |
 | CAN frame interface | `oamr_co_send_fn` (success = accepted by the controller) and `oamr_co_frame_t` | `App/Src/board_can.c`: FDCAN1 classic frames, one mask filter, 16-frame receive queue with the 64-bit-clock receive time, 4-element hardware transmit FIFO, error and bus-off counters |
 | Faults | an event queue (`pop_fault`) and the configuration failure reasons | `board_drive_classify_fault()`: one named fault (section 4) |
 
 What the H723 needed and the core did not have: the FDCAN1 port, the board's objects (2000h, 1017h, 2027h:03/:04, the J3 and
 emergency-stop objects), the frame guard, the named fault classification, the boot record, and the build settings. Missing on
-purpose (part B): the enable, the `/cmd_vel` and host watchdogs, the limits, odometry, the Y32 stop.
+purpose, now in part B ([zlac-motion-path.md](zlac-motion-path.md)): the enable, the `/cmd_vel` and host watchdogs, the limits, odometry, the Y32 stop.
 
 The core's object list was checked against the facts of the step: 2000h, 1017h, 6041h width, 2026h:03/:05/:06 and 2030h:02
 were pending rulings in the pinned table (read and reported, never compared); 2027h:03/:04 and 2030h:07/:08 were not in it.
@@ -104,23 +104,25 @@ Every failure leaves the drive disabled and names the fault in `board_drive_reco
 | Drive restarted (13) | the drive's boot-up message after it had been configured: its RAM settings are gone; nothing is written or started again until a deliberate reconfigure | - |
 
 A drive that restarts **before** the first configuration is complete (it was powered after the controller) starts the sequence
-again by itself: nothing had been enabled. The fault stays in `fault_first` after the condition clears. In part A nothing
-re-enables anything because nothing enables anything.
+again by itself: nothing had been enabled. The fault stays in `fault_first` after the condition clears. In part B a fault never enables anything: only a new
+enable request does, with every condition true ([zlac-motion-path.md](zlac-motion-path.md) section 4).
 
 ## 5. The boot record
 
-`board_drive_record` (symbol, 128 bytes, 32 words, layout in `App/Inc/board_drive.h`): magic and version, then the **settings in
+`board_drive_record` (symbol, version 2, 160 bytes, 40 words, layout in `App/Inc/board_drive.h`): magic and version, then the **settings in
 use** (node, 2000h, 1017h, 2027h:03, 2027h:04, rulings approved), then the progress (state, fault, first fault, configuration
 phase, read-back state, the object and abort code, the heartbeat class, the counters of SDO requests, downloads, verified
 reads, NMT commands, frames, and of every frame the guard refused), and the reasons the enable would be refused. It is readable
-by symbol with a debugger and by the Renode tests; nothing prints it yet. `can1_stats` holds the FDCAN1 counters.
+by symbol with a debugger and by the Renode tests; nothing prints it yet. Version 2 adds the first fault with its object and abort code, the SDO timeouts and retries, the
+read-back cycles and the fault count, and the symbol `board_drive_readback[]` (28 entries: key, expected, value read, data size stated, result, abort code) holds what the drive
+answered for **every** read-back object, so that the first power-up can record all of them (checklist item 23). `can1_stats` holds the FDCAN1 counters.
 
 ## 6. The frame guard
 
 Applied to every frame before the controller sees it (`board_drive_frame_class()`, host-tested): allowed are NMT start and
 pre-operational for node 1 and SDO requests to node 1 (uploads of any object; downloads only to a pinned entry with an owner
-value). Refused and counted: 2010h (the drive's store), 6040h (the controlword), 60FFh, RPDOs, SYNC, any other NMT command,
-extended and longer frames.
+value). The velocity frame of node 1 passes with zero targets always and with other targets only while the supervisor of part B has granted motion. Refused and counted: 2010h (the
+drive's store), 6040h (the controlword, from this path), 60FFh by SDO, other RPDOs, SYNC, any other NMT command, extended and longer frames.
 
 ## 7. The store object 2010h: no firmware path
 
@@ -138,8 +140,7 @@ procedure for a person with a bench CAN tool: [zlac-manual-commissioning-store](
 - What counts as "communication" for 2000h (any frame addressed to the node, as in the fw6 emulator, is assumed by the model; a bench
   measurement is needed).
 - The SDO timeout, read-back age, feedback age and plausibility limits (the values of the core's own tests, not owner values).
-- The wheel signs of `cfg->left_sign / right_sign` (1 and -1, bench).
-- The encoder counts per revolution (model assumption only; part B).
+- The wheel signs (`OAMR_WHEEL_LEFT_SIGN`, `OAMR_WHEEL_RIGHT_SIGN`, defaults 1 and -1) and the encoder counts per revolution (`OAMR_ENCODER_COUNTS_PER_REV`, no default): settings, measured at the first power-up with the wheels up (checklist item 27).
 
 ## 9. Findings for the owner
 
@@ -160,15 +161,17 @@ procedure for a person with a bench CAN tool: [zlac-manual-commissioning-store](
 
 ## 10. Core changes and the diff against the step 2.1 base
 
-Reason: the drive core cannot hold board-specific objects, and a board list must not be able to weaken the pinned table.
-Two commits, additive and opt-in, the pinned table and the 11 existing drive tests unchanged:
+Reason: the drive core cannot hold board-specific objects, and a board list must not be able to weaken the pinned table. Every change is additive and opt-in, the pinned
+table and the existing drive tests unchanged:
 
 - `oamr_zlac_config_t.extra_pins` / `n_extra_pins` (`zlac_backend.h`, `zlac_backend.c`): an entry replaces a PENDING entry of the table
   with the same index and sub-index, or is appended (at most 32 entries in all);
 - validation of the extra entries: a COMPARE entry has a valid size with expected value and mask that fit; a PENDING or REPORT entry
   holds no value (expected 0, mask 0, no write, size 0 or valid); an entry with the key of a pinned COMPARE entry, or listed twice, is
-  refused (INVALID).
+  refused (INVALID);
+- `oamr_zlac_config_t.readback_min_interval_us` (default 0, the behaviour of #95): the pause between read-back requests, section 9, 1;
+- `oamr_zlac_config_t.heartbeat_fallback` / `heartbeat_fallback_ms` (default off): for a drive that powers up with no heartbeat or a slow one, after the identity read of 1018h:01
+  confirmed the device, 1017h is written to the drive's RAM and the heartbeat must start within 3 periods (new phases `HB_WRITE`, `HB_WAIT`; new failure reasons `IDENTITY` and `HB_FALLBACK`).
 
-`git diff 64b5848 --stat -- firmware/drive_core firmware/common firmware/drive tests/host/common tests/host/drive`: five files, insertions
-only: `zlac_backend.h` (+12), `zlac_backend.c` (+46), `tests/host/drive/CMakeLists.txt` (+32), `tests/host/drive/test_zlac_extra_pins.c`
-(+400, new), `tests/host/drive/test_board_drive_cfg.c` (new, the board list against a simulated drive). `firmware/canopen` is unchanged.
+Part B changes **nothing** in the core directories: the supervisor and the host observer are a new portable module (`firmware/motion_safety`, host tests in `tests/host/motion`) and the glue is board code.
+The diff against the step 2.1 base is reported in the step's evidence document ([h723-phase2-2b-evidence.md](../../bringup/h723-phase2-2b-evidence.md)).
