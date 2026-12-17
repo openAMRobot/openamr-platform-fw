@@ -627,7 +627,8 @@ After A Watchdog Reset The Permit Is Denied Until Fresh Evidence
     Should Be True    ${boot_after} != ${boot_before}    the boot identity did not change with the reset
     Should Be True    (${boot_after} & 0xFFFF) != (${boot_before} & 0xFFFF)    the low 16 bits (the ones in the frame) did not change with the reset
     ${base_boot}=    Base Boot Id
-    Should Be Equal As Integers    ${boot_after}    ${base_boot}    the permit frame carries another boot_id than /base/status    ${seq}=    Lift Record    permit_seq
+    Should Be Equal As Integers    ${boot_after}    ${base_boot}    the permit frame carries another boot_id than /base/status
+    ${seq}=    Lift Record    permit_seq
     Should Be True    1 <= ${seq} <= 8    the sequence after the reset is ${seq}
     FOR    ${step}    IN RANGE    50
         Lift Record Should Be    permit    0
