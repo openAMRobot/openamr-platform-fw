@@ -151,6 +151,10 @@ static void update_record(uint64_t now_us)
   uint16_t bad_index = 0U;
   uint8_t bad_sub = 0U;
   uint32_t abort_code = 0U;
+  /* The object field is worked out here and stored once, at the end of its logic: a reader that looks at the record from outside (a debugger, the Renode
+   * tests, which stop the CPU between two instructions) must never see the read-back's own first mismatch for the length of the pass between a first
+   * store and the store that names the object that the board cannot correct. */
+  uint32_t first_bad = r->first_bad;
 
   r->polls++;
   if (started && oamr_zlac_backend_ops.read_state(&zlac, now_us, &st) == OAMR_STATUS_OK)
@@ -158,7 +162,7 @@ static void update_record(uint64_t now_us)
     r->readback = (uint32_t)st.readback;
     r->heartbeat_class = (uint32_t)st.heartbeat_class;
     r->nmt_state = st.nmt_state;
-    r->first_bad = ((uint32_t)st.readback_first_index << 8) | (uint32_t)st.readback_first_subindex;
+    first_bad = ((uint32_t)st.readback_first_index << 8) | (uint32_t)st.readback_first_subindex;
   }
   r->cfg_phase = (uint32_t)zlac.cfgseq.phase;
   r->fail_reason = zlac.cfgseq.fail_reason;
@@ -194,15 +198,16 @@ static void update_record(uint64_t now_us)
   }
   if (fault != 0U && (bad_index != 0U || bad_sub != 0U))
   {
-    r->first_bad = ((uint32_t)bad_index << 8) | (uint32_t)bad_sub;
+    first_bad = ((uint32_t)bad_index << 8) | (uint32_t)bad_sub;
     r->fail_abort_code = abort_code;
   }
   else if (fault != 0U && fault == r->fault_first && r->fault_first_object != 0U)
   {
     /* The fault goes on and the classification names no object this pass: the object of the first report stays named (the read-back's own first mismatch is another
      * object and would replace it). */
-    r->first_bad = r->fault_first_object;
+    first_bad = r->fault_first_object;
   }
+  r->first_bad = first_bad;
   r->sdo_requests = zlac.sdo_requests_sent;
   r->downloads_sent = zlac.cfgseq.downloads_sent;
   r->downloads_ok = zlac.cfgseq.downloads_ok;
@@ -251,7 +256,7 @@ static void update_record(uint64_t now_us)
   if (fault != 0U && r->fault_first == 0U)
   {
     r->fault_first = fault;
-    r->fault_first_object = r->first_bad;
+    r->fault_first_object = first_bad;
     r->fault_first_abort = r->fail_abort_code;
   }
   if (fault != 0U)

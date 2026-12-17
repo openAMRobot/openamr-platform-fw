@@ -71,6 +71,18 @@ Prepare Board
     ...    msg=board_can_stats_t has changed size: the tests read its fields by offset
     ${period}=    Evaluate    ${board['bms_poll_period_ms']} / 1000.0
     Set Suite Variable    ${P}    ${period}
+    ${scale}=    Time Scale Of The Model
+    Set Suite Variable    ${SCALE}    ${scale}
+
+Time Scale Of The Model
+    [Documentation]    Virtual milliseconds per millisecond of the firmware's own 64-bit clock. 1 for every image whose PLL has no fractional part. For the
+    ...    25 MHz image Renode's RCC model ignores FRACN (see oamr_boot.robot, Clock Tolerance Percent): the timers run at the model's 187.5 MHz while the
+    ...    firmware computed its 1 MHz clock for 191.999816 MHz, so its time runs slow by that ratio (2.4 %). The tests that compare the firmware's
+    ...    time with virtual time use this factor; the tests that compare two readings of the firmware's own clock do not need it.
+    ${pll}=    Set Variable    ${BOARD['pll1']}
+    IF    ${pll['fracn']} == 0    RETURN    ${1.0}
+    ${model_hz}=    Evaluate    ${BOARD['hse_hz']} / ${pll['divm']} * ${pll['divn']} / ${pll['divp']}
+    RETURN    ${{ ${BOARD['sysclk_actual_hz']} / ${model_hz} }}
 
 Create Board
     Reset Emulation
@@ -257,9 +269,9 @@ The Query Goes Out Every Poll Period
     Should Be True    ${count} >= 6    only ${count} queries in six poll periods
     ${first}=    Set Variable    ${times}[0]
     Should Be True    ${first} < 100    the first query came at ${first} ms
-    ${period_ms}=    Set Variable    ${BOARD['bms_poll_period_ms']}
+    ${period_ms}=    Evaluate    ${BOARD['bms_poll_period_ms']} * ${SCALE}
     FOR    ${k}    ${t}    IN ENUMERATE    @{times}
-        Should Be True    abs(${t} - ${first} - ${k} * ${period_ms}) <= 40    query ${k} at ${t} ms, the first at ${first} ms, the period ${period_ms} ms
+        Should Be True    abs(${t} - ${first} - ${k} * ${period_ms}) <= 40 * ${SCALE}    query ${k} at ${t} ms, the first at ${first} ms, the period ${period_ms} ms (virtual)
     END
     ${sent}=    Can Stat    can2_stats    tx_ok
     ${queries}=    Daly Value    QueriesReceived
