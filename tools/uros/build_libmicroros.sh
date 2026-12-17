@@ -12,7 +12,9 @@
 # Know-how from micro_ros_stm32cubemx_utils (jazzy): create_firmware_ws.sh generate_lib, the extra package, build_firmware.sh with a toolchain file and a colcon.meta, the
 # flattening of the include paths. What is pinned: the container image, micro_ros_setup, the interface package, the toolchain; the repositories that create_firmware_ws.sh itself
 # clones (the ROS 2 packages of the jazzy branch) are not pinned by upstream: built_packages records them, and CI keeps it as an artifact of the run.
-set -euo pipefail
+# No -u: the setup scripts of ROS 2 read variables that they do not set (AMENT_TRACE_SETUP_FILES).
+set -eo pipefail
+export PIP_BREAK_SYSTEM_PACKAGES=1
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
