@@ -91,6 +91,21 @@ add_compile_definitions(OAMR_ZLAC_COMM_LOSS_MS_BUILD=${OAMR_ZLAC_COMM_LOSS_MS}
                         OAMR_ZLAC_REGEN_3_DV_BUILD=${OAMR_ZLAC_REGEN_3_DV}
                         OAMR_ZLAC_REGEN_4_DV_BUILD=${OAMR_ZLAC_REGEN_4_DV})
 
+# Optional whole-number settings of Config/oamr_drive_config.h: empty = the default of the header (or "unset" where the header has no
+# default), otherwise the value is passed to the compiler as NAME_BUILD and range-checked there (#error).
+function(oamr_optional_setting name doc)
+    set(${name} "" CACHE STRING "${doc}")
+    if(NOT "${${name}}" STREQUAL "")
+        if(NOT "${${name}}" MATCHES "^-?[0-9]+$")
+            message(FATAL_ERROR "${name} must be a whole number, not '${${name}}'")
+        endif()
+        add_compile_definitions(${name}_BUILD=${${name}})
+    endif()
+endfunction()
+oamr_optional_setting(OAMR_WHEEL_LEFT_SIGN "Mounting sign of the left wheel, 1 or -1 (bench, TODO(Evans))")
+oamr_optional_setting(OAMR_WHEEL_RIGHT_SIGN "Mounting sign of the right wheel, 1 or -1 (bench, TODO(Evans))")
+oamr_optional_setting(OAMR_ENCODER_COUNTS_PER_REV "Counts of 6064h per wheel revolution (no default: measured wheels up, TODO(Evans))")
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 

@@ -42,6 +42,13 @@ static uint16_t ignore_write_index;
 static uint8_t ignore_write_sub;
 static uint16_t abort_write_index;
 static uint8_t abort_write_sub;
+static uint16_t size_index;   /* the drive states another data size for this object in its upload response */
+static uint8_t size_sub;
+static uint8_t size_stated;
+static uint16_t drop_index;   /* the drive acts on a request for this object and its reply is lost, drop_count times */
+static uint8_t drop_sub;
+static unsigned drop_count;
+static bool drop_downloads; /* the lost replies are those of downloads (else of uploads) */
 
 static od_entry_t *od_find(uint16_t index, uint8_t sub) {
   unsigned i;
@@ -107,8 +114,9 @@ static bool model_send(void *ctx, const oamr_co_frame_t *f) {
       answer.data[0] = 0x80u;
       put32(&answer.data[4], 0x06020000u);
     } else if (f->data[0] == 0x40u) {
-      answer.data[0] = (uint8_t)(0x43u | ((4u - e->size) << 2));
-      put32(&answer.data[4], e->value);
+      uint8_t stated = (index == size_index && sub == size_sub && size_stated != 0u) ? size_stated : (uint8_t)e->size;
+      answer.data[0] = (uint8_t)(0x43u | ((4u - stated) << 2));
+      put32(&answer.data[4], stated >= 4u ? e->value : (e->value & ((1u << (8u * stated)) - 1u)));
     } else if ((f->data[0] & 0xE3u) == 0x23u) {
       uint8_t size = (uint8_t)(4u - ((f->data[0] >> 2) & 3u));
       if (index == 0x2010u) {
@@ -130,6 +138,10 @@ static bool model_send(void *ctx, const oamr_co_frame_t *f) {
         }
         answer.data[0] = 0x60u;
       }
+    }
+    if (index == drop_index && sub == drop_sub && drop_count > 0u && have_answer && drop_downloads == ((f->data[0] & 0xE3u) == 0x23u)) {
+      drop_count--;
+      have_answer = false; /* the reply is lost on the bus */
     }
   }
   return true;
@@ -179,18 +191,19 @@ static void heartbeat(void) {
   (void)oamr_zlac_backend_on_frame(&zb, &hb, now);
 }
 
+/* The drive answers one millisecond after the request (an answer inside the late guard of a retry would be taken for the answer of the lost request). */
 static void run_ms(unsigned ms) {
   unsigned t;
   for (t = 0; t < ms; ++t) {
     now += 1000u;
-    if (!drive_silent && t % 100u == 0u) {
-      heartbeat();
-    }
-    (void)oamr_zlac_backend_ops.poll(&zb, now);
     if (have_answer) {
       have_answer = false;
       (void)oamr_zlac_backend_on_frame(&zb, &answer, now);
     }
+    if (!drive_silent && t % 100u == 0u) {
+      heartbeat();
+    }
+    (void)oamr_zlac_backend_ops.poll(&zb, now);
   }
 }
 
@@ -207,6 +220,13 @@ static void reset(void) {
   ignore_write_sub = 0;
   abort_write_index = 0;
   abort_write_sub = 0;
+  size_index = 0;
+  size_sub = 0;
+  size_stated = 0;
+  drop_index = 0;
+  drop_sub = 0;
+  drop_count = 0;
+  drop_downloads = false;
   now = 1000u;
   od_drive();
 }
@@ -452,6 +472,127 @@ static void test_a_restart_of_the_drive_after_the_configuration_is_a_named_fault
   CHECK(downloads_2010 == 0u && downloads_6040 == 0u);
 }
 
+static void test_a_wrong_data_size_is_a_named_fault_before_any_write(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+
+  /* An object the board would write (2000h): the drive states 4 bytes instead of 2. */
+  reset();
+  size_index = 0x2000u;
+  size_sub = 0u;
+  size_stated = 4u;
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_FAILED);
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_SIZE_MISMATCH && index == 0x2000u && sub == 0u);
+  CHECK(count_downloads_of(0x2000u) == 0u); /* a size that is not the object's is no reason to write it */
+  CHECK(zb.cfgseq.nmt_start_sent == 0u);
+  /* A read-only object (the J3 object) with a size of 1 byte. */
+  reset();
+  size_index = 0x2030u;
+  size_sub = 7u;
+  size_stated = 1u;
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_FAILED);
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_SIZE_MISMATCH && index == 0x2030u && sub == 7u);
+  CHECK(downloads_2010 == 0u && downloads_6040 == 0u);
+}
+
+static void test_a_size_that_changes_after_the_configuration_is_a_fault(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+  unsigned t;
+
+  reset();
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_NONE);
+  size_index = 0x2026u;
+  size_sub = 5u;
+  size_stated = 4u;
+  for (t = 0; t < 2000u && fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_NONE; t += 10u) {
+    run_ms(10u);
+  }
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_SIZE_MISMATCH && index == 0x2026u && sub == 5u);
+}
+
+static void test_a_lost_reply_is_recovered_by_a_retry(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+  unsigned t;
+  bool fault_seen = false;
+
+  /* A read: the reply of 2030h:07 is lost once. */
+  reset();
+  drop_index = 0x2030u;
+  drop_sub = 7u;
+  drop_count = 1u;
+  start();
+  for (t = 0; t < 20000u && zb.cfgseq.phase != OAMR_ZLAC_CFG_OPERATIONAL; t += 10u) {
+    run_ms(10u);
+    if (fault_now(&index, &sub, &abort_code) != BOARD_DRIVE_FAULT_NONE) {
+      fault_seen = true;
+    }
+  }
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  CHECK(!fault_seen);
+  CHECK(drop_count == 0u);
+  CHECK(oamr_co_upl_counters(&zb.sched, 0u) != NULL);
+  /* A write: the reply of the write of 2000h is lost once; the write is repeated and read back. */
+  reset();
+  drop_index = 0x2000u;
+  drop_sub = 0u;
+  drop_count = 1u;
+  drop_downloads = true;
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_OPERATIONAL);
+  CHECK(od_find(0x2000u, 0u)->value == OAMR_ZLAC_COMM_LOSS_MS);
+  CHECK(count_downloads_of(0x2000u) == 2u); /* sent twice: the first reply was lost */
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_NONE);
+}
+
+static void test_three_lost_replies_are_a_fault(void) {
+  uint16_t index = 0;
+  uint8_t sub = 0;
+  uint32_t abort_code = 0;
+  unsigned t;
+  bool timeout_seen = false;
+
+  /* A read: three attempts (the request and two retries) all lost: the read-back names the timeout and the object; the next pass reads it again. */
+  reset();
+  drop_index = 0x2030u;
+  drop_sub = 7u;
+  drop_count = 3u;
+  start();
+  for (t = 0; t < 20000u && zb.cfgseq.phase != OAMR_ZLAC_CFG_OPERATIONAL; t += 10u) {
+    run_ms(10u);
+    if (fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_SDO_TIMEOUT && index == 0x2030u && sub == 7u) {
+      timeout_seen = true;
+    }
+  }
+  CHECK(timeout_seen);
+  CHECK(drop_count == 0u);
+  /* A write: three attempts lost: the configuration fails with the timeout of that object, and stays failed. */
+  reset();
+  drop_index = 0x2000u;
+  drop_sub = 0u;
+  drop_count = 3u;
+  drop_downloads = true;
+  start();
+  run_until_done(20000u);
+  CHECK(zb.cfgseq.phase == OAMR_ZLAC_CFG_FAILED);
+  CHECK(zb.cfgseq.fail_reason == OAMR_ZLAC_CFG_FAIL_TIMEOUT);
+  CHECK(fault_now(&index, &sub, &abort_code) == BOARD_DRIVE_FAULT_SDO_TIMEOUT && index == 0x2000u);
+  CHECK(count_downloads_of(0x2000u) == 3u);
+  CHECK(zb.cfgseq.nmt_start_sent == 0u);
+}
+
 static oamr_co_frame_t sdo_down(uint16_t index, uint8_t sub, uint8_t cs) {
   oamr_co_frame_t f;
   (void)memset(&f, 0, sizeof(f));
@@ -577,6 +718,10 @@ int main(void) {
   RUN(test_a_lost_heartbeat_is_named_after_three_periods);
   RUN(test_a_slow_heartbeat_before_the_configuration_is_not_a_lost_drive);
   RUN(test_a_restart_of_the_drive_after_the_configuration_is_a_named_fault);
+  RUN(test_a_wrong_data_size_is_a_named_fault_before_any_write);
+  RUN(test_a_size_that_changes_after_the_configuration_is_a_fault);
+  RUN(test_a_lost_reply_is_recovered_by_a_retry);
+  RUN(test_three_lost_replies_are_a_fault);
   RUN(test_the_frame_guard);
   RUN(test_the_parameters_are_the_named_ones);
   return TEST_END();

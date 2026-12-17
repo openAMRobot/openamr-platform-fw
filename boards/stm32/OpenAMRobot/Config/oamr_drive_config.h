@@ -39,9 +39,9 @@
 #endif
 #define OAMR_ZLAC_COMM_LOSS_MS ((uint32_t)OAMR_ZLAC_COMM_LOSS_MS_VALUE)
 
-/* 2027h:03 and 2027h:04, the regen (brake-resistor) thresholds, in 0.1 V: the trial values 286 and 282 (28.6 V and 28.2 V)
- * are Alex's proposal, public ID H-06b; the FINAL values are Evans's to set. Which of the two is the switch-on and which the
- * switch-off threshold is TODO(Evans). CMake cache variables OAMR_ZLAC_REGEN_3_DV and OAMR_ZLAC_REGEN_4_DV, passed as
+/* 2027h:03 and 2027h:04, the regen (brake-resistor) thresholds, in 0.1 V: 2027h:03 is the switch-ON (opening) threshold, 2027h:04
+ * the switch-OFF (closing) threshold (owner, 17 Dec). The trial values 286 and 282 (28.6 V and 28.2 V) are Alex's proposal, public ID
+ * H-06b (an earlier ruling had 310 and 300, 31.0 and 30.0 V); the FINAL values are Evans's to set. CMake cache variables OAMR_ZLAC_REGEN_3_DV and OAMR_ZLAC_REGEN_4_DV, passed as
  * OAMR_ZLAC_REGEN_3_DV_BUILD and _4_DV_BUILD. The range below is TODO(Evans): the limits of 2027h are in the ZLAC V4.2
  * object description, which is not public; 200 to 500 (20.0 to 50.0 V) only catches a value in the wrong unit (volts, or
  * millivolts). They are written to the drive's RAM at every boot and read back; a mismatch or an abort stays disabled with a
@@ -71,7 +71,7 @@
 
 /* ---- Heartbeat and timing ------------------------------------------------------------------------------------------ */
 
-/* 1017h, the drive's heartbeat producer time, ms: D-24 proposes 100 ms. The consumer declares the drive lost after 3 missed
+/* 1017h, the drive's heartbeat producer time: milliseconds, UNSIGNED16 (CiA 301, object 1017h; a fact, not an assumption). D-24 proposes 100 ms. The consumer declares the drive lost after 3 missed
  * periods (owner, 17 Dec): 3 x 100 ms = 300 ms, the timeout that D-24 proposes. */
 #define OAMR_ZLAC_HEARTBEAT_PERIOD_MS UINT32_C(100)
 #define OAMR_ZLAC_HEARTBEAT_MISSED_LIMIT UINT32_C(3)
@@ -81,6 +81,12 @@
  * 50 ms (no retry), a read older than 5 s is "unverified", a feedback sample older than 3 x 20 ms (the proposal of the core)
  * is stale, a feedback above 1100 r/min is implausible (the proposal of the core; the vendor limit of 60FFh is 1000). */
 #define OAMR_ZLAC_SDO_TIMEOUT_US UINT32_C(50000)
+/* Owner, 17 Dec: an SDO request waits 50 ms and is repeated twice (three attempts in all) before it counts as lost. The late guard is the time
+ * after a repeat in which an answer is taken for the answer of the lost request and ignored (an expedited answer has no transaction number):
+ * it has to be shorter than the drive's fastest answer. TODO(Evans): measure the drive's answer time (first power-up item 25); 500 us is a
+ * proposal. */
+#define OAMR_ZLAC_SDO_RETRIES UINT8_C(2)
+#define OAMR_ZLAC_SDO_LATE_GUARD_US UINT32_C(500)
 /* Pause between two read-back requests (owner, 17 Dec: 10 ms). The poll of the core has no pause of its own: it would run at the speed of the
  * drive's answers and, with the answers of the model (one per millisecond), take 44 to 54 % of the 500 kbit/s bus. 10 ms is 100 requests per
  * second, 22 to 27 kbit/s, 4.4 to 5.4 %; one pass over the 28 objects takes 280 ms. */
@@ -107,6 +113,38 @@
 #define OAMR_ZLAC_RULINGS_APPROVED 0
 /* 2026h:05, the given speed resolution: D-24 requires it to read 1 before any speed arithmetic. */
 #define OAMR_ZLAC_SPEED_RESOLUTION_EXPECTED UINT32_C(1)
+
+/* ---- Wheels ---------------------------------------------------------------------------------------------------------- */
+
+/* Mounting signs of the two wheels (+1: the drive's positive direction rolls the robot forward) and the encoder counts per wheel
+ * revolution of 6064h. Settings measured at the first power-up with the wheels off the ground (first power-up checklist): the signs
+ * below are the presets of the fw6 work (left +1, right -1, mirrored motor), not measurements; the counts per revolution has NO default (0 =
+ * unset): the odometry and the enable refuse until it is set. CMake cache variables OAMR_WHEEL_LEFT_SIGN, OAMR_WHEEL_RIGHT_SIGN and
+ * OAMR_ENCODER_COUNTS_PER_REV. */
+#ifdef OAMR_WHEEL_LEFT_SIGN_BUILD
+#define OAMR_WHEEL_LEFT_SIGN_VALUE OAMR_WHEEL_LEFT_SIGN_BUILD
+#else
+#define OAMR_WHEEL_LEFT_SIGN_VALUE 1 /* TODO(Evans): bench */
+#endif
+#ifdef OAMR_WHEEL_RIGHT_SIGN_BUILD
+#define OAMR_WHEEL_RIGHT_SIGN_VALUE OAMR_WHEEL_RIGHT_SIGN_BUILD
+#else
+#define OAMR_WHEEL_RIGHT_SIGN_VALUE (-1) /* TODO(Evans): bench */
+#endif
+#if (OAMR_WHEEL_LEFT_SIGN_VALUE != 1 && OAMR_WHEEL_LEFT_SIGN_VALUE != -1) || (OAMR_WHEEL_RIGHT_SIGN_VALUE != 1 && OAMR_WHEEL_RIGHT_SIGN_VALUE != -1)
+#error "OAMR_WHEEL_LEFT_SIGN and OAMR_WHEEL_RIGHT_SIGN must be 1 or -1"
+#endif
+#define OAMR_WHEEL_LEFT_SIGN ((int8_t)OAMR_WHEEL_LEFT_SIGN_VALUE)
+#define OAMR_WHEEL_RIGHT_SIGN ((int8_t)OAMR_WHEEL_RIGHT_SIGN_VALUE)
+#ifdef OAMR_ENCODER_COUNTS_PER_REV_BUILD
+#define OAMR_ENCODER_COUNTS_PER_REV_VALUE OAMR_ENCODER_COUNTS_PER_REV_BUILD
+#else
+#define OAMR_ENCODER_COUNTS_PER_REV_VALUE 0 /* unset: TODO(Evans), measured wheels up */
+#endif
+#if OAMR_ENCODER_COUNTS_PER_REV_VALUE < 0 || OAMR_ENCODER_COUNTS_PER_REV_VALUE > 1048576
+#error "OAMR_ENCODER_COUNTS_PER_REV must be 0 (unset) or 1 to 1048576"
+#endif
+#define OAMR_ENCODER_COUNTS_PER_REV ((uint32_t)OAMR_ENCODER_COUNTS_PER_REV_VALUE)
 
 /* ---- CAN1 port ------------------------------------------------------------------------------------------------------ */
 

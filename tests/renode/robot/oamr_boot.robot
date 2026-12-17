@@ -84,13 +84,16 @@ ${DEB_HIGH}                 2
 
 # board_drive_record_t (App/Inc/board_drive.h) as board_drive.c holds the boot record of the ZLAC drive path in the symbol
 # board_drive_record: 32 words of 32 bits, 128 bytes; the offset of each field is 4 x its position in the struct.
-${DRIVE_RECORD_SIZE}    128
+${DRIVE_RECORD_SIZE}    160
 &{DRIVE_AT}             magic=0    version=4    node_id=8    comm_loss_ms=12    heartbeat_period_ms=16    regen_3_dv=20    regen_4_dv=24
 ...                     rulings_approved=28    state=32    fault=36    fault_first=40    cfg_phase=44    readback=48    first_bad=52
 ...                     fail_reason=56    fail_abort_code=60    fail_read_value=64    heartbeat_class=68    nmt_state=72
 ...                     sdo_requests=76    downloads_sent=80    downloads_ok=84    verify_ok=88    nmt_start_sent=92    nmt_preop_sent=96
 ...                     frames_sent=100    tx_blocked=104    tx_store_2010h=108    tx_controlword=112    enable_refused=116    polls=120
-...                     fault_events=124
+...                     fault_events=124    fault_first_object=128    fault_first_abort=132    sdo_timeouts=136    sdo_retries=140
+...                     readback_cycles=144    fault_count=148
+# board_drive_readback_t (App/Inc/board_drive.h), 32 entries of six words: key, expected, value, size, result, abort code.
+${READBACK_ENTRIES}     32
 # board_can_stats_t (App/Inc/board_can.h) in the symbol can1_stats: started 0, rx_frames 4, rx_queued 8, rx_dropped 12, rx_rejected 16,
 # tx_ok 20, tx_full 24, tx_error 28, bus_off 32, error_passive 36, tx_error_counter 40, rx_error_counter 44; 48 bytes.
 ${CAN_STATS_SIZE}       48
@@ -109,6 +112,7 @@ ${FAULT_HEARTBEAT_LOST}    10
 ${FAULT_DRIVE_RESTARTED}    13
 ${FAULT_HB_FALLBACK}    14
 ${FAULT_IDENTITY}       15
+${FAULT_SIZE_MISMATCH}  16
 # SDO request identifier to node 1 (0x600 + 1), upload request command byte.
 ${SDO_REQUEST_ID}       ${0x601}
 ${SDO_UPLOAD}           ${0x40}
@@ -389,6 +393,10 @@ A Wrong Value Is Refused
     Drive Record Should Be    nmt_start_sent    0
     ${kept}=    Zlac Object    ${index}    ${sub}
     Should Be Equal As Integers    ${kept}    ${bad}    the board wrote to an object that it only reads back
+    ${table}=    Readback Table
+    ${entry}=    Evaluate    $table[(${index} << 8) | ${sub}]
+    Should Be Equal As Integers    ${entry}[1]    ${bad}    the table does not show the value the drive answered
+    Should Be Equal As Integers    ${entry}[3]    2    the table does not show a mismatch
     ${log}=    Execute Command    zlac SdoLog
     Should Not Contain    ${log}    W${{ '%X.%d' % (${index}, ${sub}) }}=
     ${starts}=    Zlac Value    NmtStarts
@@ -474,6 +482,36 @@ Zlac Cia402 State Should Be
     [Arguments]    ${expected}
     ${state}=    Zlac Value    Cia402State
     Should Be Equal As Integers    ${state}    ${expected}
+
+Readback Table
+    [Documentation]    What the drive answered for every object of the read-back table (the symbol board_drive_readback): a dictionary key (index << 8 | sub-index) -> [expected, value, size, result, abort code].
+    ${count_address}=    Symbol Address    board_drive_readback_count
+    ${count}=    Read Word    ${count_address}
+    ${base}=    Symbol Address    board_drive_readback
+    ${out}=    Execute Command    sysbus ReadBytes ${base} ${{ 24 * ${count} }}
+    ${raw}=    Evaluate    bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', $out))    modules=re
+    ${words}=    Evaluate    list(struct.unpack('<%dI' % ($count * 6), $raw))    modules=struct
+    ${table}=    Evaluate    dict((w[0], list(w[1:])) for w in zip(*[iter($words)] * 6))
+    RETURN    ${table}
+
+A Wrong Size Is Refused
+    [Arguments]    ${index}    ${sub}    ${size}
+    Create Board
+    Execute Command    zlac SetObjectSize ${index} ${sub} ${size}
+    Run To Main Loop
+    Run For    3.0
+    ${key}=    Evaluate    (${index} << 8) | ${sub}
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SIZE_MISMATCH}
+    Drive Record Should Be    first_bad    ${key}
+    Drive Record Should Be    nmt_start_sent    0
+    ${table}=    Readback Table
+    Should Be Equal As Integers    ${table}[${key}][2]    ${size}    the table does not show the size the drive stated
+    Should Be Equal As Integers    ${table}[${key}][3]    3    the table does not show a size mismatch
+    ${log}=    Execute Command    zlac SdoLog
+    Should Not Contain    ${log}    W${{ '%X.%d' % (${index}, ${sub}) }}=    a size that is not the object's is no reason to write it
+    ${store}=    Zlac Value    Writes2010
+    Should Be Equal As Integers    ${store}    0
 
 *** Test Cases ***
 Release Image Reaches The Main Loop At The Right Clock
@@ -613,7 +651,7 @@ The Drive Boot Record Holds The Settings In Use
     ...    not reach the image fails here.
     Run To Main Loop
     Drive Record Should Be    magic    ${0x5A4C4143}
-    Drive Record Should Be    version    1
+    Drive Record Should Be    version    2
     Drive Record Should Be    node_id    ${BOARD['zlac_node_id']}
     Drive Record Should Be    comm_loss_ms    ${BOARD['zlac_comm_loss_ms']}
     Drive Record Should Be    heartbeat_period_ms    ${BOARD['zlac_heartbeat_period_ms']}
@@ -638,8 +676,7 @@ A Drive That Does Not Answer Is Named And Never Enabled
     ...    configured, a fault, and part B's enable not built). The ZLAC model is silenced (a drive that is off).
     Execute Command    zlac Silence true
     Run To Main Loop
-    Run For    3.0
-    Drive Record Should Be    state    ${STATE_FAULT}
+    Run Until Drive State    ${STATE_FAULT}    10.0
     Drive Record Should Be    fault    ${FAULT_SDO_TIMEOUT}
     Drive Record Should Be    fault_first    ${FAULT_SDO_TIMEOUT}
     ${bad}=    Drive Record    first_bad
@@ -897,6 +934,84 @@ A Drive That Restarts After The Configuration Is A Named Fault
     Should Be Equal As Integers    ${starts}    ${starts_before}
     ${cw}=    Zlac Value    ControlwordWrites
     Should Be Equal As Integers    ${cw}    0
+
+The Read-Back Table Holds What The Drive Answered For Every Object
+    [Documentation]    The symbol board_drive_readback holds, for each of the 28 objects of the read-back table, the key, the expected value, the value read, the size the drive
+    ...    stated (the expedited upload answer: the e, s and n bits of the command specifier) and the result: this is what the first power-up records in the evidence document.
+    Boot To Configured
+    ${table}=    Readback Table
+    Should Be Equal As Integers    ${{ len(${table}) }}    28
+    # [expected, value, size, result (1 match, 6 reported), abort]
+    Should Be Equal    ${table}[${0x200000}]    ${{ [${BOARD['zlac_comm_loss_ms']}, ${BOARD['zlac_comm_loss_ms']}, 2, 1, 0] }}
+    Should Be Equal    ${table}[${0x202703}]    ${{ [${BOARD['zlac_regen_3_dv']}, ${BOARD['zlac_regen_3_dv']}, 2, 1, 0] }}
+    Should Be Equal    ${table}[${0x202704}]    ${{ [${BOARD['zlac_regen_4_dv']}, ${BOARD['zlac_regen_4_dv']}, 2, 1, 0] }}
+    Should Be Equal    ${table}[${0x101801}]    ${{ [256, 256, 4, 1, 0] }}
+    ${pair}=    Evaluate    $table[0x604100][2:4]
+    Should Be Equal    ${pair}    ${{ [2, 1] }}
+    ${pair}=    Evaluate    $table[0x202606][2:4]
+    Should Be Equal    ${pair}    ${{ [2, 6] }}
+    ${not_matching}=    Evaluate    ['%06X' % k for k, v in $table.items() if v[3] not in (1, 6)]
+    Should Be Empty    ${not_matching}    these objects do not match: ${not_matching}
+
+A Wrong Data Size Is A Named Fault Before Any Write
+    [Documentation]    The size that the drive states in the answer of an expedited upload is checked on every read-back (CiA 301). An object that comes back with another size
+    ...    is the fault "size mismatch" naming it, and the table shows the size stated. A size that is not the object's is no reason to write it (2000h is written otherwise).
+    [Template]    A Wrong Size Is Refused
+    0x2030    7    1
+    0x2000    0    4
+    0x2026    5    1
+
+A Lost Reply Of A Read Is Retried
+    [Documentation]    One lost reply (the request is acted on, its answer never arrives) is repeated after the 50 ms timeout and the boot goes on: no fault at any time, one timeout and one retry counted.
+    Execute Command    zlac LoseReadReplies 0x2030 7 1
+    Boot To Configured
+    Drive Record Should Be    fault_first    0
+    Drive Record Should Be    fault_count    0
+    ${timeouts}=    Drive Record    sdo_timeouts
+    ${retries}=    Drive Record    sdo_retries
+    Should Be Equal As Integers    ${timeouts}    1
+    Should Be Equal As Integers    ${retries}    1
+
+A Lost Reply Of A Write Is Retried
+    [Documentation]    The reply to the write of 2000h is lost once: the write is repeated (the model got it twice), read back, and the boot reaches configured with no fault.
+    Execute Command    zlac LoseWriteReplies 0x2000 0 1
+    Boot To Configured
+    Drive Record Should Be    fault_first    0
+    ${log}=    Execute Command    zlac SdoLog
+    ${hex}=    Evaluate    '%X' % ${BOARD['zlac_comm_loss_ms']}
+    ${count}=    Evaluate    $log.count('W2000.0=' + $hex + ';')
+    Should Be Equal As Integers    ${count}    2
+    ${kept}=    Zlac Object    0x2000    0
+    Should Be Equal As Integers    ${kept}    ${BOARD['zlac_comm_loss_ms']}
+
+Three Lost Replies Of A Read Are A Fault
+    [Documentation]    The request and its two retries are all lost (three attempts of 50 ms): the read-back names the timeout and the object (the first fault stays in the record
+    ...    with its object), three timeouts and two retries are counted; the next pass reads the object again and the boot goes on to configured.
+    Execute Command    zlac LoseReadReplies 0x2030 7 3
+    Run To Main Loop
+    Run Until Drive State    ${STATE_CONFIGURED}    10.0
+    Drive Record Should Be    fault_first    ${FAULT_SDO_TIMEOUT}
+    Drive Record Should Be    fault_first_object    ${0x203007}
+    Drive Record Should Be    fault_first_abort    0
+    ${timeouts}=    Drive Record    sdo_timeouts
+    Should Be Equal As Integers    ${timeouts}    3
+    ${retries}=    Drive Record    sdo_retries
+    Should Be Equal As Integers    ${retries}    2
+    Drive Record Should Be    fault    0
+    Drive Record Should Be    nmt_start_sent    1
+
+Three Lost Replies Of A Write Are A Fault
+    [Documentation]    The write of 2000h is sent three times and its reply is lost each time: the configuration fails with the timeout of that object and stays failed, the drive is not started.
+    Execute Command    zlac LoseWriteReplies 0x2000 0 3
+    Run To Main Loop
+    Run For    3.0
+    Drive Record Should Be    state    ${STATE_FAULT}
+    Drive Record Should Be    fault    ${FAULT_SDO_TIMEOUT}
+    Drive Record Should Be    first_bad    ${0x200000}
+    Drive Record Should Be    nmt_start_sent    0
+    ${log}=    Execute Command    zlac SdoLog
+    ${count}=    Evaluate    $log.count('W2000.0=')
+    Should Be Equal As Integers    ${count}    3
 
 The Read-Back Poll Is Paced
     [Documentation]    The core's read-back poll has no pause of its own (it ran at about 1000 requests per second against the model, 44 to 54 percent of the

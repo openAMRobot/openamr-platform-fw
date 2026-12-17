@@ -20,7 +20,7 @@ static const oamr_zlac_pin_t extra[] = {
     {0x2000u, 0x00u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_COMM_LOSS_MS, OAMR_ZLAC_PIN_COMPARE, "comm_loss_ms",
      "owner: 2000h set to 200 to 300 ms, default 250; D-24 (platform-fw #68)", true},
     {0x1017u, 0x00u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_HEARTBEAT_PERIOD_MS, OAMR_ZLAC_PIN_COMPARE, "heartbeat_ms",
-     "D-24 (platform-fw #68) proposes 100 ms, routine V1.07 p.27", true},
+     "milliseconds, U16 (CiA 301); D-24 (platform-fw #68) proposes 100 ms, routine V1.07 p.27", true},
     {0x6041u, 0x00u, OAMR_ZLAC_OBJECT_SIZE, 0u, 0u, OAMR_ZLAC_PIN_COMPARE, "statusword_width",
      "width only: U16 in routine V1.07 p.41, V4.2 unconfirmed (TODO(Evans))", false},
     {0x2026u, 0x05u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_SPEED_RESOLUTION_EXPECTED, OAMR_ZLAC_PIN_COMPARE,
@@ -32,9 +32,9 @@ static const oamr_zlac_pin_t extra[] = {
     {0x2030u, 0x02u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_X0_FUNCTION_EXPECTED, OAMR_ZLAC_PIN_COMPARE, "x0_function",
      "PLACEHOLDER, TODO(Evans): X0 function (9 = emergency stop), routine V1.07 p.38", false},
     {0x2027u, 0x03u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_REGEN_3_DV, OAMR_ZLAC_PIN_COMPARE, "regen_3_dv",
-     "regen threshold, 0.1 V: trial 286, Alex's proposal H-06b, final value Evans's; CMake OAMR_ZLAC_REGEN_3_DV", true},
+     "switch-on (opening) regen threshold, 0.1 V: trial 286, H-06b, final value Evans's; CMake OAMR_ZLAC_REGEN_3_DV", true},
     {0x2027u, 0x04u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_REGEN_4_DV, OAMR_ZLAC_PIN_COMPARE, "regen_4_dv",
-     "regen threshold, 0.1 V: trial 282, Alex's proposal H-06b, final value Evans's; CMake OAMR_ZLAC_REGEN_4_DV", true},
+     "switch-off (closing) regen threshold, 0.1 V: trial 282, H-06b, final value Evans's; CMake OAMR_ZLAC_REGEN_4_DV", true},
     {0x2030u, 0x07u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_J3_FUNCTION_7_EXPECTED, OAMR_ZLAC_PIN_COMPARE,
      "j3_function_7", "PLACEHOLDER, TODO(Evans): configures the J3 brake output; the ZLAC documents contradict each other", false},
     {0x2030u, 0x08u, OAMR_ZLAC_OBJECT_SIZE, EXPECT_MASK, OAMR_ZLAC_J3_FUNCTION_8_EXPECTED, OAMR_ZLAC_PIN_COMPARE,
@@ -55,13 +55,14 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
 {
   (void)memset(cfg, 0, sizeof(*cfg));
   cfg->node_id = OAMR_ZLAC_NODE_ID;
-  cfg->left_sign = 1;   /* TODO(Evans): bench */
-  cfg->right_sign = -1; /* TODO(Evans): bench (mirrored motor, likely -1) */
+  cfg->left_sign = OAMR_WHEEL_LEFT_SIGN;   /* TODO(Evans): bench */
+  cfg->right_sign = OAMR_WHEEL_RIGHT_SIGN; /* TODO(Evans): bench */
   cfg->units.target_divisor = OAMR_ZLAC_SPEED_RESOLUTION_EXPECTED; /* 2026h:05 reads 1 (compared at boot) */
   cfg->units.feedback_divisor = 10u;                               /* 606Ch is 0.1 r/min */
   cfg->units.max_target_rpm = OAMR_ZLAC_MAX_TARGET_RPM;
   cfg->sdo_timeout_us = OAMR_ZLAC_SDO_TIMEOUT_US;
-  cfg->sdo_retries = 0u;
+  cfg->sdo_retries = OAMR_ZLAC_SDO_RETRIES;
+  cfg->sdo_late_guard_us = OAMR_ZLAC_SDO_LATE_GUARD_US;
   cfg->readback_min_interval_us = OAMR_ZLAC_READBACK_PAUSE_US;
   cfg->readback_max_age_us = OAMR_ZLAC_READBACK_MAX_AGE_US;
   cfg->heartbeat_timeout_us = OAMR_ZLAC_HEARTBEAT_TIMEOUT_US;
@@ -149,7 +150,20 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
     case OAMR_ZLAC_CFG_FAIL_TIMEOUT:
       return BOARD_DRIVE_FAULT_SDO_TIMEOUT;
     case OAMR_ZLAC_CFG_FAIL_NOT_WRITABLE:
+    {
+      /* An object without an owner value differs, or the drive stated another data size than the expected one (CiA 301 expedited upload:
+       * the e, s and n bits of the command specifier): the size is checked on every read-back. */
+      uint8_t i;
+      for (i = 0u; i < b->n_pins; ++i)
+      {
+        if (b->pins[i].index == c->fail_index && b->pins[i].subindex == c->fail_subindex &&
+            b->pin_reports[i].result == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH)
+        {
+          return BOARD_DRIVE_FAULT_SIZE_MISMATCH;
+        }
+      }
       return BOARD_DRIVE_FAULT_READBACK_MISMATCH;
+    }
     case OAMR_ZLAC_CFG_FAIL_VERIFY:
       return BOARD_DRIVE_FAULT_VERIFY;
     case OAMR_ZLAC_CFG_FAIL_START_CONFIRM:
@@ -195,6 +209,44 @@ board_drive_fault_t board_drive_classify_fault(const oamr_zlac_backend_t *b, boo
   if (configured_once && b->hb.seen && b->hb_class == OAMR_CO_HB_LOST)
   {
     return BOARD_DRIVE_FAULT_HEARTBEAT_LOST;
+  }
+  /* After the configuration the read-back goes on: an object that now differs, or states another size, is a fault. */
+  if (configured_once && b->readback == OAMR_DRIVE_READBACK_MISMATCH && b->first_bad < b->n_pins)
+  {
+    *first_index = b->pins[b->first_bad].index;
+    *first_sub = b->pins[b->first_bad].subindex;
+    return (b->pin_reports[b->first_bad].result == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH) ? BOARD_DRIVE_FAULT_SIZE_MISMATCH
+                                                                                       : BOARD_DRIVE_FAULT_READBACK_MISMATCH;
+  }
+  /* A full read-back cycle is complete and an object could not be read: aborted by the drive (the abort code is in the pin report) or not answered
+   * after the request and its retries. This is named whatever the aggregate state of the read-back is (a mismatch elsewhere does not hide it). */
+  if (b->sched.cycles > 0u)
+  {
+    uint8_t i;
+
+    for (i = 0u; i < b->n_pins; ++i)
+    {
+      if (b->pin_reports[i].result == OAMR_ZLAC_PIN_RESULT_UNVERIFIED)
+      {
+        *first_index = b->pins[i].index;
+        *first_sub = b->pins[i].subindex;
+        *abort_code = b->pin_reports[i].abort_code;
+        return (*abort_code != 0u) ? BOARD_DRIVE_FAULT_SDO_ABORT : BOARD_DRIVE_FAULT_SDO_TIMEOUT;
+      }
+    }
+  }
+  /* A drive that has not been heard yet is not "lost": the unanswered requests above name that case. */
+  if (configured_once && b->hb.seen && b->hb_class == OAMR_CO_HB_LOST)
+  {
+    return BOARD_DRIVE_FAULT_HEARTBEAT_LOST;
+  }
+  /* After the configuration the read-back goes on: an object that now differs, or states another size, is a fault. */
+  if (configured_once && b->readback == OAMR_DRIVE_READBACK_MISMATCH && b->first_bad < b->n_pins)
+  {
+    *first_index = b->pins[b->first_bad].index;
+    *first_sub = b->pins[b->first_bad].subindex;
+    return (b->pin_reports[b->first_bad].result == OAMR_ZLAC_PIN_RESULT_SIZE_MISMATCH) ? BOARD_DRIVE_FAULT_SIZE_MISMATCH
+                                                                                       : BOARD_DRIVE_FAULT_READBACK_MISMATCH;
   }
   /* A full read-back cycle is complete and an object could not be read: aborted by the drive, or no answer. */
   if (b->readback == OAMR_DRIVE_READBACK_UNVERIFIED && b->first_bad < b->n_pins)

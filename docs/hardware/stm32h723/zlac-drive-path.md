@@ -47,14 +47,14 @@ drive's non-volatile memory. "Assumption" means the value is not in a public doc
 | 1A01h:00, :01, :02 and 1801h:05 | 1, 4, 4, 2 | read, compared, written | 2; 606C0120h; 606C0220h; 20 ms | the same |
 | 1A02h:00, :01 and 1802h:05 | 1, 4, 2 | read, compared, written | 1; 60410010h; 20 ms | the same |
 | 2000h:00 communication power-down | 2 (assumption) | read, compared, **written** | 250 ms (build setting, 200 to 300) | owner: 200 to 300 ms; D-24 proposes 250 |
-| 1017h:00 heartbeat producer | 2 (assumption) | read, compared, **written** | 100 ms | D-24; unit ms assumed (routine V1.07 p.27) |
+| 1017h:00 heartbeat producer | 2 (CiA 301: UNSIGNED16) | read, compared, **written** | 100 ms | D-24; the unit is milliseconds and the type UNSIGNED16 (CiA 301, object 1017h: a fact) |
 | 6041h:00 statusword | 2 (assumption) | read, width only | any | routine V1.07 p.41 (U16), V4.2 unconfirmed |
 | 2026h:05 speed resolution | 2 (assumption) | read, compared | 1 | D-24: must read 1 before any speed arithmetic; sub-index :05 or :06 is an open contradiction |
 | 2026h:06 | - | read, reported | - | p.36 calls :06 the velocity overshoot, the revision list the resolution |
 | 2026h:03 I/O emergency stop mode | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans) |
 | 2030h:02 X0 function | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans): 9 = emergency stop in routine V1.07 p.38 |
-| 2027h:03 regen threshold | 2 (assumption) | read, compared, **written** | 286 (0.1 V; build setting, 200 to 500) | H-06b trial value; the final value is Evans's |
-| 2027h:04 regen threshold | 2 (assumption) | read, compared, **written** | 282 (0.1 V; build setting, 200 to 500) | H-06b trial value; which of :03/:04 is on or off is TODO(Evans) |
+| 2027h:03 regen threshold, **switch-on (opening)** | 2 (assumption) | read, compared, **written** | 286 (0.1 V; build setting, 200 to 500) | H-06b trial value (an earlier ruling had 310); the final value is Evans's |
+| 2027h:04 regen threshold, **switch-off (closing)** | 2 (assumption) | read, compared, **written** | 282 (0.1 V; build setting, 200 to 500) | H-06b trial value (an earlier ruling had 300); the final value is Evans's |
 | 2030h:07, 2030h:08 (the J3 brake output) | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans); the ZLAC documents contradict each other on these and on the power-up default |
 
 Placeholders are not rulings: the firmware reads these four objects, compares them with the number, **never writes them**, and
@@ -93,6 +93,8 @@ Every failure leaves the drive disabled and names the fault in `board_drive_reco
 |---|---|---|
 | SDO abort (3) | the drive aborted a read or a write; the abort code is in `fail_abort_code` | the object |
 | SDO timeout (4) | no answer to a request in 50 ms | the first object not answered |
+| Size mismatch (16) | an object came back with another data size than expected (checked on every read-back, also after the configuration) | the object |
+| Heartbeat fallback (14), identity (15) | the heartbeat did not start after the write of 1017h; the identity read of the fallback did not give the expected device (abort code in the record) | 1017h; 1018h:01 |
 | Read-back mismatch (5) | an object without an owner value differs (the J3 objects, 2026h:03/:05, 2030h:02); `fail_read_value` holds what was read | the object |
 | Verify (6) | a written value did not read back (the drive acknowledged and kept the old one) | the object |
 | NMT not confirmed (7) | pre-operational or operational not seen in the heartbeat in time | the sequence |
@@ -131,8 +133,8 @@ procedure for a person with a bench CAN tool: [zlac-manual-commissioning-store](
 
 - The expected values of 2026h:03, 2030h:02, 2030h:07 and :08 (placeholders 0), and the meaning of the two regen thresholds (which is
   switch-on); `OAMR_ZLAC_RULINGS_APPROVED`.
-- The sizes of 2000h, 1017h, 2026h:xx, 2027h:xx, 2030h:xx and 6041h (2 bytes assumed; the pinned table already has 6041h as U16).
-- The unit of 1017h (ms assumed) and **the drive's heartbeat period at power-up** (section 9).
+- The sizes of 2000h, 2026h:xx, 2027h:xx, 2030h:xx and 6041h (2 bytes assumed; the pinned table already has 6041h as U16). They are **checked on every read-back**: the data size that the drive states in its expedited upload answer (the e, s and n bits of the command specifier, CiA 301) must equal the expected one, else the named fault "size mismatch" and nothing is written to that object.
+- **The drive's heartbeat period at power-up** (section 9): the unit and type of 1017h are known (milliseconds, UNSIGNED16, CiA 301).
 - What counts as "communication" for 2000h (any frame addressed to the node, as in the fw6 emulator, is assumed by the model; a bench
   measurement is needed).
 - The SDO timeout, read-back age, feedback age and plausibility limits (the values of the core's own tests, not owner values).

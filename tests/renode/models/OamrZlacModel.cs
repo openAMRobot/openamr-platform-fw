@@ -39,6 +39,8 @@
 //   zlac AddObject 0x2F00 0 2 1 rw       a new object (size, value, rw|ro|wo)
 //   zlac InjectAbort 0x2026 3 0x06090030 an SDO abort for every access (read or write) of the object, until ClearAbort
 //   zlac InjectNoAnswer 0x2026 3         the object never answers (SDO timeout), until ClearNoAnswer
+//   zlac LoseReadReplies 0x2030 7 3      the next 3 replies for the object are lost on the bus (the request is acted on); LoseWriteReplies: replies to downloads
+//   zlac SetObjectSize 0x2000 0 4        the object has (and states) another data size
 //   zlac IgnoreWrites 0x2027 3           the write is acknowledged and the old value stays
 //   zlac Silence true | false            the drive sends nothing and receives nothing (powered off, bus cut)
 //   zlac HeartbeatOff true | false       the drive stops its heartbeat (everything else works)
@@ -121,7 +123,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if(id == 0x600u + nodeId)
                 {
                     lastMasterFrameMs = nowMs;
-                    sdoQueue.Enqueue(data);
+                    sdoQueue.Enqueue(new SdoRequest { Data = data, RxMs = nowMs });
                     return;
                 }
                 if(id == 0x300u + nodeId)
@@ -222,6 +224,38 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             lock(sync)
             {
                 noAnswer.Add(Key(index, sub));
+            }
+        }
+
+        // The next count replies for the object are lost on the bus (the request is acted on): the replies to uploads (reads) or to downloads (writes).
+        public void LoseReadReplies(uint index, uint sub, uint count)
+        {
+            lock(sync)
+            {
+                loseReplies[Key(index, sub)] = new LoseRule { Count = count, Writes = false };
+            }
+        }
+
+        public void LoseWriteReplies(uint index, uint sub, uint count)
+        {
+            lock(sync)
+            {
+                loseReplies[Key(index, sub)] = new LoseRule { Count = count, Writes = true };
+            }
+        }
+
+        // The data size the object has (and states in its upload answers): a "wrong size" drive.
+        public void SetObjectSize(uint index, uint sub, uint size)
+        {
+            lock(sync)
+            {
+                Obj o;
+                if(!od.TryGetValue(Key(index, sub), out o))
+                {
+                    throw new RecoverableException(string.Format("no object {0:X}h:{1}", index, sub));
+                }
+                o.Size = size;
+                o.Value &= Mask(size);
             }
         }
 
@@ -492,6 +526,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private void Queue(uint id, byte[] data)
         {
+            if(dropReply && id == 0x580u + nodeId)
+            {
+                dropReply = false; // the reply is lost on the bus
+                return;
+            }
             outQueue.Enqueue(new CANMessageFrame(id, data));
         }
 
@@ -527,10 +566,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 {
                     return;
                 }
-                // One SDO request is answered per tick.
-                if(sdoQueue.Count > 0)
+                // One SDO request is answered per tick, never sooner than one millisecond after it arrived (the drive's answer time: more than
+                // 1 ms and at most 2 ms here; the late guard of the read-back, 500 us, is shorter than the fastest answer).
+                if(sdoQueue.Count > 0 && sdoQueue.Peek().RxMs + 2 <= nowMs)
                 {
-                    Sdo(sdoQueue.Dequeue());
+                    Sdo(sdoQueue.Dequeue().Data);
                 }
                 Motion();
                 // Heartbeat.
@@ -587,6 +627,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(noAnswer.Contains(key))
             {
                 return;
+            }
+            LoseRule lose;
+            if(loseReplies.TryGetValue(key, out lose) && lose.Count > 0 && lose.Writes == (cs != 0x40))
+            {
+                lose.Count--;
+                dropReply = true; // the request is acted on and its reply is lost
             }
             uint abort;
             if(aborts.TryGetValue(key, out abort))
@@ -1034,7 +1080,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly Dictionary<ulong, uint> aborts = new Dictionary<ulong, uint>();
         private readonly HashSet<ulong> noAnswer = new HashSet<ulong>();
         private readonly HashSet<ulong> ignoreWrites = new HashSet<ulong>();
-        private readonly Queue<byte[]> sdoQueue = new Queue<byte[]>();
+        private sealed class SdoRequest
+        {
+            public byte[] Data;
+            public ulong RxMs;
+        }
+
+        private sealed class LoseRule
+        {
+            public uint Count;
+            public bool Writes;
+        }
+
+        private readonly Queue<SdoRequest> sdoQueue = new Queue<SdoRequest>();
+        private readonly Dictionary<ulong, LoseRule> loseReplies = new Dictionary<ulong, LoseRule>();
+        private bool dropReply;
         private readonly Queue<CANMessageFrame> outQueue = new Queue<CANMessageFrame>();
         private readonly StringBuilder sdoLog = new StringBuilder();
         private readonly double[] speed = new double[2];

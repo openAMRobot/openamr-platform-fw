@@ -10,8 +10,19 @@
 #include <string.h>
 
 board_drive_record_t board_drive_record;
+board_drive_readback_t board_drive_readback[BOARD_DRIVE_READBACK_MAX];
+uint32_t board_drive_readback_count;
 
 static oamr_zlac_backend_t zlac;
+static struct
+{
+  uint32_t base_timeouts;
+  uint32_t base_retries;
+  uint32_t base_cycles;
+  uint32_t last_timeouts;
+  uint32_t last_retries;
+  uint32_t last_cycles;
+} carried;
 static bool started;
 static bool configured_once; /* the sequence has reached OPERATIONAL once */
 static uint32_t init_fault;
@@ -83,6 +94,29 @@ void board_drive_init(void)
   }
 }
 
+static void update_readback_table(void)
+{
+  uint8_t i;
+  uint8_t n = started ? zlac.n_pins : 0U;
+
+  if (n > BOARD_DRIVE_READBACK_MAX)
+  {
+    n = (uint8_t)BOARD_DRIVE_READBACK_MAX;
+  }
+  for (i = 0U; i < n; ++i)
+  {
+    const oamr_zlac_pin_report_t *rep = &zlac.pin_reports[i];
+
+    board_drive_readback[i].key = ((uint32_t)zlac.pins[i].index << 8) | (uint32_t)zlac.pins[i].subindex;
+    board_drive_readback[i].expected = (zlac.pins[i].kind == OAMR_ZLAC_PIN_COMPARE) ? zlac.pins[i].expected : 0U;
+    board_drive_readback[i].value = rep->read_valid ? rep->value : 0U;
+    board_drive_readback[i].size = rep->read_valid ? (uint32_t)rep->size : 0U;
+    board_drive_readback[i].result = (uint32_t)rep->result;
+    board_drive_readback[i].abort_code = rep->abort_code;
+  }
+  board_drive_readback_count = n;
+}
+
 static void update_record(uint64_t now_us)
 {
   board_drive_record_t *r = &board_drive_record;
@@ -119,10 +153,47 @@ static void update_record(uint64_t now_us)
   r->nmt_preop_sent = zlac.cfgseq.nmt_preop_sent;
   r->frames_sent = zlac.frames_sent;
 
+  update_readback_table();
+  {
+    /* The counters of the read-back scheduler start again at every restart of the read-back (after the writes, after a drive restart): they are
+     * carried over, so that the record counts since boot. */
+    uint32_t timeouts = 0U;
+    uint32_t retries = 0U;
+    uint8_t k;
+
+    for (k = 0U; k < zlac.n_pins; ++k)
+    {
+      const oamr_co_upl_counters_t *cn = oamr_co_upl_counters(&zlac.sched, k);
+
+      if (cn != NULL)
+      {
+        timeouts += cn->timeouts;
+        retries += cn->retries;
+      }
+    }
+    if (timeouts < carried.last_timeouts || retries < carried.last_retries || zlac.sched.cycles < carried.last_cycles)
+    {
+      carried.base_timeouts += carried.last_timeouts;
+      carried.base_retries += carried.last_retries;
+      carried.base_cycles += carried.last_cycles;
+    }
+    carried.last_timeouts = timeouts;
+    carried.last_retries = retries;
+    carried.last_cycles = zlac.sched.cycles;
+    r->sdo_timeouts = carried.base_timeouts + timeouts;
+    r->sdo_retries = carried.base_retries + retries;
+    r->readback_cycles = carried.base_cycles + zlac.sched.cycles;
+  }
+  if (fault != 0U && r->fault == 0U)
+  {
+    r->fault_count++;
+  }
   r->fault = fault;
   if (fault != 0U && r->fault_first == 0U)
   {
     r->fault_first = fault;
+    r->fault_first_object = r->first_bad;
+    r->fault_first_abort = r->fail_abort_code;
   }
   if (fault != 0U)
   {

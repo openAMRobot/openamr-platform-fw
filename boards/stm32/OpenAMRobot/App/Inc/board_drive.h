@@ -20,7 +20,7 @@ extern "C" {
  * settings in use at boot and the progress. All fields are 32 bit, in this order (the tests read them by offset).
  */
 #define BOARD_DRIVE_RECORD_MAGIC UINT32_C(0x5A4C4143) /* "ZLAC" */
-#define BOARD_DRIVE_RECORD_VERSION UINT32_C(1)
+#define BOARD_DRIVE_RECORD_VERSION UINT32_C(2)
 
 typedef enum {
   BOARD_DRIVE_STATE_STARTING = 0,
@@ -45,7 +45,8 @@ typedef enum {
   BOARD_DRIVE_FAULT_BLOCKED_FRAME = 12,    /* the frame guard refused a frame (2010h, 6040h or anything not allowed) */
   BOARD_DRIVE_FAULT_DRIVE_RESTARTED = 13,  /* the drive sent its boot-up message after it had been configured: it lost its RAM settings */
   BOARD_DRIVE_FAULT_HB_FALLBACK = 14,      /* 1017h written and verified (heartbeat fallback), no heartbeat within 3 periods */
-  BOARD_DRIVE_FAULT_IDENTITY = 15          /* the heartbeat fallback was wanted and 1018h:01 did not read as the expected device (abort, timeout or other value) */
+  BOARD_DRIVE_FAULT_IDENTITY = 15,         /* the heartbeat fallback was wanted and 1018h:01 did not read as the expected device (abort, timeout or other value) */
+  BOARD_DRIVE_FAULT_SIZE_MISMATCH = 16     /* an object came back with another data size than expected (the size of the expedited upload response) */
 } board_drive_fault_t;
 
 /* enable_refused bits: why no enable would be given now. Part A has no enable at all. */
@@ -89,9 +90,34 @@ typedef struct {
   uint32_t enable_refused; /* BOARD_DRIVE_REFUSED_* */
   uint32_t polls;
   uint32_t fault_events; /* drive fault events taken from the backend */
+  /* version 2 */
+  uint32_t fault_first_object; /* index << 8 | sub-index of the object of the first fault since boot (0 when none or no object) */
+  uint32_t fault_first_abort;  /* the abort code of the first fault */
+  uint32_t sdo_timeouts;       /* requests of the read-back that timed out, retries included */
+  uint32_t sdo_retries;        /* retries the read-back made */
+  uint32_t readback_cycles;    /* complete passes over the table */
+  uint32_t fault_count;        /* transitions into a fault since boot */
+  uint32_t reserved[2];
 } board_drive_record_t;
 
-_Static_assert(sizeof(board_drive_record_t) == 128U, "the Renode tests read board_drive_record by offset");
+_Static_assert(sizeof(board_drive_record_t) == 160U, "the Renode tests read board_drive_record by offset");
+
+/*
+ * What the drive answered for EVERY object of the read-back table, by symbol, once per pass: the evidence of the first power-up (the owner
+ * rules the placeholders from it). One entry per object, in the order of the table; board_drive_readback_count entries are valid.
+ */
+typedef struct {
+  uint32_t key;        /* index << 8 | sub-index */
+  uint32_t expected;   /* the value the board expects (0 for an object that is only reported, or whose ruling is open) */
+  uint32_t value;      /* the value read (0 when there is no valid read) */
+  uint32_t size;       /* the number of data bytes the drive stated (0 when there is no valid read) */
+  uint32_t result;     /* oamr_zlac_pin_result_t: 0 none, 1 match, 2 mismatch, 3 size mismatch, 4 unverified, 5 pending, 6 reported */
+  uint32_t abort_code; /* the abort code of the last read, 0 when none */
+} board_drive_readback_t;
+
+#define BOARD_DRIVE_READBACK_MAX 32U
+extern board_drive_readback_t board_drive_readback[BOARD_DRIVE_READBACK_MAX];
+extern uint32_t board_drive_readback_count;
 
 extern board_drive_record_t board_drive_record;
 
