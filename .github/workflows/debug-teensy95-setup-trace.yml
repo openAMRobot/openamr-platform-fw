@@ -107,34 +107,28 @@ jobs:
           b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
           bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
           elf="$b/firmware.elf"
-          for sym in oamr_fault_entry oamr_fault_motor_kill oamr_fault_chain unused_interrupt_vector _VectorsRam; do
+          for sym in oamr_fault_entry oamr_fault_kill_table oamr_fault_chain unused_interrupt_vector _VectorsRam; do
             "$bin/arm-none-eabi-nm" "$elf" | grep -qE " $sym$" || { echo "::error::$sym missing from ELF"; exit 1; }
           done
-          dis() {
-            read -r addr size < <("$bin/arm-none-eabi-nm" -S "$elf" | awk -v s="$1" '$4==s {print $1, $2}')
-            start=$((16#$addr & ~1)); stop=$((start + 16#$size))
-            "$bin/arm-none-eabi-objdump" -d --start-address=$start --stop-address=$stop "$elf" | grep -E '^ +[0-9a-f]+:'
-          }
-          dis oamr_fault_motor_kill | tee kill.dis
-          dis oamr_fault_entry | tee entry.dis
+          read -r addr size < <("$bin/arm-none-eabi-nm" -S "$elf" | awk '$4=="oamr_fault_entry" {print $1, $2}')
+          start=$((16#$addr & ~1)); stop=$((start + 16#$size))
+          "$bin/arm-none-eabi-objdump" -d --start-address=$start --stop-address=$stop "$elf" \
+            | grep -E '^ +[0-9a-f]+:' | tee entry.dis
           # objdump lines are "addr:<TAB>bytes<TAB>mnemonic<TAB>operands".
-          ops() { awk -F'\t' '{print $3 " " $4}' "$1"; }
-          if ops kill.dis | grep -E '^(push|pop|stm|ldm|bl|blx|svc|b)(\.[nw])? |[ ,\[{]sp[],} ]|[ ,\[{]sp$'; then
-            echo "::error::oamr_fault_motor_kill uses the stack, calls or branches out"; exit 1
+          awk -F'\t' '{print $3 " " $4}' entry.dis > entry.ops
+          if grep -E '^(push|pop|stm|ldm|bl|blx|svc|b)(\.[nw])? |[ ,\[{]sp[],} ]|[ ,\[{]sp$' entry.ops; then
+            echo "::error::oamr_fault_entry uses the stack, calls out or branches away"; exit 1
           fi
-          if ops entry.dis | grep -E '[ ,\[{]sp[],} ]|[ ,\[{]sp$|^(push|pop|stm|ldm) '; then
-            echo "::error::oamr_fault_entry touches the stack"; exit 1
-          fi
-          test "$(ops kill.dis | grep -cE '^str')" -ge 18 || { echo "::error::expected >= 18 register stores in the kill"; exit 1; }
-          ops kill.dis | grep -qE '^bx lr' || { echo "::error::kill does not return with bx lr"; exit 1; }
-          ops entry.dis | grep -qE '^mrs .*ipsr' && ops entry.dis | grep -qE '^blx ' && ops entry.dis | grep -qE '^bx r0' || {
+          test "$(grep -cE '^str' entry.ops)" -ge 3 || { echo "::error::kill stores missing"; exit 1; }
+          grep -qE '^orr' entry.ops && grep -qE '^dsb' entry.ops && grep -qE '^mrs .*ipsr' entry.ops \
+            && tail -1 entry.ops | grep -qE '^bx r0' || {
             echo "::error::oamr_fault_entry does not kill, then chain via IPSR"; exit 1; }
           src=boards/teensy_4_0/portable_zd
           grep -q 'for (v = 3u; v <= 6u; ++v)' "$src/teensy_zd_board.cpp" || { echo "::error::vectors 3..6 not patched"; exit 1; }
           # setup() must call the safe start before the trace banner / any USB wait.
           awk '/^void setup\(void\)/{f=1} f&&/teensy_zd_board_safe_start\(\)/{s=NR} f&&/TRACE_BANNER\(\)/{t=NR; exit} END{exit !(s && t && s < t)}' "$src/firmware.ino" \
             || { echo "::error::setup() does not neutralise pins before TRACE_BANNER()"; exit 1; }
-          echo "OK: fault kill linked, stack-free, installed for vectors 3..6, before the banner" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "OK: fault kill linked, stack-free, chains via IPSR, vectors 3..6, before the banner" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Collect
         run: |

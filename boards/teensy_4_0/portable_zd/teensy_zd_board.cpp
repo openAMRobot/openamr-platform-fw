@@ -241,49 +241,57 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
  * saved core handler with SP and LR (EXC_RETURN) unchanged, so CrashReport
  * still records the original stacked frame.
  *
- * The kill uses only stores to fixed GPIO/IOMUXC addresses (always clocked on
- * the RT1062): no stack, heap, Arduino call, interrupt or FlexPWM register (CI
- * disassembles it and fails on any push/sp/branch-with-link). For each pin:
- * GPIOn_DR_CLEAR = bit (output latch low), GPIOn_GDIR |= bit (output), then
- * SW_MUX_CTL_PAD = ALT5|SION (pad owned by GPIO). Direction pins already are
- * GPIO, so the first store drives them low; the PWM pads are detached from
- * FlexPWM and driven low whatever the PWM counter does. */
+ * The kill runs inline in the naked entry, before anything else: no call, no
+ * stack, no heap, Arduino, interrupt or FlexPWM register (CI disassembles it
+ * and fails on any sp/push/branch-with-link). It uses only r0-r3 and r12,
+ * which the hardware already stacked, and walks oamr_fault_kill_table, filled
+ * at install from the core's CORE_PINn_* macros for the configured pins
+ * (FWD/REV 20/21/6/8 first, then PWM 1/5). For each pin it writes
+ * GPIOn_DR_CLEAR = bit (output latch low) and GPIOn_GDIR |= bit (output);
+ * then for each pad SW_MUX_CTL_PAD = ALT5|SION (pad owned by GPIO). The
+ * direction pins already are GPIO, so the first store drives them low; the
+ * PWM pads are detached from FlexPWM and driven low whatever its counter
+ * does. GPIO and IOMUXC are always clocked; the stores are to device memory
+ * and are followed by a DSB. SP and LR (EXC_RETURN) are untouched, so the
+ * chained core handler still finds the stacked frame and CrashReport works. */
 #define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
 #define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
-#define OAMR_PIN_LOW(n) (OAMR_PIN(n, PORTCLEAR) = OAMR_PIN(n, BITMASK))
-#define OAMR_PIN_OUT(n) (OAMR_PIN(n, DDRREG) |= OAMR_PIN(n, BITMASK))
-#define OAMR_PIN_GPIO(n) (OAMR_PIN(n, CONFIG) = 5u | 0x10u)
+#define OAMR_KILL_ROW(n) { (uint32_t)&OAMR_PIN(n, PORTCLEAR), (uint32_t)OAMR_PIN(n, BITMASK), \
+                           (uint32_t)&OAMR_PIN(n, DDRREG), (uint32_t)&OAMR_PIN(n, CONFIG) }
 
 extern "C" {
 void (*oamr_fault_chain[7])(void);
+uint32_t oamr_fault_kill_table[6][4];
 void oamr_fault_entry(void);
-__attribute__((used, noinline)) void oamr_fault_motor_kill(void);
 }
 
-void oamr_fault_motor_kill(void)
-{
-    OAMR_PIN_LOW(MOTOR1_IN_A); OAMR_PIN_LOW(MOTOR1_IN_B);
-    OAMR_PIN_LOW(MOTOR2_IN_A); OAMR_PIN_LOW(MOTOR2_IN_B);
-    OAMR_PIN_LOW(MOTOR1_PWM); OAMR_PIN_LOW(MOTOR2_PWM);
-    OAMR_PIN_OUT(MOTOR1_IN_A); OAMR_PIN_OUT(MOTOR1_IN_B);
-    OAMR_PIN_OUT(MOTOR2_IN_A); OAMR_PIN_OUT(MOTOR2_IN_B);
-    OAMR_PIN_OUT(MOTOR1_PWM); OAMR_PIN_OUT(MOTOR2_PWM);
-    OAMR_PIN_GPIO(MOTOR1_IN_A); OAMR_PIN_GPIO(MOTOR1_IN_B);
-    OAMR_PIN_GPIO(MOTOR2_IN_A); OAMR_PIN_GPIO(MOTOR2_IN_B);
-    OAMR_PIN_GPIO(MOTOR1_PWM); OAMR_PIN_GPIO(MOTOR2_PWM);
-    asm volatile("dsb" ::: "memory");
-}
-
-/* r4 holds EXC_RETURN across the leaf call: the core handler is naked and
- * never reads the faulting r4. r0-r3/r12 are already in the hardware frame. */
 __attribute__((naked, used)) void oamr_fault_entry(void)
 {
     asm volatile(
-        "mov r4, lr\n"
-        "movw r0, #:lower16:oamr_fault_motor_kill\n"
-        "movt r0, #:upper16:oamr_fault_motor_kill\n"
-        "blx r0\n"
-        "mov lr, r4\n"
+        "movw r0, #:lower16:oamr_fault_kill_table\n"
+        "movt r0, #:upper16:oamr_fault_kill_table\n"
+        "movs r1, #6\n"
+        "1:\n"
+        "ldr r2, [r0, #0]\n"
+        "ldr r3, [r0, #4]\n"
+        "str r3, [r2]\n"           /* GPIOn_DR_CLEAR = bit */
+        "ldr r2, [r0, #8]\n"
+        "ldr r12, [r2]\n"
+        "orr r12, r12, r3\n"
+        "str r12, [r2]\n"          /* GPIOn_GDIR |= bit */
+        "adds r0, r0, #16\n"
+        "subs r1, r1, #1\n"
+        "bne 1b\n"
+        "subs r0, r0, #96\n"
+        "movs r1, #6\n"
+        "movs r3, #0x15\n"
+        "2:\n"
+        "ldr r2, [r0, #12]\n"
+        "str r3, [r2]\n"           /* SW_MUX_CTL_PAD = ALT5 | SION */
+        "adds r0, r0, #16\n"
+        "subs r1, r1, #1\n"
+        "bne 2b\n"
+        "dsb\n"
         "mrs r0, ipsr\n"
         "and r0, r0, #0xff\n"
         "movw r1, #:lower16:oamr_fault_chain\n"
@@ -294,7 +302,14 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
 
 static void fault_kill_install(void)
 {
+    const uint32_t rows[6][4] = {
+        OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
+        OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
+        OAMR_KILL_ROW(MOTOR1_PWM), OAMR_KILL_ROW(MOTOR2_PWM),
+    };
     uint8_t v;
+    (void)memcpy(oamr_fault_kill_table, rows, sizeof(rows));
+    asm volatile("dsb" ::: "memory");
     for (v = 3u; v <= 6u; ++v) {
         if (_VectorsRam[v] == oamr_fault_entry) continue;
         oamr_fault_chain[v] = _VectorsRam[v];
