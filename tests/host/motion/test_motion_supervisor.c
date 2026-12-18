@@ -352,6 +352,35 @@ static void test_the_stop_type_table_is_the_owners(void) {
     CHECK(OAMR_STOP_COUNT == 13);
 }
 
+static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
+    uint64_t t_cause;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false; /* the drive does not react at once: it keeps showing operation enabled */
+    in.cmd_fresh = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    t_cause = m.first_frame_us; /* the REQUEST of the first frame (the enqueue) */
+    CHECK(t_cause != 0u && m.confirm_us == 0u); /* no confirmation yet: the statusword still shows operation enabled */
+    pass(30u, false);
+    CHECK(m.confirm_us == 0u);
+    sim.statusword = 0x0017u; /* the drive reaches quick stop active 40 ms later */
+    pass(10u, false);
+    CHECK(m.confirm_us == sim.now && m.confirm_us >= t_cause + 40u * MS); /* the confirmation is its own time, later than the request */
+    CHECK(m.first_frame_us == t_cause);
+    /* a new stop starts a new record */
+    sim.statusword = 0x0050u;
+    sim.drive_follows = true;
+    in.wheels_stopped = true;
+    pass(200u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+    in.cmd_fresh = true;
+    enable_to_enabled();
+    in.host_alive = false;
+    pass(1u, false);
+    CHECK(m.confirm_us == 0u || m.confirm_us > t_cause);
+}
+
 static void test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled(void) {
     setup();
     sim.quick_stop_ends_disabled = true; /* option code 605Ah: slow down and go to "switch on disabled" */
@@ -801,6 +830,7 @@ int main(void) {
     RUN(test_a_drive_that_is_not_in_switch_on_disabled_refuses);
     RUN(test_every_stop_cause_has_its_response_and_nothing_re_enables);
     RUN(test_the_stop_type_table_is_the_owners);
+    RUN(test_the_confirmation_by_the_drive_is_a_time_of_its_own);
     RUN(test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled);
     RUN(test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled);
     RUN(test_a_quick_stop_frame_that_the_controller_refused_is_sent_again);

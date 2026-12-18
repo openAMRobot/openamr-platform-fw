@@ -204,7 +204,7 @@ def main(argv=None):
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
                                                                            "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback",
-                                                                           "board_host_if", "board_motion_record", "board_motion_permit_deny_mask", "board_base_record", "board_uros_record", "board_debug_stall_request", "board_bms_record", "can2_stats")}
+                                                                           "board_host_if", "board_motion_record", "board_motion_permit_deny_mask", "board_can_tx_record", "board_base_record", "board_uros_record", "board_debug_stall_request", "board_bms_record", "can2_stats")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)

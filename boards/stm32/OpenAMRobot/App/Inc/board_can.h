@@ -42,6 +42,39 @@ typedef struct {
 
 extern board_can_stats_t can1_stats;
 
+/*
+ * The transmit side of FDCAN1 (finding H2 of the independent firmware audit, 18 Dec): firmware/transport can_tx_tracker. Velocity targets are tracked by their FIFO element and
+ * cancelled when the stop traffic starts or the permit is withdrawn; room is reserved in the 4-element FIFO for the controlword and the zero targets; the request time and the bus
+ * time of the stop frames are kept apart. The record (symbol board_can_tx_record) is read by the debugger and the Renode tests; the layout is board_can_tx_rec_index_t.
+ */
+typedef enum {
+  BOARD_CAN_TX_REC_SENT_TARGET = 0,
+  BOARD_CAN_TX_REC_SENT_ZERO = 1,
+  BOARD_CAN_TX_REC_SENT_CONTROL = 2,
+  BOARD_CAN_TX_REC_SENT_OTHER = 3,
+  BOARD_CAN_TX_REC_REFUSED_RESERVED = 4,
+  BOARD_CAN_TX_REC_REFUSED_FULL = 5,
+  BOARD_CAN_TX_REC_ERRORS = 6,
+  BOARD_CAN_TX_REC_CANCEL_REQUESTS = 7,
+  BOARD_CAN_TX_REC_TARGETS_CANCELLED = 8,
+  BOARD_CAN_TX_REC_CANCEL_LOST_RACE = 9,
+  BOARD_CAN_TX_REC_TRANSMITTED = 10,
+  BOARD_CAN_TX_REC_UNKNOWN_COMPLETIONS = 11,
+  BOARD_CAN_TX_REC_RESERVE_TARGET = 12,
+  BOARD_CAN_TX_REC_RESERVE_OTHER = 13,
+  BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_LO = 14, /* the request time (the enqueue) of the last CONTROL or ZERO frame */
+  BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_HI = 15,
+  BOARD_CAN_TX_REC_LAST_STOP_BUS_US_LO = 16,     /* the poll that saw that frame transmitted (0 = not seen yet); one main-loop pass of resolution */
+  BOARD_CAN_TX_REC_LAST_STOP_BUS_US_HI = 17,
+  BOARD_CAN_TX_REC_WORDS = 18
+} board_can_tx_rec_index_t;
+extern volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
+
+/* Request the cancellation of the velocity targets that are still queued (the permit was withdrawn). Main loop only. */
+void board_can1_cancel_obsolete_targets(void);
+/* The bus time (a main-loop poll) of the first stop-class frame requested at or after request_us (the supervisor's first_frame_us), 0 when not known yet. */
+uint64_t board_can1_bus_time_of(uint64_t request_us);
+
 /* Configure the acceptance filter, enable the receive interrupt, start the controller. false on a HAL error. */
 bool board_can1_start(void);
 

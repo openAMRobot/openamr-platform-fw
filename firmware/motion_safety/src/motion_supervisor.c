@@ -178,6 +178,7 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
     m->state = OAMR_MOTION_DISABLING;
     if (!was_stopping) {
         m->first_frame_us = 0u;
+        m->confirm_us = 0u;
     }
     m->disable_attempts = 0u;
     m->disable_pending = true;
@@ -478,7 +479,7 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     }
 }
 
-void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
     oamr_stop_cause_t cause;
 
@@ -569,10 +570,33 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
             m->stop_us = in->now_us;
             m->stop_type = oamr_stop_type(c);
             m->first_frame_us = 0u;
+            m->confirm_us = 0u;
             begin_quick_stop(m, in->now_us); /* the first frame: the quick-stop controlword (transition 11) */
         }
         return;
     }
     /* STOPPING: the drive brakes at its own quick-stop deceleration; a cause above has already sent the state to DISABLING. */
     tick_stopping(m, in);
+}
+
+/* The confirmation by the drive of a stop: the first statusword after the first frame that is not "operation enabled" (quick stop active, switch on disabled, fault, ...). */
+static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    if ((m->state == OAMR_MOTION_STOPPING || m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_DISABLED) && m->confirm_us == 0u && m->first_frame_us != 0u &&
+        in->statusword_valid && in->now_us >= m->first_frame_us) {
+        const oamr_cia402_t st = oamr_cia402_decode(in->statusword);
+
+        if (st != OAMR_CIA402_OPERATION_ENABLED && st != OAMR_CIA402_UNKNOWN && st != OAMR_CIA402_NOT_READY) {
+            m->confirm_us = in->now_us;
+        }
+    }
+}
+
+void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    if (m == NULL || in == NULL) {
+        return;
+    }
+    tick_core(m, in);
+    note_confirmation(m, in);
 }

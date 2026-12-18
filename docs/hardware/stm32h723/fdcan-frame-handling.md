@@ -1,6 +1,6 @@
 # FDCAN frame handling on the H723: receive (H6) and transmit (H2)
 
-Status: the receive part is built and host-tested; the transmit part is added with finding H2 (see the section at the end when it lands). Nothing here ran on a bus: the Renode controller model
+Status: the receive part (H6) and the transmit part (H2) are built and host-tested. Nothing here ran on a bus: the Renode controller model
 has no arbitration, acknowledgement or DLC variants ([renode-h723](../../guides/renode-h723.md)).
 
 ## 1. Receive: the element is checked before any byte is copied (independent firmware audit, 18 Dec, finding H6)
@@ -26,3 +26,33 @@ Only then are the DLC bytes copied. The element is **acknowledged (RXF0A) in eve
 **Tests.** Host `tests/host/transport/test_fdcan_rx.c` (gcc, ASan, UBSan): the element sits at the very end of a mapped page followed by an unreadable page, and the destination at the end of another such page, so any read
 past the configured element or write past the destination is a fault. Cases: a good element, DLC 9 to 15 of a classic frame (rejected, header only), FD elements of every DLC, elements of 2, 3 and 18 words, and a **control**: the HAL-style
 copy of the same element faults on the same storage (so the guard is proven to catch the old behaviour). The silicon is not tested; the Renode controller is not asked for a DLC above 8.
+
+## 2. Transmit: a target in the FIFO must not outlive the decision to stop (independent firmware audit, 18 Dec, finding H2)
+
+**The defect.** FDCAN1 has a 4-element transmit **FIFO** (`TxFifoQueueElmtsNbr = 4`, `TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION`, no transmit event FIFO, automatic retransmission on). A FIFO sends in the order of the
+requests, not by identifier. A velocity target that was accepted before a stop decision therefore stays requested: with a slow bus (arbitration lost, no acknowledgement, the drive busy) it can go out **after** the stop was decided
+and **ahead** of the quick-stop controlword, and a FIFO full of such frames refuses the stop's first frame. "Accepted by the controller" was all the firmware recorded (`first_frame_us` is the **enqueue**, not the delivery).
+A frame that is already on the wire cannot be recalled.
+
+**What the firmware does now** (`firmware/transport/src/can_tx_tracker.c` on the registers of FDCAN1, `App/Src/board_can.c`):
+- every frame has a **class**: TARGET (a non-zero velocity RPDO 0x300 + node), ZERO (an all-zero velocity RPDO), CONTROL (the controlword SDO to 6040h) or OTHER (SDO reads and writes, NMT);
+- **room is reserved**: a TARGET is accepted only while **more than 2** of the 4 elements are free (at most 2 targets outstanding), an OTHER frame only while **more than 1** is free, CONTROL and ZERO may take the last
+  element (`OAMR_CAN1_TX_RESERVE_TARGET`, `_OTHER` in `oamr_drive_config.h`). A refusal is counted (`refused_reserved`, `refused_full`), never hidden;
+- the **buffer index** of every accepted element is kept (the mask that the HAL reports for the latest request), and the controller's registers say what became of it: `TXBRP` pending, `TXBTO` transmitted, `TXBCF` cancelled;
+- **cancel obsolete targets**: before a CONTROL or ZERO frame is queued, and every pass in which the supervisor has withdrawn the permit, the cancellation (`TXBCR` through `HAL_FDCAN_AbortTxRequest`) of every pending TARGET is requested.
+  A cancel on an element that is not yet on the wire finishes (`targets_cancelled`); a cancel that **loses to the bus** (the frame was already in transmission) is seen as a transmission and counted (`cancel_lost_race`): that is the
+  transmit-versus-cancel race, handled, not assumed away;
+- three times are kept apart for the first frame of a stop: the **request** (`first_frame_us`, the enqueue), the **bus** (`stop_bus_us`: the main-loop poll that saw the controller report the element transmitted; the resolution is one main-loop pass
+  and it is a poll, not a hardware timestamp) and the **confirmation by the drive** (`confirm_us`: the first statusword after the first frame that is no longer "operation enabled"). All three are in `board_motion_record` (words 22/23, 64/65, 66/67)
+  and the transmit counters in `board_can_tx_record` (symbol; layout `board_can_tx_rec_index_t`).
+
+**Tests.** Host `tests/host/transport/test_can_tx_tracker.c` against a model of the controller with a **delayed bus** (a 4-element FIFO in strict order, TXBRP/TXBTO/TXBCF, a cancel that works on a queued element and loses to one in
+transmission, a bus that completes only when the test lets it): room kept for the stop; an old target in the FIFO does not go out after the stop decision (the wire order is: the frame that was already in transmission, the
+quick stop, the zero target); the request and the bus time apart; a **full** queue of obsolete targets makes room for the stop; a full queue that cannot be cancelled refuses the stop (counted) and the retry works; a cancel that wins
+and one that loses are both counted. `test_motion_supervisor`: the confirmation by the drive is a time of its own. Renode: every stop row checks request <= bus <= request + 20 ms and request <= confirmation, and
+"The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets". **The Renode controller transmits a frame as soon as it is requested and has no arbitration or acknowledgement
+([renode-h723](../../guides/renode-h723.md)), so the race and the delay are exercised on the host only**; the order on the real bus and the 50 ms deadline of Y32 are first power-up item 52.
+
+**What this is not.** It does not make the FIFO a priority queue (the transmit queue mode would, by identifier, but the velocity RPDO 0x301 outranks the controlword SDO 0x601, which is the wrong way round); the stop
+traffic gets its room and the obsolete targets are cancelled instead. Changing the controller's configuration (dedicated buffers, a transmit event FIFO with timestamps) is a CubeMX regeneration and is not done here
+([the CubeMX checklist](../../bringup/h723-cubemx-checklist.md) item 9.2 records it as a possible follow-up).

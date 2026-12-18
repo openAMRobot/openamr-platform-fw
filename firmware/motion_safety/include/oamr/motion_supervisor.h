@@ -176,7 +176,8 @@ typedef struct {
     bool step_sent;
     uint64_t step_us;
     uint64_t stop_us;             /* when the cause was seen */
-    uint64_t first_frame_us;      /* the first frame of the stop sequence that the controller accepted, 0 = none yet */
+    uint64_t first_frame_us;      /* the REQUEST time of the first frame of the stop sequence: when the controller accepted it (the enqueue), 0 = none yet. Not the bus time: the bus time is kept by the transmit tracker of the board (finding H2) */
+    uint64_t confirm_us;          /* the time at which the drive's own statusword first showed that the stop took effect (no longer "operation enabled") after the first frame, 0 = not yet: the confirmation by the drive, apart from the request and the bus time */
     uint64_t enabled_us;
     bool qs_pending;              /* the quick-stop controlword was not accepted yet */
     uint64_t qs_sent_us;

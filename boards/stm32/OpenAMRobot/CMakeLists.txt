@@ -198,6 +198,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/byte_ring.c
+    ${OAMR_REPO_ROOT}/firmware/transport/src/can_tx_tracker.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/fdcan_rx.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/uart_rx.c
     # The ZLAC8015D drive path of #95: the CANopen client pieces, the ZLAC backend with its pinned table, the units

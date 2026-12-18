@@ -346,4 +346,13 @@ _Static_assert((OAMR_CAN1_RX_QUEUE_DEPTH & (OAMR_CAN1_RX_QUEUE_DEPTH - UINT32_C(
 _Static_assert(OAMR_ZLAC_HEARTBEAT_TIMEOUT_US == UINT32_C(300000), "three missed 100 ms heartbeats are 300 ms");
 _Static_assert(OAMR_ZLAC_NODE_ID == (OAMR_CAN1_FILTER_ID & OAMR_CAN1_FILTER_MASK), "the acceptance filter is the drive node");
 
+/* The transmit FIFO of FDCAN1 has 4 elements (FDCAN1.TxFifoQueueElmtsNbr, .ioc and main.c). Room is kept in it for the stop traffic (the controlword and the zero targets): a velocity target is accepted only while
+ * more than OAMR_CAN1_TX_RESERVE_TARGET elements are free (at most 2 targets outstanding), any other frame (SDO, NMT) while more than OAMR_CAN1_TX_RESERVE_OTHER are free (finding H2 of the independent
+ * firmware audit, 18 Dec). The last element is the stop's. */
+#define OAMR_CAN1_TX_FIFO_ELEMENTS UINT32_C(4)
+#define OAMR_CAN1_TX_RESERVE_TARGET UINT32_C(2)
+#define OAMR_CAN1_TX_RESERVE_OTHER UINT32_C(1)
+_Static_assert(OAMR_CAN1_TX_RESERVE_TARGET < OAMR_CAN1_TX_FIFO_ELEMENTS && OAMR_CAN1_TX_RESERVE_OTHER <= OAMR_CAN1_TX_RESERVE_TARGET && OAMR_CAN1_TX_RESERVE_OTHER >= UINT32_C(1),
+               "room for the stop traffic in the transmit FIFO");
+
 #endif /* OAMR_DRIVE_CONFIG_H */

@@ -1,0 +1,381 @@
+/* SPDX-License-Identifier: MIT */
+#include "test_harness.h"
+
+#include "oamr/can_tx_tracker.h"
+
+#include <stddef.h>
+#include <string.h>
+
+/*
+ * The transmit tracker against a model of the controller with a DELAYED bus (independent firmware audit, 18 Dec, finding H2): a 4-element transmit FIFO in strict order,
+ * registers TXBRP, TXBTO and TXBCF, a cancel that works on an element that is not yet on the wire and loses to one that is, and a bus that completes only when the test
+ * lets it. The wire log is the order in which frames really left.
+ */
+
+#define DEPTH 4u
+#define NODE 1u
+
+typedef struct {
+    uint32_t id;
+    uint8_t data[8];
+} frame_t;
+
+typedef struct {
+    bool used;
+    bool pending;
+    bool in_flight;
+    bool transmitted_flag;
+    bool cancelled_flag;
+    frame_t f;
+} slot_t;
+
+typedef struct {
+    slot_t slot[DEPTH];
+    uint32_t get;
+    uint32_t put;
+    frame_t wire[32];
+    unsigned n_wire;
+    unsigned cancel_ignored_in_flight;
+    bool refuse_add;
+} hw_t;
+
+static hw_t hw;
+
+static void reclaim(void)
+{
+    while (hw.slot[hw.get].used && !hw.slot[hw.get].pending) {
+        hw.slot[hw.get].used = false;
+        hw.get = (hw.get + 1u) % DEPTH;
+    }
+}
+
+static uint32_t m_free(void *c)
+{
+    uint32_t n = 0u;
+    uint32_t i;
+
+    (void)c;
+    reclaim();
+    for (i = 0u; i < DEPTH; ++i) {
+        n += hw.slot[i].used ? 0u : 1u;
+    }
+    return n;
+}
+
+static bool m_add(void *c, const void *frame, uint32_t *index)
+{
+    (void)c;
+    if (hw.refuse_add || hw.slot[hw.put].used) {
+        return false;
+    }
+    hw.slot[hw.put].used = true;
+    hw.slot[hw.put].pending = true;
+    hw.slot[hw.put].in_flight = false;
+    hw.slot[hw.put].transmitted_flag = false;
+    hw.slot[hw.put].cancelled_flag = false;
+    hw.slot[hw.put].f = *(const frame_t *)frame;
+    *index = hw.put;
+    hw.put = (hw.put + 1u) % DEPTH;
+    return true;
+}
+
+static uint32_t m_pending(void *c)
+{
+    uint32_t m = 0u;
+    uint32_t i;
+
+    (void)c;
+    for (i = 0u; i < DEPTH; ++i) {
+        m |= hw.slot[i].pending ? (UINT32_C(1) << i) : 0u;
+    }
+    return m;
+}
+
+static uint32_t m_occurred(void *c)
+{
+    uint32_t m = 0u;
+    uint32_t i;
+
+    (void)c;
+    for (i = 0u; i < DEPTH; ++i) {
+        m |= hw.slot[i].transmitted_flag ? (UINT32_C(1) << i) : 0u;
+    }
+    return m;
+}
+
+static uint32_t m_cancelled(void *c)
+{
+    uint32_t m = 0u;
+    uint32_t i;
+
+    (void)c;
+    for (i = 0u; i < DEPTH; ++i) {
+        m |= hw.slot[i].cancelled_flag ? (UINT32_C(1) << i) : 0u;
+    }
+    return m;
+}
+
+static void m_cancel(void *c, uint32_t mask)
+{
+    uint32_t i;
+
+    (void)c;
+    for (i = 0u; i < DEPTH; ++i) {
+        if ((mask & (UINT32_C(1) << i)) != 0u && hw.slot[i].used && hw.slot[i].pending) {
+            if (hw.slot[i].in_flight) {
+                hw.cancel_ignored_in_flight++; /* a frame on the wire cannot be recalled: the transmission completes */
+            } else {
+                hw.slot[i].pending = false;
+                hw.slot[i].cancelled_flag = true;
+            }
+        }
+    }
+}
+
+/* The bus takes the oldest pending element (skipping cancelled ones) onto the wire; it completes at bus_finish(). */
+static bool bus_start(void)
+{
+    uint32_t i;
+
+    reclaim();
+    for (i = 0u; i < DEPTH; ++i) {
+        slot_t *s = &hw.slot[(hw.get + i) % DEPTH];
+
+        if (s->used && s->in_flight) {
+            return false; /* one frame at a time */
+        }
+        if (s->used && s->pending) {
+            s->in_flight = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void bus_finish(void)
+{
+    uint32_t i;
+
+    for (i = 0u; i < DEPTH; ++i) {
+        slot_t *s = &hw.slot[i];
+
+        if (s->used && s->in_flight) {
+            s->in_flight = false;
+            s->pending = false;
+            s->transmitted_flag = true;
+            if (hw.n_wire < 32u) {
+                hw.wire[hw.n_wire++] = s->f;
+            }
+            reclaim();
+            return;
+        }
+    }
+}
+
+static const oamr_can_tx_hw_t ops = {m_free, m_add, m_pending, m_occurred, m_cancelled, m_cancel};
+
+static oamr_can_tx_t tx;
+
+static void setup(uint32_t reserve_target, uint32_t reserve_other)
+{
+    (void)memset(&hw, 0, sizeof(hw));
+    CHECK(oamr_can_tx_init(&tx, &ops, NULL, reserve_target, reserve_other));
+}
+
+static frame_t target_frame(uint8_t v)
+{
+    frame_t f;
+
+    (void)memset(&f, 0, sizeof(f));
+    f.id = 0x300u + NODE;
+    f.data[0] = v;
+    return f;
+}
+
+static frame_t zero_frame(void)
+{
+    return target_frame(0u);
+}
+
+static frame_t cw_frame(uint8_t cw)
+{
+    frame_t f;
+
+    (void)memset(&f, 0, sizeof(f));
+    f.id = 0x600u + NODE;
+    f.data[0] = 0x2Bu;
+    f.data[1] = 0x40u;
+    f.data[2] = 0x60u;
+    f.data[4] = cw;
+    return f;
+}
+
+static frame_t sdo_read(uint8_t sub)
+{
+    frame_t f;
+
+    (void)memset(&f, 0, sizeof(f));
+    f.id = 0x600u + NODE;
+    f.data[0] = 0x40u;
+    f.data[1] = 0x41u;
+    f.data[2] = 0x60u;
+    f.data[3] = sub;
+    return f;
+}
+
+static oamr_can_tx_result_t send(frame_t f, uint64_t now)
+{
+    const oamr_can_tx_class_t cls = oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE);
+
+    return oamr_can_tx_send(&tx, &f, f.id, cls, now);
+}
+
+static void test_the_classes_of_the_drive_frames(void)
+{
+    frame_t f;
+
+    f = target_frame(5u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_TARGET);
+    f = zero_frame();
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_ZERO);
+    f = cw_frame(2u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_CONTROL);
+    f = sdo_read(1u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);
+    CHECK(oamr_can_tx_classify_canopen(0x301u, 4u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER); /* a velocity id with another length is not a target */
+    CHECK(oamr_can_tx_classify_canopen(0x601u, 8u, NULL, NODE) == OAMR_CAN_TX_CLASS_OTHER);
+}
+
+static void test_room_is_kept_for_the_stop_traffic(void)
+{
+    setup(2u, 1u);
+    CHECK(send(target_frame(1u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(2u), 120u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(3u), 140u) == OAMR_CAN_TX_REFUSED_RESERVED); /* two free: the room of the stop */
+    CHECK(send(sdo_read(1u), 150u) == OAMR_CAN_TX_SENT);                /* an OTHER frame may use the third element */
+    CHECK(send(sdo_read(2u), 160u) == OAMR_CAN_TX_REFUSED_RESERVED);    /* one free: the last element is the stop's */
+    CHECK(send(cw_frame(2u), 170u) == OAMR_CAN_TX_SENT);                /* a CONTROL frame takes it (the obsolete targets are asked to cancel first) */
+    CHECK(tx.refused_reserved == 2u && tx.refused_full == 0u);
+}
+
+static void test_an_old_target_in_the_fifo_does_not_go_out_after_the_stop_decision(void)
+{
+    setup(2u, 1u);
+    CHECK(send(target_frame(1u), 1000u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(2u), 1020u) == OAMR_CAN_TX_SENT);
+    CHECK(bus_start()); /* target 1 is on the wire (the bus is slow: a missing acknowledgement, arbitration lost) */
+    /* the stop decision: the supervisor sends the quick-stop controlword and the zero targets */
+    CHECK(send(cw_frame(2u), 1100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(zero_frame(), 1110u) == OAMR_CAN_TX_SENT);
+    CHECK(tx.cancel_requests == 2u);        /* both queued targets were asked to cancel */
+    CHECK(hw.cancel_ignored_in_flight == 1u); /* the one on the wire could not be recalled */
+    bus_finish();                             /* target 1 completes: it wins the race */
+    while (bus_start()) {
+        bus_finish();
+    }
+    oamr_can_tx_poll(&tx, 5000u);
+    CHECK(hw.n_wire == 3u);
+    CHECK(hw.wire[0].data[0] == 1u && hw.wire[0].id == 0x301u);     /* the frame that was on the wire */
+    CHECK(hw.wire[1].id == 0x601u && hw.wire[1].data[4] == 2u);     /* then the quick stop, ahead of the cancelled target 2 */
+    CHECK(hw.wire[2].id == 0x301u && hw.wire[2].data[0] == 0u);     /* then the zero target: no non-zero target after the first stop frame */
+    CHECK(tx.targets_cancelled == 1u && tx.cancel_lost_race == 1u);
+    CHECK(tx.transmitted == 3u);
+}
+
+static void test_the_request_and_the_bus_time_are_kept_apart(void)
+{
+    setup(2u, 1u);
+    CHECK(send(cw_frame(2u), 1000u) == OAMR_CAN_TX_SENT); /* the request (the enqueue) at 1000 */
+    CHECK(oamr_can_tx_bus_time_of(&tx, 1000u) == 0u);     /* not on the bus yet: no claim */
+    oamr_can_tx_poll(&tx, 1500u);
+    CHECK(oamr_can_tx_bus_time_of(&tx, 1000u) == 0u);     /* still waiting for the bus */
+    CHECK(bus_start());
+    bus_finish();
+    oamr_can_tx_poll(&tx, 4200u);                         /* the poll that sees it transmitted */
+    CHECK(oamr_can_tx_bus_time_of(&tx, 1000u) == 4200u);
+    CHECK(oamr_can_tx_bus_time_of(&tx, 999u) == 0u);
+    /* The supervisor's first_frame_us is the time of its pass, a little before the clock read inside the send: the first frame at or after it. */
+    CHECK(oamr_can_tx_first_bus_time_since(&tx, 990u) == 4200u && oamr_can_tx_first_bus_time_since(&tx, 1000u) == 4200u);
+    CHECK(oamr_can_tx_first_bus_time_since(&tx, 1001u) == 0u && oamr_can_tx_first_bus_time_since(&tx, 0u) == 0u);
+}
+
+static void test_a_full_queue_of_obsolete_targets_makes_room_for_the_stop(void)
+{
+    setup(0u, 0u); /* no reserve: the FIFO can fill with targets */
+    CHECK(send(target_frame(1u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(2u), 110u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(3u), 120u) == OAMR_CAN_TX_SENT);
+    CHECK(send(target_frame(4u), 130u) == OAMR_CAN_TX_SENT);
+    CHECK(m_free(NULL) == 0u);
+    CHECK(send(cw_frame(0u), 200u) == OAMR_CAN_TX_SENT); /* the cancel frees the elements (none on the wire), the stop goes in */
+    CHECK(tx.cancel_requests == 4u && tx.refused_full == 0u);
+    while (bus_start()) {
+        bus_finish();
+    }
+    oamr_can_tx_poll(&tx, 900u);
+    CHECK(hw.n_wire == 1u && hw.wire[0].id == 0x601u); /* nothing but the stop left the controller */
+    CHECK(tx.targets_cancelled == 4u && tx.cancel_lost_race == 0u);
+}
+
+static void test_a_full_queue_that_cannot_be_cancelled_refuses_the_stop_and_the_retry_works(void)
+{
+    setup(0u, 0u);
+    CHECK(send(sdo_read(1u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(2u), 110u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(3u), 120u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(4u), 130u) == OAMR_CAN_TX_SENT);
+    CHECK(send(zero_frame(), 200u) == OAMR_CAN_TX_REFUSED_FULL); /* nothing to cancel: refused, and counted, never hidden */
+    CHECK(send(cw_frame(2u), 210u) == OAMR_CAN_TX_REFUSED_FULL);
+    CHECK(tx.refused_full == 2u);
+    CHECK(bus_start());
+    bus_finish();
+    CHECK(send(cw_frame(2u), 300u) == OAMR_CAN_TX_SENT); /* the retry finds the room */
+}
+
+static void test_a_cancel_that_wins_and_a_cancel_that_loses_are_both_counted(void)
+{
+    setup(3u, 1u);
+    CHECK(send(target_frame(1u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(bus_start());
+    CHECK(oamr_can_tx_cancel_targets(&tx, 110u) == 1u); /* the board does this when the permit is withdrawn */
+    CHECK(oamr_can_tx_cancel_targets(&tx, 111u) == 0u); /* not asked twice */
+    bus_finish();                                       /* it was already on the wire: TX wins */
+    oamr_can_tx_poll(&tx, 200u);
+    CHECK(tx.cancel_lost_race == 1u && tx.targets_cancelled == 0u);
+    CHECK(send(target_frame(2u), 300u) == OAMR_CAN_TX_SENT);
+    CHECK(oamr_can_tx_cancel_targets(&tx, 310u) == 1u); /* this one is still queued: the cancel wins */
+    oamr_can_tx_poll(&tx, 320u);
+    CHECK(tx.targets_cancelled == 1u && tx.cancel_lost_race == 1u);
+    CHECK(!bus_start());
+    CHECK(hw.n_wire == 1u);
+}
+
+static void test_zero_targets_and_the_controller_refusing_are_handled(void)
+{
+    setup(2u, 1u);
+    CHECK(send(zero_frame(), 100u) == OAMR_CAN_TX_SENT); /* the zero velocity frame is a stop-class frame: never held back for the targets' room */
+    CHECK(send(zero_frame(), 110u) == OAMR_CAN_TX_SENT);
+    CHECK(send(zero_frame(), 120u) == OAMR_CAN_TX_SENT);
+    CHECK(send(zero_frame(), 130u) == OAMR_CAN_TX_SENT);
+    CHECK(send(zero_frame(), 140u) == OAMR_CAN_TX_REFUSED_FULL);
+    while (bus_start()) {
+        bus_finish();
+    }
+    hw.refuse_add = true;
+    CHECK(send(cw_frame(2u), 200u) == OAMR_CAN_TX_ERROR && tx.errors == 1u);
+    CHECK(oamr_can_tx_send(&tx, NULL, 1u, OAMR_CAN_TX_CLASS_OTHER, 1u) == OAMR_CAN_TX_ERROR);
+    CHECK(!oamr_can_tx_init(&tx, &ops, NULL, 0u, 1u)); /* the reserve for targets is at least the reserve for the others */
+}
+
+int main(void)
+{
+    RUN(test_the_classes_of_the_drive_frames);
+    RUN(test_room_is_kept_for_the_stop_traffic);
+    RUN(test_an_old_target_in_the_fifo_does_not_go_out_after_the_stop_decision);
+    RUN(test_the_request_and_the_bus_time_are_kept_apart);
+    RUN(test_a_full_queue_of_obsolete_targets_makes_room_for_the_stop);
+    RUN(test_a_full_queue_that_cannot_be_cancelled_refuses_the_stop_and_the_retry_works);
+    RUN(test_a_cancel_that_wins_and_a_cancel_that_loses_are_both_counted);
+    RUN(test_zero_targets_and_the_controller_refusing_are_handled);
+    return TEST_END();
+}
