@@ -29,7 +29,7 @@ node are real, the UART header of the Jetson, the cable and the electrical layer
 | `4360238` | the entity creation waits up to 1000 ms; the probe's queue is deeper than the publisher's |
 | `10177a0` | documents (the first version of this one); its CI run is red once, see finding 5 |
 | `bc76641`, `7540606` | a message that the agent did not confirm in time is kept and sent again before any newer one; the test counts unconfirmed publishes (4 of 130) instead of forbidding them |
-| `1a95d3b` | the session ends after 3 s of failed publishes or two missed pings, not after twenty failed publishes (a busy runner ended one) |
+| `1a95d3b` | the session ends after failed publishes for 3 s (5 s from the next commit) or two missed pings, not after twenty failed publishes (a busy runner ended one) |
 | the documents commit | the numbers of `1a95d3b` |
 
 ## Findings that the first CI runs gave
@@ -42,7 +42,7 @@ node are real, the UART header of the Jetson, the cable and the electrical layer
 3. One creation of the entities on the 921600 image failed at the /cmd_vel subscription after 200 ms (the agent was slow under load): the creation timeout is 1000 ms (the agent is pinged first, so a missing agent costs 40 ms).
 4. A publish that is not confirmed in 20 ms is not a lost message: the rosidl message is kept and sent again before any newer one (a repeat of a sequence number is possible, a skip is not). The run of `10177a0` (a
    documents-only commit) had one skip (12, 14) on the 921600 image before this retry existed, and the run of `7540606` ended one session on a busy runner because twenty failed publishes in a row (0.4 s) were
-   taken as a lost agent; that rule is now 3 s without a success (`OAMR_UROS_PUBLISH_STALL_MS`) or two missed pings. These are the only flaky results seen; the final run is green, but it is one run: the 20 ms and 3 s
+   taken as a lost agent; that rule became 3 s without a success (5 s later, see the release dry run) (`OAMR_UROS_PUBLISH_STALL_MS`) or two missed pings. These are the only flaky results seen; the final run is green, but it is one run: the 20 ms and 3 s
    values are the first to look at if a micro-ROS test goes red without a change of the firmware.
 5. The CI scaffolding took more runs than the firmware (no Debian agent package, `set -u` in ROS 2 setup scripts, the agent started without its workspace, numpy not seen by the runner's Python, a malformed
    dump keyword). Each is a commit above; none changed the status content or the safety path.

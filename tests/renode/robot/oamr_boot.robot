@@ -628,13 +628,13 @@ Probe Control
     Create File    ${UROS_WORK}/control.json    {"cmd_vel": ${cmd_vel}, "heartbeat": ${heartbeat}, "enable": ${enable}}
 
 Uros Run
-    [Documentation]    Virtual time in steps of 0.05 s with a short pause of the wall clock between them: the agent and the probe run in real time, the firmware in virtual time, and the pause keeps
+    [Documentation]    Virtual time in steps of 0.05 s with a short pause of the wall clock between them (0.08 s for 0.05 s of virtual time: the CI runner shares its cores with the agent, the probe and Renode): the agent and the probe run in real time, the firmware in virtual time, and the pause keeps
     ...    the virtual time from running far ahead of them (a reply of the agent that takes some milliseconds must not look like a hundred milliseconds to the firmware).
     [Arguments]    ${seconds}
     ${steps}=    Evaluate    int(round(${seconds} / 0.05))
     FOR    ${step}    IN RANGE    ${steps}
         Run For    0.05
-        Sleep    0.04
+        Sleep    0.08
     END
 
 Probe Records

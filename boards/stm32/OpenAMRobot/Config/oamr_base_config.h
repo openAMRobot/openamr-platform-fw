@@ -70,7 +70,7 @@
  * board_loop_service(), so the safety path goes on; a message that is not confirmed in time stays pending and is sent again. */
 #define OAMR_UROS_PUBLISH_TIMEOUT_MS 20
 /* Publishes that fail for this long in a row (ms) end the session, like two pings without an answer: one slow confirmation of a loaded agent is not a lost agent. */
-#define OAMR_UROS_PUBLISH_STALL_MS 3000u
+#define OAMR_UROS_PUBLISH_STALL_MS 5000u
 #define OAMR_UROS_TX_RING_BYTES 2048u
 #define OAMR_UROS_WRITE_TIMEOUT_MS 200u
 
