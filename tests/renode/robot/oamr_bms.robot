@@ -560,10 +560,11 @@ BMS And A That Disagree By More Than The Limit Are A Fault
     Bms Field Should Be    fw6_inhibit    0
     Bms Field Should Be    fw6_disagree_events    1
 
-FDCAN1 Is Not Disturbed By The BMS Traffic And FDCAN3 Stays Silent
+FDCAN1 Is Not Disturbed By The BMS Traffic And FDCAN3 Carries Only The Lift Link
     [Documentation]    With the BMS polled and answering on FDCAN2 and the ZLAC model on FDCAN1: the drive path boots to "configured, disabled" with no fault, every frame on FDCAN1 is
     ...    either the firmware's (its transmit counter) or the drive's (the model's counter), nothing was dropped or refused on either port, FDCAN2 carries only the query and the BMS
-    ...    replies, and FDCAN3 sees no frame at all.
+    ...    replies, and FDCAN3 (the lift bus, Phase 3) carries only the frames of the lift link: the heartbeat 0x701, the permit 0x410, the NMT start 0x000 and the frames of the CTL-017
+    ...    model (0x710, 0x190, 0x290, 0x090), never a lift command (0x210, 0x310) or an SDO.
     Start Rig
     FOR    ${step}    IN RANGE    0    1000
         ${base}=    Symbol Address    board_drive_record
@@ -593,6 +594,9 @@ FDCAN1 Is Not Disturbed By The BMS Traffic And FDCAN3 Stays Silent
     Should Be Equal As Integers    ${sent2}    ${queries}
     Should Be Equal As Integers    ${seen2}    ${{ ${queries} + ${replies} }}
     Daly Value Should Be    OtherFramesReceived    0
-    ${seen3}=    Monitor Number    can3mon FrameCount
-    Should Be Equal As Integers    ${seen3}    0
+    ${ids}=    Execute Command    can3mon IdCounts
+    ${seen3}=    Evaluate    {int(i): int(c) for i, c in re.findall(r'([0-9]+):([0-9]+);', $ids)}    modules=re
+    ${others}=    Evaluate    {i: c for i, c in $seen3.items() if i not in (0x000, 0x701, 0x410, 0x710, 0x190, 0x290, 0x090)}
+    Should Be Empty    ${others}    frames on the lift bus that are not the lift link's: ${others}
+    Should Be True    ${seen3}.get(0x701, 0) >= 1 and ${seen3}.get(0x410, 0) >= 1    the lift link did not run (heartbeat and permit): ${seen3}
     Bms Field Should Be    health    ${HEALTH_FRESH}
