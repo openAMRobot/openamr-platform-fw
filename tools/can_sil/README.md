@@ -84,7 +84,9 @@ the dictionary is a proposal, `TODO(Evans)`):
 - F01 both end switches, F02 Hall/sensor disagreement or wrong direction, F03 stall or
   over-current, F04 travel timeout, F05 Hall supply lost while moving, F09 two stop sensors.
   Hall supply lost at standstill clears the position without a fault. CLEAR_FAULT keeps a
-  fault whose condition still holds (result 7) and F01, F02, F05, F09 need homing after.
+  fault whose condition still holds (result 7) and F01, F02, F03, F05, F09 need homing after:
+  the position is not valid and a move is refused (result 6) until START_HOMING re-references it.
+  F03 (stall or over-current) invalidates because a stall leaves the Hall count short of the travel.
 - Plant values (stroke, sensor positions, Hall mm per count, current while moving) are
   simulation placeholders, `TODO(Evans)`.
 
