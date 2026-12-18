@@ -43,15 +43,14 @@ SHA256SUMS). Nothing is published and no tag is needed. A dry run is not a relea
 
 1. The commit is on `main` and its CI is green. The settings file has the values the robot needs (or is still empty: a release that refuses to enable is allowed and useful for the bench).
 2. Run a dry run on that commit (above) and read the Robot result.
-3. `git tag -a h723-v1.0.0 <commit>` and `git push origin h723-v1.0.0`. TODO(Evans): protect `h723-v*` tags (a repository ruleset: only the owner creates them, no deletion, no moving) so that a tag
-   cannot be re-pointed after the release is built.
+3. `git tag -a h723-v1.0.0 <commit>` and `git push origin h723-v1.0.0`. Protecting the `h723-v*` tags (a repository ruleset: only the owner creates them, no deletion, no moving, so that a tag cannot be re-pointed after the release is built) is **a setting that Evans makes himself** in the repository; nobody else can, and the pipeline does not do it ([flashing procedure](../flashing/h723-flash-release-image.md) 1).
 4. Wait for the workflow. The release appears with the set. If the workflow fails, nothing is published; fix, and use the next version (do not move the tag).
 
 ## How to check what is on the robot
 
 1. Download the files of the image from the release page together with `SHA256SUMS`, and run **`sha256sum --check SHA256SUMS`** (all files must say OK).
 2. Flash the **BIN** or **HEX** of the image (or the ELF) of the checked set. The ELF hash is the one written in `robot-<image>.tar.gz` (`robot_output.xml` contains it): the file flashed is the file that
-   was tested. TODO(Evans): the flashing tool and the recorded procedure.
+   was tested. The tool and the procedure are in [the flashing procedure](../flashing/h723-flash-release-image.md) (the tool is a proposal until the first flash; TODO(Evans)).
 3. Write the tag and the image name in the session record of the first power-up checklist (item 44).
 
 ## What a release is not

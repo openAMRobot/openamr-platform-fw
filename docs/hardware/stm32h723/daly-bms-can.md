@@ -37,13 +37,13 @@ by CMake and again by the compiler (#error); the rest are in `Config/oamr_bms_co
 | OAMR_BMS_BOARD_NUMBER (CMake) | 1 | 1 to 127 | owner (board 1); the sheet marks the number with ** and gives no range; 0, the host 0x80 and the broadcast 0xFF are excluded |
 | OAMR_BMS_POLL_PERIOD_MS (CMake) | 1000 | 100 to 10000 | **1000 ms is Evans's proposal; the sheet shows 2 s** for the query ("send periodically", row 2); the range only catches a wrong unit; the highest safe rate is open question 5 |
 | OAMR_BMS_STALE_PERIODS (CMake) | 3 | 1 to 10 | owner: stale = no reply for 3 poll periods |
-| OAMR_BMS_REQUIRE_LIFE_PROGRESS | 1 | 0 or 1 | owner: no progression of the Life counter is not fresh. TODO(Evans): 0 switches the rule off if the first power-up shows that the counter does not roll on every reply |
+| OAMR_BMS_REQUIRE_LIFE_PROGRESS (CMake) | **0 (off)** | 0 or 1 | owner, 18 Dec: **OFF by default** until Evans has checked on the real Daly that Life rolls on every 0x0402 frame (first power-up item 36); then set 1: no progression of the Life counter is not fresh. The rule is kept and switchable |
 | OAMR_BMS_PACK_MAX_DV | 400 (40.0 V) | 0 = off | TODO(Evans): plausibility ceiling of the pack voltage, above the 29.2 V full pack and below the 43.07 V full scale of A; a larger value is a refused frame, not a stored one |
 | OAMR_BMS_CURRENT_ABS_MAX_DA | 0 (off) | 0 = off | TODO(Evans): the rating of the DL-R10K-FTJ is not in the sheet |
 | OAMR_FW6_LOW_BATTERY_MV (CMake) | 22400 | 22400 or higher | owner: 22.4 V or higher. Below it: CMake refuses, the compiler stops (#error), and oamr_fw6_init() returns INVALID |
-| OAMR_FW6_HYSTERESIS_MV (CMake) | 500 | 0 to 5000 | TODO(Evans): proposal; the fault clears at threshold + this. A static assert keeps threshold + band at or below the 27.6 V charger voltage |
-| OAMR_FW6_DISAGREE_MV | 1000 | - | TODO(Evans): proposal; BMS and A differ by more than this: fault |
-| OAMR_FW6_DISAGREE_HYSTERESIS_MV | 200 | below the limit | TODO(Evans): proposal; clears at limit minus this |
+| OAMR_FW6_HYSTERESIS_MV (CMake) | 500 | 0 to 5000 | **owner, 18 Dec: the default** (0.5 V); the fault clears at threshold + this. A static assert keeps threshold + band at or below the 27.6 V charger voltage |
+| OAMR_FW6_DISAGREE_MV | 1000 | - | **owner, 18 Dec: the default** (1.0 V); BMS and A differ by more than this: fault |
+| OAMR_FW6_DISAGREE_HYSTERESIS_MV | 200 | below the limit | **owner, 18 Dec: the default** (0.2 V band); clears at limit minus this |
 
 The CI image Release-Robot-921600 is built with non-default values (board 2, 500 ms, 4 periods, 23000 mV, 600 mV) and the Robot tests compare the record with them.
 
@@ -79,8 +79,8 @@ real traffic; the decoder repeats the check because it is portable. Unused bytes
 ## 4. Freshness and the Life counter
 
 - Per data ID the decoder keeps the receive time of the last accepted frame (`oamr_bms_daly_id_fresh()`).
-- **The BMS is FRESH** when a data-ID-2 frame **with a Life value different from the previous accepted data-ID-2 frame** arrived not more than
-  stale_periods x poll period ago (3 x 1 s by default). The first data-ID-2 frame after the start counts. Any change counts (the step and the direction of
+- **The BMS is FRESH** when a data-ID-2 frame arrived not more than stale_periods x poll period ago (3 x 1 s by default). **With the Life rule ON** (OAMR_BMS_REQUIRE_LIFE_PROGRESS=1; it is OFF by default since 18 Dec)
+  the frame must carry **a Life value different from the previous accepted data-ID-2 frame**; with the rule off any accepted reply of this board counts and a frozen Life is not a fault. The text below describes the rule ON. The first data-ID-2 frame after the start counts. Any change counts (the step and the direction of
   the counter are not in the sheet: it gives "Life: 0 to 255"; calling it a rolling counter is the reading of the owner and the summary of the sheet), so
   255 to 0 is progress and 77 to 77 is not.
 - **WAITING**: nothing has been heard yet and fewer than stale_periods have passed since the start. **STALE**: more than stale_periods x poll period without a
@@ -121,17 +121,19 @@ Declared in `App/Inc/board_bms.h` (board) and `oamr/battery_fw6.h` (portable):
 - `const oamr_fw6_state_t *board_bms_fw6_state()`: `faults` (the bits above), `source` (NONE, BMS, A), `voltage_mv`, `motion_inhibit`;
 - `bool board_bms_motion_inhibit()`: the request alone. It is true until the battery state is known, whenever a fault bit is set, and if the module did not start.
 
-Intended consumer behaviour. The motion supervisor of step 2.2 part B (`firmware/motion_safety`, `board_motion.c`) is the natural consumer: **a proposal, nothing of it is built, this step does not touch those files**, and it is the owner's decision. In its terms: a new input of `oamr_motion_inputs_t` (for example `battery_ok`, from `!board_bms_motion_inhibit()`), a new refusal reason next to the `OAMR_REJECT_*` bits, and a new controlled-stop cause next to `OAMR_STOP_*`:
-- while the request is true, an enable request is refused and consumed (like a missing condition), and motion is blocked;
-- when it turns true during motion: a **controlled stop** (the targets ramp to zero at the deceleration limit, then the disable), with its own stop cause, not an immediate
-  disable: a low battery or a lost BMS is not a hazard that needs the 50 ms path of Y32;
-- when it turns false the supervisor stays disabled: only a new deliberate enable, with every condition true at that time, enables again (the rule of the supervisor for every stop).
+**Wired on 18 Dec (integration step 1; the owner's decision).** The motion supervisor (firmware/motion_safety, board_motion.c) takes `board_bms_motion_inhibit()` as the input `battery_inhibit` of `oamr_motion_inputs_t`, once per pass
+(`board_bms_poll()` runs before `board_drive_poll()` in the same pass):
+- while the request is true an enable request is **refused and consumed** (reason `OAMR_REJECT_BATTERY`) and nothing is sent to the drive;
+- when it turns true while the drive is enabled: the stop cause `OAMR_STOP_BATTERY` and the stop type **QUICK STOP** (CiA 402 controlword 0x0002, then the disable voltage at the standstill: [zlac-motion-path.md](zlac-motion-path.md) section 5);
+  not the 50 ms path of Y32, a low battery or a lost BMS is not that kind of hazard;
+- when it turns false the supervisor **stays disabled**: **no automatic restart**; only a fresh deliberate enable, with every condition true at that time, enables again (the rule of the supervisor for every stop);
+- every fault bit of FW-6 is an inhibit, so a **stale BMS** (also with A normal), a BMS and A that disagree, and a missing battery state stop a moving robot in the same way; a stale BMS with A also low behaves like the low battery.
 
-**TODO(Evans): what does "shutdown" mean for FW-6?** The rule as stated is "low-battery shutdown at 22.4 V or higher". This step only produces the request. Candidates: (a) block
-motion and stop in a controlled way, as above (the proposal); (b) additionally tell the host (micro-ROS) so that it parks or docks; (c) switch something off. Architecture E has no firmware-driven
-contactor (PG0 and PG1 are reserved outputs held low), so (c) would be a new decision. The firmware does none of (b) and (c).
+**"Shutdown" for FW-6 means** (owner, 18 Dec): a controlled stop (quick stop), then motion inhibited until the battery is OK again, with no automatic restart. It does not tell the host (micro-ROS) to park or dock and it switches nothing off
+(Architecture E has no firmware-driven contactor: PG0 and PG1 are reserved outputs held low). Tests: host (`test_motion_supervisor`: low battery while moving, enable refused while inhibited, no motion after the recovery until a fresh enable) and
+Robot ("A Battery That Inhibits Refuses The Enable And Nothing Restarts After The Recovery", "A Stale BMS With A Also Low Stops The Moving Robot Like A Low Battery", the row `battery` of "Every Cause Of A Stop ...").
 
-Where the module sits in the main loop: `board_bms_init()` after `board_drive_init()` and `board_bms_poll(now_us)` after `board_drive_poll(now_us)` in board_loop.c, both inside the
+Where the module sits in the main loop: `board_bms_init()` after `board_drive_init()` and `board_bms_poll(now_us)` **before** `board_drive_poll(now_us)` in board_loop.c (the supervisor reads the inhibit in the pass), both inside the
 existing clock check; it is not a loop-gate check (a BMS fault must not reset the controller).
 
 ## 8. What the record shows
@@ -146,12 +148,12 @@ every refusal counter; per data ID), the health, the decoded values (pack voltag
 3. **The board number** (the sheet has **; the owner says 1): confirm from the first reply identifier.
 4. **The sign of the current:** which direction is discharge? (raw - 30000, positive above; the sheet does not say which way is positive.) The current is stored, not used.
 5. **The highest safe query rate** (the sheet 2 s, Evans 1 s): ask Daly; measure at the first power-up.
-6. **Does the Life counter roll on every 0x0402 frame, and by how much?** If not, the freshness rule turns the robot off permanently; OAMR_BMS_REQUIRE_LIFE_PROGRESS = 0 is the way out.
+6. **Does the Life counter roll on every 0x0402 frame, and by how much?** The rule is OFF by default (18 Dec) until this is checked on the real Daly; if it rolls, build with OAMR_BMS_REQUIRE_LIFE_PROGRESS=1.
 7. The coding of the MOS state bytes (0x0406): the generic relay table of the third worksheet (0 open, 1 closed, 2 fault) is a candidate, not a statement of the sheet.
 8. **Bus-off recovery:** not implemented. The controller stays off after a bus-off (CCCR.INIT is set by the hardware) until reset. Is a software recovery wanted? The Renode controller model has no error counters and no bus-off, so it cannot be tested there.
 9. The min-temperature offset (the note of the sheet places the offset text after the sensor number), the byte order of the remaining capacity, the numbering base of cells and sensors (the Renode model uses 1), and the position of the sensors beyond the first frame (the label typo).
-10. The values marked TODO(Evans) in section 2: ceiling, hysteresis, disagreement limit and band, current limit.
-11. What FW-6 "shutdown" is (section 7).
+10. The values marked TODO(Evans) in section 2: ceiling and current limit (the hysteresis, the disagreement limit and its band are the defaults since 18 Dec).
+11. Decided 18 Dec: what FW-6 "shutdown" is (section 7). Open: whether a stale BMS with A normal should stop a moving robot (it does, as every fault bit is an inhibit).
 
 ## 10. Differences between the sheet and the English summary of it
 
