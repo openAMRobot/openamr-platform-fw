@@ -40,6 +40,9 @@ bool board_sense_fresh(uint64_t now_us);
 
 const board_sense_t *board_sense_latest(void);
 
+/* Forget the last reading: board_sense_fresh() is false until a new one is taken. */
+void board_sense_invalidate(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -74,3 +74,15 @@ target_compile_definitions(test_ioc_contract PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
     OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
+
+add_executable(test_board_loop_clock test_board_loop_clock.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_loop.c)
+target_include_directories(test_board_loop_clock PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(test_board_loop_clock PRIVATE oamr_base_io m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_loop_clock PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_loop_clock COMMAND test_board_loop_clock)

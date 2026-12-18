@@ -91,6 +91,24 @@ never 0. Callers store the epoch with a timestamp and treat a different epoch as
 (the loop resets the debouncers when it changes). The consumer-side check in `firmware/common`
 is unchanged.
 
+**Clock health (independent firmware audit, 18 Dec, finding H1).** The per-step comparison alone
+does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
+ticks against 1000 expected, inside the 2 ms tolerance, and the clock would report OK for ever
+while the watchdog is fed. `oamr_tick_clock` therefore also adds every step to a window of 20
+reference ms (10 x the tolerance) and compares the totals when the window is complete: the fine
+ticks must equal the reference time x 1000 within one tolerance (the errors of the single steps
+cancel, so the tolerance does not grow with the window). A failed window latches
+`OAMR_TICK_FAILED`: the status stays failed until reset, the epoch changes once, the published time
+follows the HAL tick alone, and `board_loop_pass()` drops the debounced inputs and the A/M reading
+and does not refresh the watchdog (`oamr_tick_status_ok` is the one test for "time may be used").
+A step reported `RESYNCED` is added to the window with the fine ticks as read, so alternating
+disagreeing and agreeing steps does not hide a stopped counter; a reference that falls behind by a
+few ms and then catches up cancels in the window and is not a failure. The last watchdog refresh
+after a stop is at most 20 reference ms later, against a run period of 95 to 109 ms; the IWDG then
+resets the board. Covered by `test_tick_clock` (the unit) and `test_board_loop_clock`, which compiles
+the real `board_loop.c` against host stand-ins and asserts the refresh count. Not covered by any
+host test, and listed in the bench checklist: that TIM13 really stops, and the reset follows, on the board.
+
 **IWDG1: boot period and run period.** The counter runs from the LSI: 32 kHz typical, 29.4 to
 33.6 kHz over -40..125 C (DS13313 Rev 5 Table 38, page 117; start-up 80 us typical, 130 us maximum).
 Timeout = prescaler x (reload + 1) / f_LSI. One prescaler, /8 (PR code 1, one count 250 us), for both
