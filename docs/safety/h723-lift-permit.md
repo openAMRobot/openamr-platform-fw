@@ -111,7 +111,7 @@ FDCAN1 and FDCAN2 behave as before; FDCAN2 stays silent.
 ## 5. ArmStatus (placeholder schema) and the host interface
 
 The schema is **not agreed with manipulation**; every field and encoding below is a TODO(Evans) placeholder, and the micro-ROS subscriber is a later step (2.4). ArmStatus reaches the firmware the way the
-`/cmd_vel` host struct does: a plain struct in RAM, the symbol `arm_status_if` (`oamr_arm_status_if_t`, 17 words), written payload first and `update_counter` last by the adapter (a debugger, or the Renode feeder, until then).
+`/cmd_vel` host struct does: a plain struct in RAM, the symbol `arm_status_if` (`oamr_arm_status_if_t`, 17 words), published with an **odd / even generation** (`update_counter`, the last word) by the adapter (a debugger, or the Renode feeder, until then): see the protocol below.
 
 | Field | Meaning (placeholder) |
 |---|---|
@@ -124,7 +124,12 @@ The schema is **not agreed with manipulation**; every field and encoding below i
 | per arm: `health` | 0 = OK; any other value is "not healthy" |
 | per arm: `validity` | 1 = valid; any other value drops the evidence |
 | `bimanual_pose` | the combined pose class, as the #84 vectors carry one; only STOWED is permitted. **Not in the list of fields decided on 17 Dec**: kept because the oracle needs it |
-| `update_counter` | a change is one new message; its local receipt time is the freshness |
+| `update_counter` | the **generation** of the snapshot: odd while the producer is writing, even when it is complete; a new even value is one new message, and its local receipt time is the freshness |
+
+**Publication protocol** (independent firmware audit, 18 Dec, finding H8). The 17 words are shared with a producer that is not synchronised with the main loop, so a word-by-word copy is not coherent by itself (a reader could take a mixed payload under a counter that has not moved yet). The snapshot is a **seqlock**:
+the producer makes the generation odd, writes the 16 payload words, then makes it even (`oamr_arm_status_publish()`, fences between); the reader (`oamr_arm_status_read()`, used by `board_lift.c`) takes a copy only between two reads of the **same even** generation and tries again otherwise (four attempts per pass). Only such a copy is one complete message, and only a complete generation refreshes the evidence:
+a producer that stops between two words leaves the generation odd and nothing is accepted from it (the evidence ages out as ARM_STATUS_STALE); the permit core also ignores an odd generation. A generation that is odd at start-up is ignored, and the first even one is only remembered (stale RAM, as before). Passes in which the snapshot could not be read are counted (`arm_unstable_reads` of the record).
+A producer written for the first version of the interface (a plain +1 per message, the counter last) must be changed: its odd values are read as "writing". The micro-ROS subscriber of a later step must use `oamr_arm_status_publish()` (or the same order of accesses) from its callback.
 
 Missing or stale ArmStatus denies. The freshness limit is a TODO(Evans) setting (`OAMR_LIFT_ARM_STALE_MS`).
 

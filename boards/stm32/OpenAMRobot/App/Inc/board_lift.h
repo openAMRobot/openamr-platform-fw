@@ -18,7 +18,8 @@ extern "C" {
  * the reason table and the frame are in docs/safety/h723-lift-permit.md.
  *
  * The ArmStatus host interface is the plain struct arm_status_if (oamr_arm_status_if_t, firmware/lift_link/include/oamr/lift_permit.h): it is
- * written from outside (the micro-ROS adapter of step 2.4, a debugger, a Renode test through the ELF symbol), payload first and update_counter last.
+ * written from outside (the micro-ROS adapter of step 2.4, a debugger, a Renode test through the ELF symbol) with the odd / even generation protocol of
+ * oamr/lift_permit.h (update_counter is odd while the producer writes and even when the snapshot is complete).
  *
  * board_lift_record is the record of the module, readable by symbol: the settings in use, the state and the counters. All fields are 32 bit, in
  * this order (the Renode tests read them by offset).
@@ -84,7 +85,7 @@ typedef struct {
   uint32_t aux_known;       /* what /base/aux_status last took from board_lift_aux(): 1 the permit is YES or NO, 0 UNKNOWN */
   uint32_t aux_reason_code;
   uint32_t aux_max_age_ms;
-  uint32_t reserved[1];
+  uint32_t arm_unstable_reads; /* passes in which the ArmStatus snapshot could not be read as one complete generation (a write in progress, or it changed during the copy) */
 } board_lift_record_t;
 
 _Static_assert(sizeof(board_lift_record_t) == 216U, "the Renode tests read board_lift_record by offset");

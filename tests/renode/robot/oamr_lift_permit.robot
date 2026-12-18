@@ -660,6 +660,33 @@ The Permit Is Reported In The Aux Status Record
     Base Record Should Be    lift_permit    ${OBS_YES}
     Base Record Should Be    lift_reason    ${R_NONE}
 
+A Writer Paused Between Words Does Not Refresh The Evidence
+    [Documentation]    H8 of the independent firmware audit (18 Dec): the ArmStatus snapshot is 17 words written by a producer that is not synchronised with the main loop. The feeder is an independent bus
+    ...    master that stops in the middle of a message: it makes the generation odd and writes the first 6 payload words (the new left pose, CARRY, is among them), then pauses. The firmware must not
+    ...    take a mixed copy as a message: no new message is counted, the evidence ages out (ARM_STATUS_STALE), the unstable reads are counted. When the writer goes on the whole message is
+    ...    accepted (it says CARRY: ARM_POSE_UNSAFE; the feeder's periodic messages go on after it), and with STOWED messages after it the permit comes back.
+    Require Deploy Image
+    Granted Base
+    ${messages}=    Lift Record    arm_messages
+    ${unstable_before}=    Lift Record    arm_unstable_reads
+    Execute Command    arms LeftPose 2
+    Execute Command    arms Tear 6
+    Run For    0.6
+    Lift Record Should Be    permit    0
+    Lift Record Should Be    reason_wire    ${R_ARM_STALE}
+    Lift Record Should Be    arm_messages    ${messages}
+    ${unstable}=    Lift Record    arm_unstable_reads
+    Should Be True    ${unstable} > ${unstable_before}    the firmware did not see the write in progress
+    Execute Command    arms Complete
+    Run For    0.12
+    ${after}=    Lift Record    arm_messages
+    Should Be True    ${after} >= ${messages} + 1    the completed message was not accepted
+    Lift Record Should Be    permit    0
+    Lift Record Should Be    reason_wire    ${R_ARM_POSE}
+    Execute Command    arms LeftPose 1
+    Step Until Lift Record    permit    1    4.0
+    Lift Record Should Be    reason_wire    ${R_NONE}
+
 The Model Of CTL-017 Sees Stale When The Frames Stop
     [Documentation]    The permit frames stop reaching the node (the model drops that one identifier: a bus fault, not a silent firmware): the node's permit is valid up to 199 ms
     ...    after the last frame that refreshed it and stale from 200 ms (lift-motion.md 4.2 rule 9, the 200 ms of 0x1402:05), counted as a timeout. The firmware goes on sending

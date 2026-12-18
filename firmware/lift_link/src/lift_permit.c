@@ -2,7 +2,60 @@
 /* LANE H, needs two human approvals, one of them Evans. See lift_permit.h. */
 #include "oamr/lift_permit.h"
 
+#include <stdatomic.h>
 #include <string.h>
+
+/* ---- the snapshot protocol (lift_permit.h): an odd/even generation with fences around the payload ----------------------------------------------- */
+
+bool oamr_arm_status_read(oamr_arm_load_fn load, void *ctx, oamr_arm_status_if_t *out, unsigned max_tries)
+{
+    uint32_t words[OAMR_ARM_STATUS_WORDS];
+    unsigned tries;
+    unsigned i;
+
+    if (load == NULL || out == NULL) {
+        return false;
+    }
+    for (tries = 0u; tries < max_tries; tries++) {
+        uint32_t g1 = load(ctx, OAMR_ARM_COUNTER_INDEX);
+        uint32_t g2;
+
+        if ((g1 & 1u) != 0u) {
+            continue; /* the producer is writing */
+        }
+        atomic_thread_fence(memory_order_acquire);
+        for (i = 0u; i < OAMR_ARM_COUNTER_INDEX; i++) {
+            words[i] = load(ctx, i);
+        }
+        atomic_thread_fence(memory_order_acquire);
+        g2 = load(ctx, OAMR_ARM_COUNTER_INDEX);
+        if (g2 == g1) {
+            words[OAMR_ARM_COUNTER_INDEX] = g1;
+            memcpy(out, words, sizeof(*out));
+            return true;
+        }
+    }
+    return false;
+}
+
+void oamr_arm_status_publish(oamr_arm_store_fn store, void *ctx, const oamr_arm_status_if_t *msg, uint32_t *generation)
+{
+    uint32_t words[OAMR_ARM_STATUS_WORDS];
+    unsigned i;
+
+    if (store == NULL || msg == NULL || generation == NULL) {
+        return;
+    }
+    memcpy(words, msg, sizeof(words));
+    store(ctx, OAMR_ARM_COUNTER_INDEX, *generation + 1u); /* odd: writing */
+    atomic_thread_fence(memory_order_release);
+    for (i = 0u; i < OAMR_ARM_COUNTER_INDEX; i++) {
+        store(ctx, i, words[i]);
+    }
+    atomic_thread_fence(memory_order_release);
+    *generation += 2u;
+    store(ctx, OAMR_ARM_COUNTER_INDEX, *generation); /* even: complete */
+}
 
 void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *cfg, uint64_t now_us)
 {
@@ -46,6 +99,10 @@ static void ingest_arms(oamr_lift_permit_t *p, const oamr_arm_status_if_t *a, ui
     bool ok_r;
     oamr_arm_status_t l = to_core(&a->left);
     oamr_arm_status_t r = to_core(&a->right);
+
+    if ((a->update_counter & 1u) != 0u) {
+        return; /* a write in progress is not a snapshot: only a complete generation (even) refreshes the evidence (finding H8) */
+    }
 
     if (a->session_current != p->arm_session) {
         p->arm_session = a->session_current;

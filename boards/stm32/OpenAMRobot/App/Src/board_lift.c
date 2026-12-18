@@ -20,34 +20,20 @@ static oamr_lift_link_t lift;
 static oamr_lift_permit_t permit;
 static bool ready;
 
-#define ARM_IF_WORDS (sizeof(oamr_arm_status_if_t) / sizeof(uint32_t))
-_Static_assert(sizeof(oamr_arm_status_if_t) == 17U * sizeof(uint32_t), "ArmStatus host interface: 17 words, the update counter last");
+_Static_assert(sizeof(oamr_arm_status_if_t) == 17U * sizeof(uint32_t), "ArmStatus host interface: 17 words, the generation last");
 
-/* A consistent copy of the host interface: the counter is the last word, written last; a copy during which it changed is taken again. */
+/* The snapshot of the host interface is read with the odd / even generation protocol of oamr/lift_permit.h (finding H8 of the independent firmware audit,
+ * 18 Dec): a copy is taken only between two reads of the same even generation, so a producer that is not synchronised with this loop (the micro-ROS adapter,
+ * a debugger, a test) can never give a mixed message. A failed read is counted, and the evidence is simply not refreshed. */
+static uint32_t arm_word(void *ctx, unsigned index)
+{
+  (void)ctx;
+  return ((const volatile uint32_t *)(const volatile void *)&arm_status_if)[index];
+}
+
 static bool read_arm_status(oamr_arm_status_if_t *out)
 {
-  volatile const uint32_t *src = (volatile const uint32_t *)(volatile const void *)&arm_status_if;
-  uint32_t words[ARM_IF_WORDS];
-  uint32_t tries;
-
-  for (tries = 0U; tries < 4U; tries++)
-  {
-    uint32_t before = src[ARM_IF_WORDS - 1U];
-    uint32_t i;
-
-    __DMB();
-    for (i = 0U; i < ARM_IF_WORDS; i++)
-    {
-      words[i] = src[i];
-    }
-    __DMB();
-    if (src[ARM_IF_WORDS - 1U] == before)
-    {
-      (void)memcpy(out, words, sizeof(*out));
-      return true;
-    }
-  }
-  return false;
+  return oamr_arm_status_read(arm_word, NULL, out, 4U);
 }
 
 static void permit_init(uint64_t now_us)
@@ -198,6 +184,10 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
   wr.age_us = UINT64_MAX;
   (void)board_drive_wheel_feedback(now_us, &wl, &wr);
   arms_ok = read_arm_status(&arms);
+  if (!arms_ok)
+  {
+    board_lift_record.arm_unstable_reads++;
+  }
 
   /* A fault that blocks the permit: a drive fault, the safety chain not confirmed closed (Y32 open or unknown), a lift bus that is bus-off. */
   blocking = board_drive_record.fault != 0U || board_io_y32_contacts() != BOARD_Y32_CLOSED || can3_stats.bus_off != 0U;

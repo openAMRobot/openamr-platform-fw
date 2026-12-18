@@ -21,7 +21,7 @@
  * ArmStatus is the placeholder schema below (the schema is not agreed with manipulation: every field and every encoding is a
  * TODO(Evans) setting). It reaches the firmware as a plain struct in RAM, written by the micro-ROS adapter (step 2.4) or, until then, by
  * a debugger or a test through the ELF symbol: the same pattern as the host interface of oamr/host_if.h. Freshness is the LOCAL time at which
- * the firmware sees update_counter change; no ROS or header timestamp is ever used. A counter value that is already there at start is
+ * the firmware sees the generation (update_counter) change to a new even value; no ROS or header timestamp is ever used. A counter value that is already there at start is
  * stale RAM, not a message.
  *
  * Pure C11, no HAL, no clock calls: time is passed in.
@@ -58,8 +58,36 @@ typedef struct {
     oamr_arm_report_t left;
     oamr_arm_report_t right;
     uint32_t bimanual_pose; /* the combined pose class (the vectors carry one); only STOWED is permitted */
-    uint32_t update_counter; /* written LAST by the adapter: a change is one new ArmStatus message */
+    uint32_t update_counter; /* the GENERATION of the snapshot (a seqlock): ODD while the producer is writing, EVEN when the snapshot is complete; see below */
 } oamr_arm_status_if_t;
+
+_Static_assert(sizeof(oamr_arm_status_if_t) == 17u * sizeof(uint32_t), "ArmStatus host interface: 17 words, the generation last");
+
+/*
+ * Publication protocol of the snapshot (independent firmware audit, 18 Dec, finding H8). The 17 words are shared with a producer that is not synchronised with
+ * the main loop (the micro-ROS adapter, a debugger, a test), so no word-by-word copy of them is coherent by itself. The protocol is an odd/even generation:
+ *   producer:  generation += 1 (odd, "writing"); fence; write the 16 payload words; fence; generation += 1 (even, "complete");
+ *   consumer:  g1 = generation; if g1 is odd, retry; fence; copy the 16 payload words; fence; g2 = generation; accept the copy only if g2 == g1.
+ * Only a copy that was taken between two reads of the SAME EVEN generation is one complete message, and only such a copy can refresh the evidence; a producer
+ * that is paused between two words leaves the generation odd and nothing is accepted from it. A new message is a new even generation (the old value of the
+ * counter was a plain +1 per message, and the first version of the protocol had no odd state: a producer written for it must be changed). A generation that
+ * is odd at start-up is a write in progress or stale RAM: it is ignored until an even one appears; an even one that is already there at start is stale RAM
+ * and not a message (the first even value seen is only remembered).
+ * The words are reached through a load / store function so that the host tests can pause a writer at every word boundary (the board's functions read and
+ * write the volatile symbol arm_status_if).
+ */
+#define OAMR_ARM_STATUS_WORDS 17u
+#define OAMR_ARM_COUNTER_INDEX 16u
+
+typedef uint32_t (*oamr_arm_load_fn)(void *ctx, unsigned index);
+typedef void (*oamr_arm_store_fn)(void *ctx, unsigned index, uint32_t value);
+
+/* Consumer: true and a complete snapshot in *out (with its even generation in update_counter), or false after max_tries attempts (a write in progress or
+ * unstable). After a failed read *out must not be used. */
+bool oamr_arm_status_read(oamr_arm_load_fn load, void *ctx, oamr_arm_status_if_t *out, unsigned max_tries);
+
+/* Producer: publishes msg (its update_counter is ignored) as the next generation. *generation is the producer's own even generation, advanced by 2. */
+void oamr_arm_status_publish(oamr_arm_store_fn store, void *ctx, const oamr_arm_status_if_t *msg, uint32_t *generation);
 
 /* ---- evidence ------------------------------------------------------------------------------------------------------------------------ */
 

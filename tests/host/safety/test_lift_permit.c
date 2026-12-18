@@ -85,7 +85,7 @@ static void report(oamr_arm_report_t *r, uint32_t pose, uint32_t sequence)
     r->validity = OAMR_ARM_REPORT_VALID;
 }
 
-/* A new ArmStatus message with both arms stowed and idle: the adapter writes the payload, then bumps the counter. */
+/* A new ArmStatus message with both arms stowed and idle: the adapter writes the payload, then the next EVEN generation (update_counter, lift_permit.h). */
 static void arm_message(rig_t *r)
 {
     r->sequence++;
@@ -93,7 +93,7 @@ static void arm_message(rig_t *r)
     report(&r->arms.left, (uint32_t)OAMR_POSE_STOWED, r->sequence);
     report(&r->arms.right, (uint32_t)OAMR_POSE_STOWED, r->sequence);
     r->arms.bimanual_pose = (uint32_t)OAMR_POSE_STOWED;
-    r->arms.update_counter++;
+    r->arms.update_counter += 2u;
 }
 
 static void rig_init(rig_t *r, bool bench)
@@ -345,7 +345,7 @@ static void test_session_rules_of_the_arm_status(void)
     r.arms.session_current = 0u;
     step(&r, true, false);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_ARM_STATUS_MISSING);
-    r.arms.update_counter++;
+    r.arms.update_counter += 2u;
     step(&r, true, false);
     CHECK(!r.p.permit && r.p.arm_rejected == 1u);
     /* a new session: the old reports no longer match; the first report of the new session is accepted */
@@ -359,7 +359,7 @@ static void test_session_rules_of_the_arm_status(void)
     step(&r, true, false);
     CHECK(!r.p.permit && r.p.arm_rejected == 1u);
     {
-        uint32_t n = r.arms.update_counter + 1u;
+        uint32_t n = r.arms.update_counter + 2u;
 
         report(&r.arms.left, (uint32_t)OAMR_POSE_STOWED, 1u);
         report(&r.arms.right, (uint32_t)OAMR_POSE_STOWED, 1u);
@@ -371,9 +371,36 @@ static void test_session_rules_of_the_arm_status(void)
     CHECK(r.p.permit);
     /* an arm report whose sequence goes backwards is rejected */
     r.arms.left.sequence = 0u;
-    r.arms.update_counter++;
+    r.arms.update_counter += 2u;
     step(&r, true, false);
     CHECK(!r.p.permit && r.p.arm_rejected == 2u);
+}
+
+/* H8: a generation that is odd is a write in progress. It never refreshes the evidence, whatever the payload says, and the complete generation that follows does. */
+static void test_an_odd_generation_is_a_write_in_progress_and_never_a_message(void)
+{
+    rig_t r;
+
+    granted(&r);
+    CHECK(r.p.permit && r.p.arm_messages > 0u);
+    {
+        uint32_t messages = r.p.arm_messages;
+        uint32_t rejected = r.p.arm_rejected;
+        uint32_t odd = r.arms.update_counter + 1u;
+
+        /* the producer is in the middle of a message: new pose words are there, the generation is odd; the evidence must age out as if nothing came */
+        r.sequence++;
+        report(&r.arms.left, (uint32_t)OAMR_POSE_CARRY, r.sequence);
+        report(&r.arms.right, (uint32_t)OAMR_POSE_STOWED, r.sequence);
+        r.arms.update_counter = odd;
+        run(&r, ARM_STALE_US + MS(40), true, false);
+        CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_ARM_STATUS_STALE);
+        CHECK(r.p.arm_messages == messages && r.p.arm_rejected == rejected);
+        /* the producer finishes: the next EVEN generation is one complete message (it says CARRY), accepted whole */
+        r.arms.update_counter = odd + 1u;
+        step(&r, true, false);
+        CHECK(r.p.arm_messages == messages + 1u && !r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_ARM_POSE_UNSAFE);
+    }
 }
 
 static void test_a_counter_already_set_at_boot_is_not_a_message(void)
@@ -384,7 +411,7 @@ static void test_a_counter_already_set_at_boot_is_not_a_message(void)
     memset(&r, 0, sizeof(r));
     r.now = MS(100);
     r.sequence = 5u;
-    r.arms.update_counter = 77u; /* stale RAM */
+    r.arms.update_counter = 76u; /* stale RAM */
     arm_message(&r);             /* leaves update_counter at 78 */
     oamr_lift_permit_init(&r.p, &c, r.now);
     r.in.base_health_ok = true;
@@ -619,6 +646,7 @@ int main(void)
     RUN(test_an_arm_leaving_stowed_motion_or_a_fault_withdraws_at_once);
     RUN(test_the_arm_returning_restores_the_flag_but_replays_nothing);
     RUN(test_session_rules_of_the_arm_status);
+    RUN(test_an_odd_generation_is_a_write_in_progress_and_never_a_message);
     RUN(test_a_counter_already_set_at_boot_is_not_a_message);
     RUN(test_link_loss_withdraws_at_once);
     RUN(test_blocking_fault_and_health_withdraw_with_base_fault);

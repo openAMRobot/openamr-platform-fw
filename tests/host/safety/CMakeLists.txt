@@ -47,6 +47,7 @@ oamr_add_lift_test(test_base_permit)
 oamr_add_lift_test(test_motion_interlock)
 oamr_add_lift_test(test_lift_link)
 oamr_add_lift_test(test_lift_permit)
+oamr_add_lift_test(test_arm_status)
 
 # The settings header (boards/stm32/OpenAMRobot/Config/oamr_lift_config.h): the defaults, and the refusals the compiler enforces.
 set(LIFT_CONFIG_DIR "${REPO_ROOT}/boards/stm32/OpenAMRobot/Config")
