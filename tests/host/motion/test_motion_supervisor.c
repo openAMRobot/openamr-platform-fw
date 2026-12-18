@@ -21,6 +21,8 @@ typedef struct {
     bool accept_cw;      /* the controller takes the frame */
     bool drive_follows;  /* the drive reacts to the controlwords */
     uint16_t statusword; /* what the drive shows now */
+    bool quick_stop_ends_disabled; /* the drive leaves quick stop by itself */
+    bool fault_reset_works;
     uint64_t now;
 } sim_t;
 
@@ -50,7 +52,19 @@ static bool sim_cw(void *ctx, uint16_t cw) {
             sim.statusword = 0x0037u;
             break;
         case OAMR_CW_DISABLE_VOLTAGE:
-            sim.statusword = 0x0050u;
+            if (sim.statusword != 0x0018u) {
+                sim.statusword = 0x0050u; /* a drive in "fault" ignores it */
+            }
+            break;
+        case OAMR_CW_QUICK_STOP:
+            if (sim.statusword == 0x0037u) {
+                sim.statusword = sim.quick_stop_ends_disabled ? 0x0050u : 0x0017u; /* transition 11, then (option code 605Ah) 12 by itself or not */
+            }
+            break;
+        case OAMR_CW_FAULT_RESET:
+            if (sim.statusword == 0x0018u && sim.fault_reset_works) {
+                sim.statusword = 0x0050u; /* transition 15 */
+            }
             break;
         default:
             break;
@@ -88,6 +102,7 @@ static void setup(void) {
     (void)memset(&sim, 0, sizeof(sim));
     sim.accept_cw = true;
     sim.drive_follows = true;
+    sim.fault_reset_works = true;
     sim.statusword = 0x0050u; /* switch on disabled */
     sim.now = 1000u * MS;
     oamr_motion_init(&m, &cfg, &ops);
@@ -242,7 +257,9 @@ static void stop_case(void (*breaker)(void), oamr_stop_cause_t cause, bool immed
     pass(1u, false);
     CHECK(m.cause == cause);
     CHECK(m.stops[cause] == 1u);
+    CHECK(oamr_stop_type(cause) == (immediate ? OAMR_STOP_TYPE_DISABLE_VOLTAGE : OAMR_STOP_TYPE_QUICK_STOP));
     if (immediate) {
+        CHECK(m.stop_type == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
         /* The first frame of the stop sequence is the disable controlword, sent in the pass that sees the cause, and the zero targets follow. */
         CHECK(sim.n_cw == cw_before + 1u && sim.cw[cw_before] == OAMR_CW_DISABLE_VOLTAGE);
         CHECK(sim.cw_us[cw_before] == t_cause);
@@ -250,12 +267,20 @@ static void stop_case(void (*breaker)(void), oamr_stop_cause_t cause, bool immed
         CHECK(sim.zero_targets >= 1u);
         CHECK(!oamr_motion_permit(&m));
     } else {
+        /* A quick stop: the first frame is the quick-stop controlword in the pass of the cause, the zero targets follow, the drive shows "quick stop active". */
         CHECK(m.state == OAMR_MOTION_STOPPING);
-        CHECK(oamr_motion_permit(&m) && oamr_motion_force_zero_command(&m)); /* the ramp: the command is zero, targets go down at the limit */
-        CHECK(sim.n_cw == cw_before);
+        CHECK(!oamr_motion_permit(&m) && oamr_motion_force_zero_command(&m)); /* the permit is withdrawn and the command is zero while the drive brakes */
+        CHECK(sim.n_cw == cw_before + 1u && sim.cw[cw_before] == OAMR_CW_QUICK_STOP);
+        CHECK(sim.cw_us[cw_before] == t_cause && m.first_frame_us == t_cause);
+        CHECK(sim.zero_targets >= 1u);
+        CHECK(m.stop_type == OAMR_STOP_TYPE_QUICK_STOP && m.quick_stops_sent == 1u);
+        CHECK(sim.statusword == 0x0017u);
+        pass(30u, false);
+        CHECK(m.state == OAMR_MOTION_STOPPING && sim.n_cw == cw_before + 1u); /* braking: no second frame while the drive follows */
         in.wheels_stopped = true;
         pass(10u, false);
-        CHECK(sim.n_cw == cw_before + 1u && sim.cw[cw_before] == OAMR_CW_DISABLE_VOLTAGE);
+        CHECK(sim.n_cw == cw_before + 2u && sim.cw[cw_before + 1u] == OAMR_CW_DISABLE_VOLTAGE); /* standstill: transition 12 */
+        CHECK(m.first_frame_us == t_cause); /* the first frame stays the quick stop */
     }
     pass(5u, false);
     CHECK(m.state == OAMR_MOTION_DISABLED);
@@ -267,6 +292,16 @@ static void stop_case(void (*breaker)(void), oamr_stop_cause_t cause, bool immed
     }
     CHECK(m.state == OAMR_MOTION_DISABLED);
     CHECK(m.enables_accepted == 1u);
+    if (cause == OAMR_STOP_DRIVE_FAULT) {
+        /* A drive fault is latched: an enable is refused until the deliberate fault reset (owner, 18 Dec). */
+        pass(1u, true);
+        CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u);
+        in.fault_reset_edge = true;
+        pass(1u, false);
+        in.fault_reset_edge = false;
+        pass(5u, false);
+        CHECK(!m.fault_latched && m.state == OAMR_MOTION_DISABLED && m.enables_accepted == 1u);
+    }
     /* Only a new request, with every condition true, does. */
     pass(1u, true);
     CHECK(m.state == OAMR_MOTION_ENABLING && m.enables_accepted == 2u);
@@ -281,6 +316,8 @@ static void c_fault(void) { in.drive_fault = true; }
 static void c_readback(void) { in.readback_match = false; }
 static void c_feedback(void) { in.feedback_valid = false; }
 static void c_bus(void) { in.bus_ok = false; }
+static void c_permit(void) { in.permit_denied = true; in.wheels_stopped = false; }
+static void c_battery(void) { in.battery_inhibit = true; in.wheels_stopped = false; }
 
 static void test_every_stop_cause_has_its_response_and_nothing_re_enables(void) {
     stop_case(c_y32, OAMR_STOP_Y32, true);
@@ -292,6 +329,246 @@ static void test_every_stop_cause_has_its_response_and_nothing_re_enables(void) 
     stop_case(c_bus, OAMR_STOP_BUS, true);
     stop_case(c_host, OAMR_STOP_HOST_HEARTBEAT, false);
     stop_case(c_cmd, OAMR_STOP_CMD_VEL_STALE, false);
+    stop_case(c_permit, OAMR_STOP_PERMIT_DENIED, false);
+    stop_case(c_battery, OAMR_STOP_BATTERY, false);
+}
+
+static void test_the_stop_type_table_is_the_owners(void) {
+    /* Owner, 18 Dec: QUICK STOP for the controlled causes (stale /cmd_vel, host heartbeat, permit denied, FW-6); DISABLE VOLTAGE for a drive fault, a read-back
+     * mismatch and power loss (the drive's heartbeat), and the Y32 frame stays 0x0000. The three not named by the owner are disable voltage. */
+    CHECK(oamr_stop_type(OAMR_STOP_CMD_VEL_STALE) == OAMR_STOP_TYPE_QUICK_STOP);
+    CHECK(oamr_stop_type(OAMR_STOP_HOST_HEARTBEAT) == OAMR_STOP_TYPE_QUICK_STOP);
+    CHECK(oamr_stop_type(OAMR_STOP_PERMIT_DENIED) == OAMR_STOP_TYPE_QUICK_STOP);
+    CHECK(oamr_stop_type(OAMR_STOP_BATTERY) == OAMR_STOP_TYPE_QUICK_STOP);
+    CHECK(oamr_stop_type(OAMR_STOP_DRIVE_FAULT) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_READBACK) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_ZLAC_HEARTBEAT) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_Y32) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_FEEDBACK) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_BUS) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_ENABLE_FAILED) == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(oamr_stop_type(OAMR_STOP_NONE) == OAMR_STOP_TYPE_NONE && oamr_stop_type(OAMR_STOP_BOOT) == OAMR_STOP_TYPE_NONE);
+    CHECK(OAMR_CW_QUICK_STOP == 0x0002u && OAMR_CW_FAULT_RESET == 0x0080u); /* CiA 402: bit 2 low with bit 1 high; bit 7 */
+    CHECK(OAMR_STOP_COUNT == 13);
+}
+
+static void test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled(void) {
+    setup();
+    sim.quick_stop_ends_disabled = true; /* option code 605Ah: slow down and go to "switch on disabled" */
+    enable_to_enabled();
+    in.cmd_fresh = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && sim.cw[sim.n_cw - 1u] == OAMR_CW_QUICK_STOP);
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.cause == OAMR_STOP_CMD_VEL_STALE);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_QUICK_STOP); /* no disable voltage was needed */
+}
+
+static void test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled(void) {
+    unsigned i;
+    unsigned before;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false; /* the drive ignores the controlwords: it stays operation enabled */
+    sim.statusword = 0x0037u;
+    in.host_alive = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    before = sim.n_cw;
+    CHECK(m.state == OAMR_MOTION_STOPPING && sim.cw[before - 1u] == OAMR_CW_QUICK_STOP);
+    for (i = 0; i < 3u; ++i) {
+        pass(100u, false);
+    }
+    CHECK(m.quick_stops_repeated >= 2u && sim.cw[sim.n_cw - 1u] == OAMR_CW_QUICK_STOP);
+    pass(150u, false); /* the ramp limit */
+    CHECK(m.state == OAMR_MOTION_DISABLING && sim.cw[sim.n_cw - 1u] == OAMR_CW_DISABLE_VOLTAGE);
+}
+
+static void test_a_quick_stop_frame_that_the_controller_refused_is_sent_again(void) {
+    setup();
+    enable_to_enabled();
+    sim.accept_cw = false;
+    in.cmd_fresh = false;
+    in.wheels_stopped = true; /* standstill alone must not disable before the quick stop frame went out */
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && m.qs_pending && sim.zero_targets >= 1u);
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING); /* still waiting for the controller */
+    sim.accept_cw = true;
+    pass(1u, false);
+    /* the quick stop first, and at the standstill the disable voltage after it (transition 12), in this order */
+    CHECK(sim.n_cw >= 2u && sim.cw[sim.n_cw - 2u] == OAMR_CW_QUICK_STOP && sim.cw[sim.n_cw - 1u] == OAMR_CW_DISABLE_VOLTAGE && !m.qs_pending);
+}
+
+static void test_an_immediate_cause_during_a_quick_stop_changes_the_type(void) {
+    setup();
+    enable_to_enabled();
+    in.cmd_fresh = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && m.stop_type == OAMR_STOP_TYPE_QUICK_STOP);
+    in.zlac_hb_alive = false; /* the drive lost its power */
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.cause == OAMR_STOP_ZLAC_HEARTBEAT && m.stop_type == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_DISABLE_VOLTAGE);
+}
+
+static void test_a_quick_stop_cause_while_enabling_is_a_disable_voltage(void) {
+    setup();
+    pass(1u, true);
+    in.battery_inhibit = true;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.cause == OAMR_STOP_BATTERY && m.stop_type == OAMR_STOP_TYPE_DISABLE_VOLTAGE);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_DISABLE_VOLTAGE);
+}
+
+static void test_a_battery_or_permit_inhibit_refuses_the_enable_and_nothing_restarts(void) {
+    unsigned i;
+    setup();
+    in.battery_inhibit = true;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_BATTERY) != 0u && sim.n_cw == 0u);
+    in.battery_inhibit = false;
+    in.permit_denied = true;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_PERMIT) != 0u && sim.n_cw == 0u);
+    in.permit_denied = false;
+    /* The battery goes low while moving, the robot quick-stops, the battery recovers: no motion until a fresh request. */
+    enable_to_enabled();
+    in.battery_inhibit = true;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && m.cause == OAMR_STOP_BATTERY);
+    in.wheels_stopped = true;
+    for (i = 0; i < 5u; ++i) {
+        pass(10u, false);
+    }
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+    pass(1u, true); /* a request while it is still low: refused and consumed */
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_BATTERY) != 0u);
+    in.battery_inhibit = false; /* the battery recovers */
+    for (i = 0; i < 300u; ++i) {
+        pass(10u, false);
+    }
+    CHECK(m.state == OAMR_MOTION_DISABLED); /* no automatic restart */
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_ENABLING); /* a fresh enable works */
+}
+
+static void test_a_permit_denied_while_enabled_is_a_quick_stop(void) {
+    setup();
+    enable_to_enabled();
+    in.permit_denied = true;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && m.cause == OAMR_STOP_PERMIT_DENIED);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_QUICK_STOP);
+}
+
+/* ---- the fault latch and the fault reset (owner, 18 Dec: an enable NEVER resets a drive fault) ---------------------------------------------------------- */
+
+static void fault_pass(unsigned dt_ms, bool enable_edge, bool reset_edge) {
+    in.fault_reset_edge = reset_edge;
+    pass(dt_ms, enable_edge);
+    in.fault_reset_edge = false;
+}
+
+static void make_a_latched_fault(void) {
+    setup();
+    enable_to_enabled();
+    sim.statusword = 0x0018u; /* the drive faults by itself */
+    pass(1u, false);
+    CHECK(m.cause == OAMR_STOP_DRIVE_FAULT && m.fault_latched);
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+}
+
+static void test_an_enable_with_a_latched_fault_is_refused_and_does_not_reset_it(void) {
+    unsigned n;
+    make_a_latched_fault();
+    n = sim.n_cw;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u);
+    CHECK(sim.n_cw == n && sim.statusword == 0x0018u); /* no controlword at all: the enable did not touch the fault */
+    CHECK(m.fault_latched && m.fault_resets_done == 0u);
+    /* The drive recovers by itself (the statusword shows switch on disabled): the latch is the supervisor's own memory, an enable is still refused. */
+    sim.statusword = 0x0050u;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u && sim.n_cw == n);
+}
+
+static void test_a_fault_reset_clears_the_fault_and_a_fresh_enable_works(void) {
+    make_a_latched_fault();
+    fault_pass(1u, false, true);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_FAULT_RESET); /* bit 7: transition 15 */
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+    pass(5u, false);
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u && sim.statusword == 0x0050u);
+    CHECK(m.state == OAMR_MOTION_DISABLED); /* a reset enables nothing */
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_ENABLING && m.enables_accepted == 2u); /* the fresh enable */
+}
+
+static void test_a_held_fault_reset_counter_does_nothing(void) {
+    unsigned i;
+    unsigned n;
+    make_a_latched_fault();
+    n = sim.n_cw;
+    for (i = 0; i < 50u; ++i) {
+        pass(10u, false); /* the counter is held: the board gives no edge */
+    }
+    CHECK(sim.n_cw == n && m.fault_latched && m.fault_reset_requests == 0u);
+}
+
+static void test_a_fault_reset_that_the_drive_does_not_follow_leaves_the_fault_latched(void) {
+    make_a_latched_fault();
+    sim.fault_reset_works = false;
+    fault_pass(1u, false, true);
+    CHECK(m.fr_pending);
+    pass(150u, false);
+    CHECK(m.fr_pending);
+    pass(100u, false); /* the step timeout */
+    CHECK(!m.fr_pending && m.fault_latched && m.fault_resets_failed == 1u);
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u);
+}
+
+static void test_a_fault_reset_in_the_wrong_place_is_refused_or_ignored(void) {
+    unsigned n;
+    make_a_latched_fault();
+    in.bus_ok = false;
+    n = sim.n_cw;
+    fault_pass(1u, false, true);
+    CHECK(sim.n_cw == n && m.fault_resets_refused == 1u && (m.last_fault_reset_reject & OAMR_REJECT_BUS) != 0u && m.fault_latched);
+    in.bus_ok = true;
+    in.zlac_hb_alive = false;
+    fault_pass(1u, false, true);
+    CHECK(sim.n_cw == n && m.fault_resets_refused == 2u && (m.last_fault_reset_reject & OAMR_REJECT_ZLAC_HEARTBEAT) != 0u);
+    in.zlac_hb_alive = true;
+    /* A fault reset while enabled is ignored: only a disabled supervisor takes it. */
+    setup();
+    enable_to_enabled();
+    n = sim.n_cw;
+    fault_pass(1u, false, true);
+    CHECK(m.state == OAMR_MOTION_ENABLED && sim.n_cw == n && m.fault_resets_ignored == 1u);
+    /* No fault: nothing to reset. */
+    setup();
+    fault_pass(1u, false, true);
+    CHECK(sim.n_cw == 0u && m.fault_resets_ignored == 1u && m.state == OAMR_MOTION_DISABLED);
+}
+
+static void test_a_drive_that_faults_while_disabled_is_latched(void) {
+    setup();
+    pass(1u, false);
+    sim.statusword = 0x0018u;
+    pass(1u, false);
+    CHECK(m.fault_latched);
+    sim.statusword = 0x0050u;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u);
+    fault_pass(1u, false, true); /* the drive is healthy again: the reset clears the supervisor's latch without a controlword */
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u);
 }
 
 static void test_a_statusword_fault_stops_at_once_and_a_cleared_fault_does_not_enable(void) {
@@ -430,6 +707,20 @@ int main(void) {
     RUN(test_an_enable_request_with_a_missing_condition_is_refused_and_consumed);
     RUN(test_a_drive_that_is_not_in_switch_on_disabled_refuses);
     RUN(test_every_stop_cause_has_its_response_and_nothing_re_enables);
+    RUN(test_the_stop_type_table_is_the_owners);
+    RUN(test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled);
+    RUN(test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled);
+    RUN(test_a_quick_stop_frame_that_the_controller_refused_is_sent_again);
+    RUN(test_an_immediate_cause_during_a_quick_stop_changes_the_type);
+    RUN(test_a_quick_stop_cause_while_enabling_is_a_disable_voltage);
+    RUN(test_a_battery_or_permit_inhibit_refuses_the_enable_and_nothing_restarts);
+    RUN(test_a_permit_denied_while_enabled_is_a_quick_stop);
+    RUN(test_an_enable_with_a_latched_fault_is_refused_and_does_not_reset_it);
+    RUN(test_a_fault_reset_clears_the_fault_and_a_fresh_enable_works);
+    RUN(test_a_held_fault_reset_counter_does_nothing);
+    RUN(test_a_fault_reset_that_the_drive_does_not_follow_leaves_the_fault_latched);
+    RUN(test_a_fault_reset_in_the_wrong_place_is_refused_or_ignored);
+    RUN(test_a_drive_that_faults_while_disabled_is_latched);
     RUN(test_a_statusword_fault_stops_at_once_and_a_cleared_fault_does_not_enable);
     RUN(test_the_drive_leaving_operation_enabled_stops_the_supervisor);
     RUN(test_the_ramp_has_a_time_limit);
