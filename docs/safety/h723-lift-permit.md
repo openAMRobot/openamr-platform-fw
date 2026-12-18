@@ -19,14 +19,14 @@ under which CTL-017, the final local gate of the lift, accepts a lift command; C
 The logic is portable C11 (no HAL, no clock calls: time is passed in). The board adapter is the only code that touches FDCAN3. Nothing in the image is specific to Renode.
 
 Decisions this follows (Evans, 15 and 17 Dec; public references in brackets): poses **STOWED only** (OD-6; CARRY is future work and stays a pose class that is never
-permitted; #84's `approved_poses` mask, its CONFLICT C8, is resolved to STOWED only); "base stopped" is the E-01 rev 5 rule, both wheels below 1 rpm continuously for 500 ms
-(settings, provisional pending B5); the frame and the reason codes are the I8 Lift Permit design v0; the producer is the base, CTL-017 is the final gate (platform-fw #20, D14).
+permitted; #84's `approved_poses` mask, its CONFLICT C8, is resolved to STOWED only); "base stopped" is the **one shared base_stopped rule** of the firmware (E-01 rev 5: both wheels below 1 rpm continuously for 500 ms; settings
+OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS, provisional pending B5; Evans, 18 Dec, decision 5; docs/hardware/stm32h723/zlac-motion-path.md section 5.1) (section 7.1); the frame and the reason codes are the I8 Lift Permit design v0; the producer is the base, CTL-017 is the final gate (platform-fw #20, D14).
 
 ## 2. The grant rule
 
 The permit flag is 1 only when **all** of these hold at the evaluation:
 
-1. the base is stopped: both wheels below the limit continuously for the hold time, from **valid, fresh** ZLAC feedback; invalid or stale feedback is "not stopped" and restarts the hold;
+1. the base is stopped, **by the one shared rule** (§board_base_stopped()§, section 7.1): both wheels below the limit continuously for the hold time, from valid ZLAC feedback; invalid feedback is "not stopped" and restarts the hold;
 2. fresh, current-session ArmStatus says both arms and the combined pose are **STOWED**, with no active trajectory, jog, motion or stopping, and healthy controllers;
 3. the base controller's own health is OK (the main loop's clock, input and sense checks);
 4. no blocking fault: a latched drive-path fault, the Y32 contacts not confirmed closed (open or unknown), or FDCAN3 bus-off;
@@ -37,16 +37,16 @@ the producer starts with no evidence and no session, the permit is 0 with reason
 Restoring replays no lift command: this firmware has no function that builds RPDO1 or RPDO2 (section 4), and a Robot test checks that no such frame is ever on the bus.
 
 The evaluation is the model of #84 (`tools/spec/model.py`, `BasePermitModel`), ported to C and replayed against its ten vectors (section 8). Order of the reasons (the first that applies):
-not configured; wheel feedback missing or stale; base moving; stop not yet qualified; ArmStatus missing; ArmStatus stale; arm fault; arm motion; arm pose; base fault; link lost.
+not configured; wheel feedback not valid; base moving; stop not yet qualified; ArmStatus missing; ArmStatus stale; arm fault; arm motion; arm pose; base fault; link lost.
 
-**Stop criterion.** Each wheel's feedback (606Ch, 0.1 rpm resolution, converted to rad/s by the drive backend) must be below the limit (`OAMR_LIFT_STOP_WHEEL_MRPM`, 1000 = 1 rpm) at every evaluation of the hold
-(`OAMR_LIFT_STOP_HOLD_MS`, 500). The two wheels are judged **each on its own**: wheels turning in opposite directions each below 1 rpm are "stopped" by this rule. The model of #84 uses a
-different criterion (body speed v and yaw rate w from the two wheels, with a track width, 0.01 m/s and 0.02 rad/s); both are supported by the core, each only when its limits are configured, and the
-vectors run on the v / w one unchanged. The board configures the per-wheel one only (no track width is needed). **For Evans:** the two differ; the rpm rule is the one decided.
+**Stop criterion.** There is none in the permit. The permit producer takes a **stop evidence** once per pass from the one base_stopped rule (section 7.1): STOPPED, NOT_QUALIFIED (both wheels
+below the limit now, the hold not complete), MOVING, or UNKNOWN (the wheel feedback is not valid). The model of #84 judges the wheels from samples (the v / w criterion with a track width, the
+hold, the freshness); that computation is **not in the firmware any more**: the vector driver carries it in its own test harness (`tests/host/safety/wheel_stop_harness.h`) and hands the result to the same
+producer as the evidence, so the ten vectors still run unchanged against the producer that is in the image.
 
-**Freshness** is the local time at which this firmware saw the evidence arrive; no ROS or header timestamp is used. A wheel sample older than `OAMR_LIFT_WHEEL_STALE_MS` (100) is not
-"stopped" evidence; an ArmStatus message older than `OAMR_LIFT_ARM_STALE_MS` (200) is stale. Both are TODO(Evans) settings (the 200 ms is the test value of the #84 vectors).
-A counter value that is already in the ArmStatus struct at start is stale RAM and not a message.
+**Freshness** of the ArmStatus is the local time at which this firmware saw the evidence arrive; no ROS or header timestamp is used. An ArmStatus message older than `OAMR_LIFT_ARM_STALE_MS` (200) is
+stale (a TODO(Evans) setting: 200 is the test value of the #84 vectors). The freshness of the wheel feedback is the drive backend's (it refuses a sample older than `OAMR_ZLAC_FEEDBACK_MAX_AGE_US`, 60 ms): the
+permit has no wheel freshness setting. A counter value that is already in the ArmStatus struct at start is stale RAM and not a message.
 
 **Re-grant, and "never restored automatically".** The contract (`docs/ctl017_permit_contract.md` section 1) says the permit is "never restored automatically or replayed". `model.py` has no latch:
 when the evidence is complete again the flag is granted again with the next frame (the vectors `permit_base_06` and `permit_ctl_03` show it), and that is what this firmware does. The reading that
@@ -62,8 +62,8 @@ I8 Lift Permit design v0 (Evans, 15 Dec 2026); the contract section 4.6 carries 
 |---|---|---|
 | 0 | NONE | the permit is granted |
 | 1 | UNKNOWN | boot (`BOOT`), not configured (`NOT_CONFIGURED`), and **any denial during the first `OAMR_LIFT_UNKNOWN_HOLD_MS` (1000) after start** (a report only: the deny does not depend on it) |
-| 2 | BASE_MOVING | a wheel at or above the limit (`BASE_MOVING`), or the base has not yet been below it for the whole hold (`BASE_STOP_NOT_QUALIFIED`) |
-| 3 | BASE_FEEDBACK_INVALID | a wheel's feedback is missing, invalid or older than the wheel limit |
+| 2 | BASE_MOVING | the shared rule says not stopped with valid feedback: a wheel at or above the limit (`BASE_MOVING`), or both below it for less than the hold (`BASE_STOP_NOT_QUALIFIED`) |
+| 3 | BASE_FEEDBACK_INVALID | the wheel feedback is not valid (missing, invalid, stale: the drive backend's validity) |
 | 4 | ARM_STATUS_MISSING | no accepted ArmStatus (none yet, a rejected message, a wrong or no session, a report marked invalid) |
 | 5 | ARM_STATUS_STALE | the last accepted ArmStatus is older than the arm limit |
 | 6 | ARM_POSE_UNSAFE | either arm, or the combined pose, is not STOWED (CARRY, OTHER and UNKNOWN included) |
@@ -88,7 +88,7 @@ Contract: openamr-upperbody-fw, branch `night-shift/fw9-lift-motion-fix2-2026-12
 | bytes 1 to 2 | producer boot identity u16, the low 16 bits of the I8 boot_id | contract 4.3 |
 | bytes 3 to 4 | sequence u16, +1 per frame transmitted by this boot, 65535 wraps to 0, the first frame of a boot is 1 | contract 4.2; lift-motion 4.2 rule 2 (forward = difference 1 to 32767 mod 2^16) |
 | byte 5 | reason u8 | contract 4.6 |
-| byte order | little endian | CANopen (CiA 301). **The contract states no byte order for this object**; its OD says "little endian" for TPDO1 (OD section 3) and lift-motion 4.1 says "u16 LE" for boot and sequence: this firmware sends little endian, and a host test pins the bytes |
+| byte order | **little endian** (decided) | the 15 Dec decision, written into the permit contract by the docs proposal openamr-upperbody-fw #29 (draft; it also finishes vector P6 and notes the 16-bit boot identity as an open item). Until it is merged the contract file of the branch cited above states no byte order; CANopen (CiA 301) and its OD (TPDO1) and lift-motion 4.1 ("u16 LE") agree with it. A host test pins the bytes |
 | period | **50 ms** (`OAMR_LIFT_PERMIT_PERIOD_MS`), anchored: a late pass does not move the next frame; a frame the controller refuses is repeated at the next pass and does not use up its sequence number | decision of 15 Dec; contract 4.4 (the period belongs to the producer) |
 | withdrawal | a change from 1 to 0 sends a frame **at once** (an extra frame; the grid restarts 50 ms after it) | this design; the contract says "withdrawn at once" |
 | stale at CTL-017 | **200 ms** (CTL-017's 0x1402:05, `OAMR_LIFT_PERMIT_STALE_MS`, recorded here, enforced by the node) | decision of 15 Dec; lift-motion 4.1 |
@@ -138,8 +138,20 @@ permit **and** the interlock allow (the supervisor is asked first, so the interl
 (`board_motion.c`: one expression and one include).
 
 **What a denial is.** It zeroes the targets of that control tick. It is **not** a stop of the supervisor: the supervisor stays enabled, and the targets flow again when the evidence is complete again (a
-fresh /cmd_vel is still needed, as always). If the interlock should instead stop the supervisor, so that a deliberate new enable is needed after an arm leaves STOWED, that needs a new stop cause in
-`motion_supervisor.h` (`OAMR_STOP_ARMS`) and an input of `oamr_motion_inputs_t`; this was not done because it changes the part B files and their tests. **For the advisor and Evans.**
+fresh /cmd_vel is still needed, as always). **Decided (Evans, 18 Dec): zeroing the targets is correct for the interlock, with no supervisor stop.**
+
+**The interlock and the supervisor's "permit denied" quick stop are two different things, and stay separate.** Since integration step 2 the supervisor has an input for a denied permit
+(`oamr_motion_inputs_t.permit_denied`, fed by `board_motion_permit_deny_mask` and set with `board_motion_permit_deny(bits, deny)`): while the drive is enabled a denial is the stop cause
+`OAMR_STOP_PERMIT_DENIED`, a **quick stop** (`oamr_stop_type()`: 0x0002), and an enable request is refused with `OAMR_REJECT_PERMIT`. **Bit 0 of the mask is reserved for the lift permit, and Phase 3 does not set it, and neither
+does the interlock.** Reasons:
+
+- The **lift permit flag** must not feed it: the permit is 0 whenever the base moves (it needs a stopped base), so wiring it to the quick stop would stop the robot every time it drives. The permit is a message to CTL-017, not a condition for the wheels.
+- The **interlock** is a condition for the wheels (an arm that leaves STOWED, or no ArmStatus, in a robot that is moving), and the decision above is that it only zeroes the targets of the tick. Using bit 0 would turn each such tick into a quick stop with an
+  enable that must be requested again, and would change the supervisor's record (`permit_deny_mask`, `OAMR_REJECT_PERMIT`) for a case that is not a lift permit.
+- The two are counted apart: the interlock in `board_lift_record` (checks, allowed, denied, bench skips), the supervisor's denial in `board_motion_record` words 53 to 63.
+
+If Evans later wants the arms leaving STOWED to quick-stop a moving robot, the interlock's decision (not the permit flag) would set a bit of the mask other than bit 0 or bit 0 itself by a decision: nothing else changes.
+The phase 2 supervisor is not changed by this branch.
 
 **Bench profile "no arms fitted"** (Stage 1, arms unplugged). A build option (CMake cache variable `OAMR_BENCH_NO_ARMS`, preset `Bench-NoArms`) that **skips the ArmStatus check of the motion interlock and nothing
 else**. Every skipped check is counted (`interlock_bench_skips`) and the profile is in the record from the first pass (`bench_no_arms`, `deploy_profile`) for the status of step 2.4 to publish. It is OFF in
@@ -159,12 +171,34 @@ STOWED the permit is judged as in any build. It can never make the lift permit g
 | `OAMR_LIFT_STATUS_TIMEOUT_MS` | 300 | TODO(Evans) |
 | `OAMR_LIFT_NMT_RETRY_MS` | 100 | TODO(Evans) |
 | `OAMR_LIFT_UNKNOWN_HOLD_MS` | 1000 | TODO(Evans) |
-| `OAMR_LIFT_STOP_HOLD_MS` | 500 | E-01 rev 5, provisional pending B5 |
-| `OAMR_LIFT_STOP_WHEEL_MRPM` | 1000 | E-01 rev 5, provisional pending B5 |
-| `OAMR_LIFT_WHEEL_STALE_MS` | 100 | TODO(Evans) |
 | `OAMR_LIFT_ARM_STALE_MS` | 200 | TODO(Evans) with the manipulation owners (the vectors' test value) |
 | TPDO1 gap limit and resync frames | 3 and 3 | D15 (constants) |
 | `OAMR_BENCH_NO_ARMS`, `OAMR_DEPLOY_PROFILE` | off, on in release | section 6 |
+
+**Removed in integration step 2:** `OAMR_LIFT_STOP_HOLD_MS`, `OAMR_LIFT_STOP_WHEEL_MRPM` and `OAMR_LIFT_WHEEL_STALE_MS`. A build that still passes one is refused (CMake and the settings header; two host tests), not ignored. There is no alias.
+
+### 7.1 base_stopped: one rule, one setting
+
+The firmware has **one** base_stopped rule: `oamr_base_stopped_t` (`firmware/base_status`), updated once per main-loop pass in `board_base_status_poll()` and read through `board_base_stopped()`; its settings are
+`OAMR_BASE_STOPPED_RPM_X100` (100 = 1 r/min) and `OAMR_BASE_STOPPED_HOLD_MS` (500) in `Config/oamr_base_config.h` (E-01 rev 5, provisional pending B5; Evans, 18 Dec, decision 5; docs/hardware/stm32h723/zlac-motion-path.md section 5.1
+says the lift permit must take this value and must not compute a second rule or add a second setting). Its consumers are the status record, the supervisor's quick stop and **this permit**.
+The board hands the permit three facts of that one state per pass (`oamr_lift_stop_evidence()`): the feedback is valid (`board_motion_obs()->feedback_valid`), both wheels are below the limit now
+(`board_base_stopped_below()`, an additive accessor in `board_base_status.c` of the same state: `below_since_us != 0`), and the rule says stopped. The permit has no wheel speed, limit, hold time or freshness of its own, and the vectors'
+v / w criterion lives only in the test harness. A build check keeps it so: the three removed settings are refused, and the core has no wheel input.
+
+### 7.2 /base/aux_status: the permit as the host sees it
+
+`lift_permit`, `lift_permit_reason_code` and `lift_permit_max_age_ms` of `BaseAuxStatus` are the producer's report (integration step 2; before it they were the placeholder UNKNOWN, 1, 0):
+
+| Field | Value |
+|---|---|
+| `lift_permit` | YES (2) when the permit flag is 1; NO (1) when it is 0 with a known reason; UNKNOWN (0) while the reason is UNKNOWN (the first `OAMR_LIFT_UNKNOWN_HOLD_MS` after start, not configured), or while the lift module is not running (init fault: the placeholder stays) |
+| `lift_permit_reason_code` | the reason byte of the permit frame (section 3): 0 NONE with YES; 1 UNKNOWN; 2 to 10 as the table |
+| `lift_permit_max_age_ms` | **400**: CTL-017's stale time for the permit, 200 ms (`OAMR_LIFT_PERMIT_STALE_MS`; contract 4.4, CTL-017 0x1402:05, lift-motion 4.1), plus one publication period of the message, 200 ms (`OAMR_BASE_AUX_PERIOD_MS`: a report is up to one period old when the consumer gets it). Never 0 once the producer runs (the contract calls 0 invalid) |
+
+How to read the age: freshness is the consumer's **local receipt time** (the message has no timestamp the host may use): a consumer may treat the report as current for `lift_permit_max_age_ms` after the message arrived, and as UNKNOWN after that. It is the host's information only; CTL-017 never reads
+it and stays the gate. The value follows the settings (`OAMR_LIFT_PERMIT_STALE_MS` + `OAMR_BASE_AUX_PERIOD_MS`); the sum is a design choice of this branch, not a decision, and is open item 11.
+The report is the permit as of the previous main-loop pass (the status is filled before the permit is computed in a pass): at most one pass, about a millisecond, older than the frames on the bus.
 
 The boot identity is the **I8 boot_id of /base/status** (step 2.4, `board_base_boot_id()`; `board_lift_init()` runs after `board_base_status_init()`): a counter in a no-init RAM that counts up across a reset that keeps power,
 and a hash of the SRAM pattern, the unique device id and the reset flags at power-up (`oamr_boot_id_next`, firmware/base_status). The permit frame carries its **low 16 bits**. So the frame's identity changes with
@@ -174,7 +208,7 @@ identity change (lift-motion 4.2 rule 7: withdraw, new baseline, a grant at the 
 ## 8. Tests and evidence
 
 - **The #84 vectors** (`tests/spec/vectors/permit_*.yaml`, byte for byte as on #84): the ten files, checked against `tools/spec/model.py` (unchanged) and replayed against the C code through
-  `tests/host/safety/permit_vector_driver.c` (changed only to refuse any pose set but STOWED), with gcc, AddressSanitizer and UndefinedBehaviorSanitizer (`tests/spec/test_permit_vectors.py`). No vector is weakened.
+  `tests/host/safety/permit_vector_driver.c` (it refuses any pose set but STOWED, and turns the vectors' wheel samples into the producer's stop evidence with `wheel_stop_harness.h`, test code only), with gcc (`tests/spec/test_permit_vectors.py`). No vector is weakened.
 - **Host tests** (`tests/host/safety`): the permit core (STOWED only, the stop criterion to the microsecond, freshness, sessions and sequences, configuration), the interlock (including the bench profile), the link (frame
   layout and little endian, period and anchoring, retry without using a sequence number, wrap, immediate withdrawal, NMT start, heartbeats, the three timeouts, the status gaps, nothing but link frames), the orchestration (boot, every grant
   condition, every withdrawal with its code, re-grant, reset, sessions, stale RAM, bench and deploy), and the settings header with its refusals.
@@ -194,15 +228,18 @@ identity change (lift-motion 4.2 rule 7: withdraw, new baseline, a grant at the 
 
 ## 10. For Evans
 
+Decided on 18 Dec and done in integration step 2: the interlock zeroes targets with no supervisor stop (section 6); the 16-bit boot identity stays; the permit takes the one shared base_stopped (section 7.1); /base/aux_status carries the real permit (section 7.2); the byte order is little endian (section 4).
+
+Open:
+
 1. **Reason mapping.** BASE_STOP_NOT_QUALIFIED is sent as BASE_MOVING (2); BOOT and NOT_CONFIGURED as UNKNOWN (1); the UNKNOWN window of the first second (section 3).
 2. **Re-grant.** The flag is granted again as soon as the evidence is complete (model.py, the vectors); the contract's "never restored automatically" is read as being about the lift's motion (section 2). A latch is a decision for you.
-3. **Boot identity** is the 32-bit boot_id of step 2.4 cut to 16 bits (section 7): 16 bits repeat by chance at power-up, and after 65536 warm resets; the contract (4.2) already lists the 32-bit variants (a full 8-byte frame).
+3. **Boot identity: 16 bits, a 32-bit frame is an open item.** The frame carries the low 16 bits of the 32-bit boot_id of step 2.4: they repeat by chance at power-up (one in 65536) and after 65536 warm resets, and then CTL-017 does not see a restart. The contract (4.2) lists the longer frame (an 8-byte frame with the full boot_id) as the way to close it; this needs CTL-017's RPDO3 mapping and a new version of both sides. Kept as decided; openamr-upperbody-fw #29 records the same as an open item.
 4. **ArmStatus** schema, freshness limit, and the combined pose field (section 5).
 5. **Link alive** includes the operational state and the TPDO1 status (section 4); the contract does not define it.
-6. **Stop criterion**: per wheel in rpm (decided) against the v / w of the vectors (section 2).
-7. **Interlock denial** zeroes targets and does not stop the supervisor (section 6).
-8. **Blocking fault** is a drive-path fault, Y32 not confirmed closed, or FDCAN3 bus-off; a statusword fault of the drive that the part B supervisor handles is not in it.
-9. **The contract documents and lift-motion.md differ** in the numbering of RPDO1 ops (the OD: 2 CLEAR_FAULT and 3 START_HOMING; lift-motion 3: 2 START_HOMING and 3 CLEAR_FAULT); the base sends no command, so this firmware does not depend on it, and the model implements STOP and MOVE_TO_STOP only.
-10. **Contract gaps**: no byte order is stated for the permit; the "boot identity changes and the flag stays permit" vector (P6) ends in an unfinished sentence ("not trusted until (owner rule)"); lift-motion 4.2 rule 1 and 7 resolve it as a baseline frame plus one forward frame, which the model follows.
-11. **/base/aux_status**: `lift_permit`, its reason code and `lift_permit_max_age_ms` are still the placeholders of step 2.4 (UNKNOWN, 1, 0): the phase 2 Robot and host tests assert them, so they are not overridden here. The values are available: `board_lift_record` holds the flag and the reason code, and the stale time CTL-017 applies is `OAMR_LIFT_PERMIT_STALE_MS`. Hooking them is two lines in `board_base_status.c` and the change of three expectations of the phase 2 tests.
-12. **base_stopped** is computed twice with the same rule and separate settings: `oamr_base_stopped_t` of step 2.4 (`OAMR_BASE_STOPPED_RPM_X100`, `OAMR_BASE_STOPPED_HOLD_MS`, for the status record) and the permit's (`OAMR_LIFT_STOP_WHEEL_MRPM`, `OAMR_LIFT_STOP_HOLD_MS`). The permit's is the one that gates the lift; `board_lift_base_stopped()` returns it. Unifying the two settings is a decision for Evans and the phase 2 owner.
+6. **Blocking fault** is a drive-path fault, Y32 not confirmed closed, or FDCAN3 bus-off; a statusword fault of the drive that the part B supervisor handles is not in it.
+7. **`lift_permit_max_age_ms` = 400** (section 7.2) is the stale time plus one aux period; a different bound (for instance two aux periods, or the arm freshness 200 ms) is a one-line change of the sum in `board_lift_aux()`.
+8. **Bit 0 of `board_motion_permit_deny_mask`** is reserved and not used by this branch (section 6): if arms leaving STOWED should quick-stop a moving base, that is a new decision with its own vector and Robot test.
+9. **Contract documents.** On the newest lift branch (night-shift/fw10-lift-review-fixes-2026-12-18) lift-motion.md and the OD agree on RPDO1 (2 = CLEAR_FAULT, 3 = START_HOMING); an earlier note of this branch about a mismatch came from an older copy and is withdrawn. The base sends no command; the model implements STOP and MOVE_TO_STOP only. Byte order and the P6 rule are written in openamr-upperbody-fw #29 (draft).
+10. **The lift controller board** may change (the first choice is out of stock; another Nucleo is proposed): nothing on this side changes (FDCAN3, 0x410, the same frames), and nothing here names a controller part: the CTL-017 model and these documents describe a CANopen node 0x10 with the contract's behaviour. A host test (`tests/spec/test_ctl017_neutral.py`) fails if a part number or board name of the lift controller appears in the model, the lift link code, the Robot test or this document.
+11. **Phase 2's dependency:** the permit's reason code in /base/aux_status is the permit frame's; if the BaseAuxStatus message defines its own reason table, a mapping is needed (the proposal of PR #38 is the source; this branch uses the I8 Lift Permit design v0 table, which the placeholder 1 = UNKNOWN already followed).

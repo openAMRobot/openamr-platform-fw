@@ -1,6 +1,6 @@
 # H723 base controller, Phase 3 (lane H): the lift permit and the base motion interlock, build, Renode and CI evidence
 
-**Lane H. Needs two human approvals, one of them Evans. Nothing is powered with this.** Draft PR #99, stacked on #97, #96 and #95. The design is in
+**Lane H. Needs two human approvals, one of them Evans. Nothing is powered with this.** Draft PR #99, stacked on #97, #96 and #95. Integration step 2 (the shared base_stopped, the permit in /base/aux_status) is in [h723-phase3-integration-step2-evidence](h723-phase3-integration-step2-evidence.md); where this document speaks of the permit's own stop settings, it is superseded by it. The design is in
 [h723-lift-permit](../safety/h723-lift-permit.md); the model the firmware ran against is in [renode-h723](../guides/renode-h723.md). Nothing here is hardware evidence.
 
 ## Tools
