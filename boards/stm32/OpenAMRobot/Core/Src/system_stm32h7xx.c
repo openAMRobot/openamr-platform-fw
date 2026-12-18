@@ -51,6 +51,8 @@
 
 #include "stm32h7xx.h"
 #include <math.h>
+#include "oamr/early_wait.h"
+#include "oamr_early_boot.h"
 
 #if !defined  (HSE_VALUE)
 #define HSE_VALUE    ((uint32_t)25000000) /*!< Value of the External oscillator in Hz */
@@ -448,6 +450,26 @@ void SystemCoreClockUpdate (void)
 #endif /* DUAL_CORE && CORE_CM4 */
 }
 
+/* The PWR_CSR1.ACTVOSRDY wait, bounded (independent firmware audit, 18 Dec, H4). This
+ * runs from Reset_Handler before .data and .bss are initialised, SysTick, GPIO and the
+ * IWDG: no global or static data and no call except these two functions. If the flag
+ * does not come within OAMR_EARLY_PWR_READY_MAX_POLLS reads the core resets itself and
+ * the clock tree is never touched on an unconfirmed supply. */
+static uint32_t oamr_read_pwr_csr1(void)
+{
+  return PWR->CSR1;
+}
+
+static void oamr_wait_actvosrdy_or_reset(void)
+{
+  if (!oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS))
+  {
+    NVIC_SystemReset();
+  }
+}
+
+#define OAMR_WAIT_ACTVOSRDY_OR_RESET() oamr_wait_actvosrdy_or_reset()
+
 /**
   * @brief  Exit Run* mode and Configure the system Power Supply
   *
@@ -482,8 +504,7 @@ void ExitRun0Mode(void)
     PWR->CR3 |= PWR_CR3_LDOEN;
   #endif /* SMPS */
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_EXTERNAL_SOURCE_SUPPLY)
   #if defined(SMPS)
     /* Exit Run* mode */
@@ -492,50 +513,42 @@ void ExitRun0Mode(void)
     PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_BYPASS;
   #endif /* SMPS */
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_DIRECT_SMPS_SUPPLY) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 &= ~(PWR_CR3_LDOEN);
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_1V8_SUPPLIES_LDO) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 |= PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_2V5_SUPPLIES_LDO) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 |= PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_1V8_SUPPLIES_EXT_AND_LDO) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 |= PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_2V5_SUPPLIES_EXT_AND_LDO) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 |= PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_1V8_SUPPLIES_EXT) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_BYPASS;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #elif defined(USE_PWR_SMPS_2V5_SUPPLIES_EXT) && defined(SMPS)
   /* Exit Run* mode */
   PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_BYPASS;
   /* Wait till voltage level flag is set */
-  while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY) == 0U)
-  {}
+  OAMR_WAIT_ACTVOSRDY_OR_RESET();
 #else
   /* No system power supply configuration is selected at exit Run* mode */
 #endif /* USE_PWR_LDO_SUPPLY */

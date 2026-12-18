@@ -218,9 +218,30 @@ in a reset. The outputs stay low through it. A board that cannot finish init res
 half second.
 
 Not covered, because it runs before the watchdog starts: the reset-cause capture, the safe output
-states, `MPU_Config` and `HAL_Init` itself. None waits for anything (register writes, the SysTick and
-flash setup). `SystemInit` does not wait either (`ExitRun0Mode`, system_stm32h7xx.c:474, is defined but
-not called).
+states, `MPU_Config`, `HAL_Init` itself and, before all of them, what `Reset_Handler` does before `main`.
+The first four are register writes with no waits (SysTick and flash setup). **The last one does wait**
+(independent firmware audit, 18 Dec, finding H4; an earlier version of this section wrongly said the
+function was not called): `Reset_Handler` calls `ExitRun0Mode` (system_stm32h7xx.c) first, before `.data`
+and `.bss` are initialised, which enables the LDO and waits for `PWR_CSR1.ACTVOSRDY`. The vendor loop had no
+limit, so a regulator that never reported ready hung the core before every safeguard in this document.
+The wait is now bounded (`oamr_early_wait_flag`, `OAMR_EARLY_PWR_READY_MAX_POLLS` reads, 640,001 at most,
+which is at least 10 ms at the 64 MHz reset clock and several times that in practice; the value is a
+design limit, TODO(Evans) in `oamr_early_boot.h`): when it runs out the core requests a system reset
+(`NVIC_SystemReset`) and does not go on to `SystemInit`, the data initialisation or any clock setting. The
+code uses no global or static data and no call but two small functions that the compiler inlines (the
+disassembly of the Release image shows only PWR_CR3, PWR_CSR1 and SCB_AIRCR accesses), so it is valid
+before the C runtime exists. A supply that never reports ready therefore gives a reset loop with one
+bounded wait per cycle; nothing but PWR_CR3 is written. Delayed and never-ready are covered by `test_early_wait`
+(host: the read count is exact at and around the bound), `test_ioc_contract` (no unbounded wait is left;
+the call is still first in `Reset_Handler`) and a Renode check on the real image with the PWR registers
+modelled as memory (`tests/renode/early_boot`: bounded resets, `main` never reached, no access to RCC or any
+other peripheral; ready at start, delayed ready and recovery after several resets reach `main`). The pin
+levels during these resets, and the real ready time, are bench items (bench checklist 18 and 19).
+
+The second wait for the same flag, in `SystemClock_Config` (the `VOSRDY` loop in the table below, and the
+wait inside `HAL_PWREx_ConfigSupply`), is a different case: it runs after `HAL_Init` and after the
+watchdog has started, so it is covered by the boot period (it is the first row of the table, and
+`test_early_power_wait_is_bounded` checks that the watchdog starts before `SystemClock_Config`).
 
 Blocking calls in init, with the HAL bound, and what the boot period does with them (all paths
 under `Drivers/STM32H7xx_HAL_Driver/Src/` unless noted):

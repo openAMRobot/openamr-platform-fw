@@ -68,6 +68,7 @@ oamr_add_base_io_test(test_loop_gate)
 oamr_add_base_io_test(test_dry_contact)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
+oamr_add_base_io_test(test_early_wait)
 oamr_add_base_io_test(test_board_config)
 oamr_add_base_io_test(test_ioc_contract)
 target_compile_definitions(test_ioc_contract PRIVATE

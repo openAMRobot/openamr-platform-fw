@@ -845,6 +845,46 @@ static void test_ethernet_is_kept_but_not_initialised(void)
     CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);
 }
 
+static void test_early_power_wait_is_bounded(void)
+{
+    char *sys = read_board_file("Core/Src/system_stm32h7xx.c");
+    char *startup = read_board_file("startup_stm32h723xx.s");
+    const char *helper;
+    const char *reset;
+    const char *exit_run0;
+    const char *call;
+    const char *data_copy;
+
+    CHECK(sys != NULL && startup != NULL);
+    if (sys == NULL || startup == NULL) {
+        free(sys);
+        free(startup);
+        return;
+    }
+    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent
+     * firmware audit, 18 Dec, finding H4): each supply variant of ExitRun0Mode uses the bounded one. */
+    CHECK(count_substr(sys, "while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY)") == 0u);
+    CHECK(count_substr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET();") == 9u);
+    helper = strstr(sys, "static void oamr_wait_actvosrdy_or_reset(void)");
+    CHECK(helper != NULL);
+    if (helper != NULL) {
+        reset = strstr(helper, "NVIC_SystemReset();");
+        CHECK(strstr(helper, "oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS)") != NULL);
+        CHECK(reset != NULL && reset < strstr(helper, "OAMR_WAIT_ACTVOSRDY_OR_RESET()"));
+    }
+    CHECK(strstr(sys, "static uint32_t oamr_read_pwr_csr1(void)") != NULL);
+    /* The wait still runs first in Reset_Handler, before the data and bss initialisation, which is why
+     * it may use no global or static data. */
+    call = strstr(startup, "bl  ExitRun0Mode");
+    data_copy = strstr(startup, "CopyDataInit:");
+    exit_run0 = strstr(startup, "Reset_Handler:");
+    CHECK(call != NULL && exit_run0 != NULL && data_copy != NULL && exit_run0 < call && call < data_copy);
+    /* The wait that is left in SystemClock_Config runs after the watchdog has started. */
+    CHECK(strstr(main_text, "board_watchdog_start_boot()") < strstr(main_text, "  SystemClock_Config();"));
+    free(sys);
+    free(startup);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -868,6 +908,7 @@ int main(void)
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
     RUN(test_ethernet_is_kept_but_not_initialised);
+    RUN(test_early_power_wait_is_bounded);
     free(ioc_text);
     free(main_text);
     return TEST_END();

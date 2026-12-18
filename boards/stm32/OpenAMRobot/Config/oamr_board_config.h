@@ -20,6 +20,8 @@
 
 #include <stdint.h>
 
+#include "oamr_early_boot.h" /* the regulator-ready wait before main(): also used by system_stm32h7xx.c */
+
 /* ---- Clock tree: OpenAMRobot.ioc RCC.* and SystemClock_Config() ---------- */
 
 /* HSE is the 8 MHz MCO of the on-board ST-LINK in bypass mode (UM2407 Rev 6
