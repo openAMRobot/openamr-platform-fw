@@ -49,7 +49,7 @@ The supervisor owns the controlword. The drive control's own request hook (`requ
 - The adapter must: write the payload and then bump `cmd_seq`; bump `host_hb_seq` at least every 500 ms (the watchdog; every 100 ms or faster is advisable, so that
   one lost message is not a stop); bump `enable_seq` **once** per deliberate enable request (never periodically, never as a level); bump `fault_reset_seq` **once** per deliberate
   fault reset request, in the same way. The topic names that carry the three counters (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`) are **PROVISIONAL**
-  and are to be aligned with the C7 contract (openamrobot-interfaces #51); the I8 session protocol is not implemented.
+  and are to be aligned with the host owners (the Jetson-side software that publishes them). Interfaces issue #51 is the proposed UI operator heartbeat for C7; it is NOT the Jetson to H723 session and does not define these topics. The I8 challenge/response and session epoch are **not in this phase** (owner, 18 Dec).
 
 ## 3. The settings
 
@@ -108,6 +108,18 @@ enable request arrives; there is no automatic restart.
 The drive-path faults that are not the drive's own (read-back mismatch, an SDO abort, a drive that restarted after its configuration: [zlac-drive-path.md](zlac-drive-path.md)) are **not** cleared by a fault reset;
 they need the cause removed (read-back) or an MCU reset, as before.
 
+**EMCY: the interim rule (owner, 18 Dec; a CHANGE, to be revisited after the bench).** An EMCY of the drive (`emcy_active`) is checked **apart from** a drive fault that 0x0080 can clear. While an EMCY is
+active:
+- an **enable** request is refused (reason `EMCY_ACTIVE` together with `DRIVE_STATE`) and consumed;
+- a **fault reset** request is **refused and consumed**: the reason (`OAMR_REJECT_EMCY_ACTIVE`, 0x10000) is in `last_fault_reset_reject` (the motion record word 58) and `fault_resets_refused` counts it, **no 0x0080 is
+  sent**, the latch stays, and a held counter does nothing; a reset that is already running does **not** finish as a success while the fault persists (`fault_resets_failed` counts, the latch stays);
+- the same holds for a fault code that is still reported with the drive in "switch on disabled" (reason `DRIVE_STATE`): the latch is not cleared.
+The recovery is: **a fresh reset request after the refusal, a fresh "switch on disabled" confirmation with the fault gone, then a separate fresh enable request.** A fault **without** an EMCY (the drive in the fault
+state, no EMCY, no fault code) is reset by 0x0080 as before. Open (first power-up item 46): whether the drive needs a reset to clear its EMCY at all; if it does, this rule deadlocks the recovery and Evans decides the recovery rule.
+Tests: host `test_a_fault_reset_with_an_active_emcy_is_refused_and_consumed`, `..._does_not_clear_the_latch_of_a_recovered_drive`, `test_a_running_fault_reset_does_not_finish_as_a_success_while_the_emcy_persists`,
+`test_a_fault_without_an_emcy_is_reset_by_0x0080`, `test_a_fault_code_that_persists_after_the_reset_keeps_the_latch`, `test_an_enable_with_an_active_emcy_is_refused_with_its_reason`. The Renode drive model has no EMCY
+frames, so there is no Robot test of an EMCY.
+
 ## 5. The stop table (cause, stop type, frames)
 
 **One table**, in the code as `oamr_stop_type()` (`firmware/motion_safety/src/motion_supervisor.c`, host-tested row by row) and here. Owner's decision, 18 Dec: the **controlled** causes stop with a
@@ -124,7 +136,7 @@ CiA 402 **QUICK STOP**; the drive fault, the read-back mismatch and the loss of 
 | Read-back mismatch | **DISABLE VOLTAGE** | 0x0000 | host; Robot row `readback` |
 | Drive power loss (the drive's heartbeat lost) | **DISABLE VOLTAGE** | 0x0000 (repeated: the drive cannot confirm) | host; Robot rows `zlac_heartbeat` and `power_loss` |
 | Y32 open or unknown (the E-stop chain) | **DISABLE VOLTAGE** (the hardware cuts the power anyway) | 0x0000, within the 50 ms budget | host; Robot row `y32` and "Y32 Open Gives The First Stop Frame Within The Budget" |
-| Feedback lost, bus failure, an enable step that fails (**not named by the owner**) | DISABLE VOLTAGE | 0x0000 | host (a controlled stop needs the bus and the feedback; TODO(Evans) to confirm) |
+| Feedback lost, bus failure, an enable step that fails | DISABLE VOLTAGE (**owner, 18 Dec: kept**) | 0x0000 | host (a controlled stop needs the bus and the feedback) |
 
 A cause that is seen while the drive is not yet in "operation enabled" (during the enable sequence) is always *disable voltage*: nothing is moving, and quick stop is a transition of "operation enabled".
 An immediate cause that appears during a quick stop wins: the disable voltage goes out at once.
@@ -133,7 +145,8 @@ An immediate cause that appears during a quick stop wins: the disable voltage go
 `2B 40 60 00 02 00 00 00` (identifier `0x601`, 6040h:00 = 0x0002, transition 11 "operation enabled" to "quick stop active"), sent in the main-loop pass in which the cause is seen; the zero-velocity frame
 follows in the same pass and the supervisor withdraws the permit (no non-zero target goes out afterwards). The drive brakes at **its own quick-stop deceleration**: the object **6085h** (quick stop deceleration)
 and the option code **605Ah** are *drive settings*; the firmware writes neither and does not read them back, because **their values on the real ZLAC8015D are not known to us** (the model's 6085h is a 10 ms ramp,
-a test value). TODO(Evans): read 605Ah and 6085h on the real drive (first power-up item 45) and decide whether to pin them. The supervisor leaves "stopping" when (a) the drive shows
+a test value). **Item 45 comes first** (owner, 18 Dec): record what the real drive supports (are 605Ah and 6085h there), their values and units, the stopping time and the final statusword. After Evans has approved the measured behaviour and
+the expected values, the supported objects are **pinned by read-back and the enable is refused on a failed check**; **no automatic writes and no store**. Until then: documents and checklist only. The supervisor leaves "stopping" when (a) the drive shows
 "switch on disabled" by itself (a 605Ah that ends the quick stop there), or (b) **the shared `base_stopped` rule says standstill** (section 5.1) and the quick-stop frame is out, or (c) after
 `OAMR_RAMP_MAX_MS`; in (b) and (c) the controlword **0x0000** follows (transition 12, "quick stop active" to "switch on disabled"), repeated until the statusword confirms. A quick-stop frame that the drive
 does not follow (the statusword still shows "operation enabled") is sent again every `OAMR_DISABLE_RETRY_MS`.
@@ -164,8 +177,8 @@ meaning (released only in operation enabled) and the Robot tests check that it i
 
 ### 5.1 base_stopped: one rule, one setting, one value
 
-`base_stopped` is **one portable rule** (`oamr_base_stopped_t`, `firmware/base_status/include/oamr/base_status.h`: both wheel speeds below `rpm_threshold` for `hold_us` in a row, from the drive's velocity
-feedback; no valid feedback, or a clock that went back, is "not stopped"), **one setting** (`OAMR_BASE_STOPPED_RPM_X100` = 100, i.e. 1 rpm, and `OAMR_BASE_STOPPED_HOLD_MS` = 500 ms; PROVISIONAL pending B5)
+`base_stopped` is **one portable rule** (`oamr_base_stopped_t`, `firmware/base_status/include/oamr/base_status.h`: both **absolute** wheel speeds **strictly below** `rpm_threshold`, **continuously** for `hold_us`, from the drive's velocity
+feedback; **the first qualifying sample starts the hold, also at time zero** (fixed 18 Dec: the old start sentinel 1 let an unsigned 0 - 1 satisfy the hold at once); invalid or stale feedback, a non-finite speed, a clock that went back, or boot is **UNKNOWN** (never stopped); valid but moving, or still qualifying, is **NO**; the hold done is **YES**: `oamr_base_stopped_obs()`), **one setting** (`OAMR_BASE_STOPPED_RPM_X100` = 100, i.e. 1 rpm, and `OAMR_BASE_STOPPED_HOLD_MS` = 500 ms; PROVISIONAL pending B5)
 and **one value** per pass, `board_base_stopped()` (`App/Inc/board_base_status.h`, updated in `board_base_status_poll()` once per main-loop pass). Its consumers today: the status record
 (`board_base_record.stopped`; the proposed messages have no field for it) and **the quick stop above** (`wheels_stopped` of the supervisor, `board_motion_record.standstill`). **The lift permit of Phase 3
 must take this same value (`board_base_stopped()`, or the same portable `oamr_base_stopped_t` instance), and must not compute a second rule or add a second setting**: two thresholds would let the
@@ -198,12 +211,14 @@ fault reset counters and the last refusal, the quick stops sent, the permit mask
 
 ## 9. Open questions
 
-1. **Decided 18 Dec:** quick stop for the controlled causes, disable voltage for the rest (section 5); an enable never resets a fault (section 4.1). Open: the values of 605Ah and 6085h on the real drive,
-   whether the three causes the owner did not name (feedback lost, bus failure, enable step failed) are right as disable voltage, and what the robot does physically on a disable voltage (the brakes, item 31).
+1. **Decided 18 Dec:** quick stop for the controlled causes, disable voltage for the rest **including feedback loss, bus failure and an enable step that fails** (section 5); an enable never resets a fault (section 4.1).
+   Open: the values of 605Ah and 6085h on the real drive (item 45: record first, pin only after Evans approves, by read-back, no automatic writes), and what the robot does physically on a disable voltage (the brakes, item 31).
 2. The acceleration, angular limits, wheel radius, track and counts per revolution (TODO(Evans); test values only above; not blocking).
 3. The rulings for 2026h:03, 2030h:02, 2030h:07 and :08; what J3 does (TODO(Evans); not blocking).
 4. The real SDO answer time (the retry's late-answer guard is 500 us), the power-up value of 1017h, and the SDO concurrency of 8.1: a quick stop is also an SDO write, so it shares the open item. A stop that does
    not depend on the SDO server is to map 6040h into an RPDO.
 5. After a drive restart the drive path stays in its fault until the MCU is reset (there is no re-configure path); is that acceptable?
-6. A fault reset on a drive whose EMCY is still active: the firmware refuses the enable while `emcy_active` is true; whether the real drive clears the EMCY on a fault reset is a bench item.
-7. FW-6 as a stop cause stops the robot also for a **stale BMS** or a BMS/A disagreement (every fault bit of FW-6 is an inhibit, as the BMS design says): confirm that a silent BMS should stop a moving robot.
+6. **EMCY and the fault reset (interim rule of section 4.1):** whether a reset is needed to clear the EMCY at all is a bench item (46). If it is, the recovery rule goes back to Evans.
+7. **Decided 18 Dec:** FW-6 stops the robot also for a **stale BMS** even when A is fresh and healthy (every FW-6 fault bit is an inhibit): the stale fault is reported, an enable is refused while any FW-6 fault remains, and a fresh enable
+   is needed after the recovery. Tests: host `test_bms_motion_chain` (stale BMS with A normal, low A with a stale BMS, a low battery both sources show), Robot "A Stale BMS With A Normal Quick Stops ...".
+8. The BaseFault codes of the battery state: [a proposal](fw6-basefault-proposal.md); gaps go to the group-18001 registry owner (platform-fw #10 / interfaces #30); no ID is allocated here.
