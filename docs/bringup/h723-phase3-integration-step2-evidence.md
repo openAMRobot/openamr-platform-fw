@@ -30,8 +30,10 @@ The phase 2 supervisor, the stop table and the fault latch are not changed.
   The safety binaries: `test_base_permit` 14 tests, 114 checks; `test_motion_interlock` 7, 29; `test_lift_link` 17, 264; `test_lift_permit` 19, 92; `test_lift_config` 4, 12; and the 11 configuration probes. `test_base_status` 12 tests, 127 checks.
 - **The #84 vectors**: the ten files and `tools/spec/model.py` are byte for byte those of #84; the 29 cases of the seven permit_base files agree with the C producer (`test_c_base_permit_matches_vector`, 29 passed), through the harness.
 - **Cross build**, arm-none-eabi-gcc 13.2.1 (Arm GNU Toolchain 13.2.rel1), no compiler warning in project code on any image; `check_dma_placement.py`, `check_stm32_memory.py` (Debug and Release-Defaults), `check_fdcan_config.py`, `tools/ci` unit tests (67), `tools/renode` unit tests (17) and `check_h723_map.py` pass.
-- **Renode 1.17.1 (portable), on the Release image below:** `oamr_lift_permit.robot` 12 passed, 1 skipped (the bench test); on the Bench-NoArms image 1 passed, 12 skipped; `oamr_boot.robot` 60 passed, 7 skipped (the micro-ROS tests and the tests that need other images). The micro-ROS tests, including the new one, need libmicroros and the ROS 2 side
+- **Renode 1.17.1 (portable), on the Release image below:** `oamr_lift_permit.robot` 12 passed, 1 skipped (the bench test); on the Bench-NoArms image 1 passed, 12 skipped; `oamr_boot.robot` 60 passed, 7 skipped (the micro-ROS tests and the tests that need other images);
+  `oamr_bms.robot` 11 passed. On the Release-Robot-921600 image built with the settings of the CI job, the boot and BMS suites together: 70 passed, 8 skipped. The micro-ROS tests, including the new one, need libmicroros and the ROS 2 side
   and are run by the CI job only: **they were not run in this sandbox.**
+- **The BMS suite** (`oamr_bms.robot`, which came with the merge and which the CI job runs after the boot suite on four images) had one test that said "FDCAN3 sees no frame at all"; the first CI run of this step showed it (225 frames on FDCAN3, the lift link). It now checks that FDCAN3 carries only the lift link's frames. The first run's Renode job was cancelled by me after the first four images had failed on that one test, to get its log; a second run of the head was cancelled by me a few minutes after it had started, to add the corrections of this document to the push.
 
 Images (`images.sh` output; the SHA-256 is of the ELF; data 96 in all):
 
@@ -40,7 +42,7 @@ Images (`images.sh` output; the SHA-256 is of the ELF; data 96 in all):
 | Release, test values and rulings approved | 70440 | 54600 | faad157341b4a44fd3a5e31a2988144d79586604640895265846add088d79e50 |
 | Release-X3, same settings | 70440 | 54600 | 01c6915d36052a7c446bdd29b36061b3089ef4dc8b58922f545c30e084c15531 |
 | Release-Robot, same settings | 70440 | 54600 | 5bbd30d41039ec6a098bd85cc2918db02df46305dbab1ea6238ebddc355b8bd8 |
-| Release-Robot-921600, same settings, 200 ms, 300 and 295 | 70520 | 54600 | 01e7eaa0c31046ece48be7f2083a7aa4cbc241c2b4aa14552a299ef876947859 |
+| Release-Robot-921600, same settings, 200 ms, 300 and 295, and the BMS and FW-6 settings of the CI job (board 2, 500 ms, 4 periods, 23000 mV, 600 mV, Life counter rule on) | 70528 | 54600 | 80c8a777736e4f671f2d7a99c8be8d1e2f20970ad637ee4aa15a008dea034b04 |
 | Release-Defaults (no test values, rulings open) | 70392 | 54600 | a89885eff39775e2ade5fbfa6add7437865ad46ebd335f3d3bc01561829c66cf |
 | Release-Rulings-Open (test values, rulings open) | 70440 | 54600 | 4da893382d5b63857e614e6aafeadc5d88c48030bf59413286fc06f493e0a95d |
 | **Bench-NoArms** (bench profile, test values, rulings approved) | 70440 | 54600 | 4389f95748f93060a25058cd1b580a644cf15c5d20a4b4890d99d5ef4eed3a9a |
