@@ -87,7 +87,7 @@ class BoardVars(unittest.TestCase):
 
     def test_bms_settings_follow_the_build(self):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
-        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (1, 1000, 3, 1))
+        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (1, 1000, 3, 0))  # the Life-counter rule is OFF by default (owner, 18 Dec)
         self.assertEqual((b["fw6_low_battery_mv"], b["fw6_hysteresis_mv"], b["fw6_disagree_mv"], b["fw6_disagree_hysteresis_mv"]),
                          (22400, 500, 1000, 200))
         self.assertEqual((b["bms_filter_id"], b["bms_filter_mask"]), (0x04008001, 0x1F00FFFF))
@@ -100,14 +100,14 @@ class BoardVars(unittest.TestCase):
             self.assertIn(name, rec)
         b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_BMS_BOARD_NUMBER=2", "OAMR_BMS_POLL_PERIOD_MS=500",
                                                                   "OAMR_BMS_STALE_PERIODS=4", "OAMR_FW6_LOW_BATTERY_MV=23000",
-                                                                  "OAMR_FW6_HYSTERESIS_MV=600"]))
-        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"]), (2, 500, 4))
+                                                                  "OAMR_FW6_HYSTERESIS_MV=600", "OAMR_BMS_REQUIRE_LIFE_PROGRESS=1"]))
+        self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (2, 500, 4, 1))
         self.assertEqual((b["fw6_low_battery_mv"], b["fw6_hysteresis_mv"]), (23000, 600))
         self.assertEqual(b["bms_filter_id"], 0x04008002)
         # Out of range: refused by the header (compile error), never below 22.4 V.
         for defines in (["OAMR_FW6_LOW_BATTERY_MV=22399"], ["OAMR_FW6_LOW_BATTERY_MV=0"], ["OAMR_BMS_BOARD_NUMBER=0"],
                         ["OAMR_BMS_BOARD_NUMBER=128"], ["OAMR_BMS_POLL_PERIOD_MS=99"], ["OAMR_BMS_POLL_PERIOD_MS=10001"],
-                        ["OAMR_BMS_STALE_PERIODS=0"], ["OAMR_BMS_STALE_PERIODS=11"], ["OAMR_FW6_HYSTERESIS_MV=5001"],
+                        ["OAMR_BMS_STALE_PERIODS=0"], ["OAMR_BMS_REQUIRE_LIFE_PROGRESS=2"], ["OAMR_BMS_STALE_PERIODS=11"], ["OAMR_FW6_HYSTERESIS_MV=5001"],
                         ["OAMR_FW6_LOW_BATTERY_MV=27600", "OAMR_FW6_HYSTERESIS_MV=500"]):
             with self.assertRaises(subprocess.CalledProcessError, msg=str(defines)):
                 g.build_and_run_dump(REPO, "", defines=defines)
