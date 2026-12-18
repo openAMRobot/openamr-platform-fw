@@ -2,7 +2,7 @@
 
 Step 2.4 of Phase 2: `/base/status` at 10 Hz and `/base/aux_status` at 5 Hz from the controller, `/cmd_vel`, a host heartbeat and an enable request from the host into the PART B host struct, over a
 micro-ROS client on the UART of the Jetson. What it does, the settings and the open points are in [micro-ros-status](../hardware/stm32h723/micro-ros-status.md). **Renode is not the robot**: the agent and the ROS 2
-node are real, the UART header of the Jetson, the cable and the electrical layer are not (first power-up items 33 to 35).
+node are real, the UART header of the Jetson, the cable and the electrical layer are not (first power-up items 41 to 43).
 
 ## Tools and pins
 

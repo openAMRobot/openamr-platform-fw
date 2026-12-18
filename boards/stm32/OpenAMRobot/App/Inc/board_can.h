@@ -12,8 +12,8 @@ extern "C" {
 #endif
 
 /*
- * FDCAN1 (the ZLAC8015D bus, 500 kbit/s, classic frames) as a frame interface for the drive core. FDCAN2 and FDCAN3 are
- * initialised by the generated code and never started: they stay silent.
+ * FDCAN1 (the ZLAC8015D bus, 500 kbit/s, classic frames) as a frame interface for the drive core. FDCAN2 (the Daly BMS) is board_can2.h;
+ * FDCAN3 is initialised by the generated code and never started: it stays silent.
  *
  *   transmit  board_can1_send() hands the frame to the controller's transmit FIFO (4 elements, FDCAN1.TxFifoQueueElmtsNbr: the
  *             bounded depth) and returns false when it is full or the bus is not started: success means acceptance by the

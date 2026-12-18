@@ -8,7 +8,7 @@ is on `main`) have not been exercised either, because a pull request is a dry ru
 
 | Commit | Content |
 |---|---|
-| `8fe0d53` | the workflow, `tools/release/settings.args` (empty on purpose), the process document, first power-up item 36 |
+| `8fe0d53` | the workflow, `tools/release/settings.args` (empty on purpose), the process document, first power-up item 44 (36 before the merge of the BMS branch) |
 | `2432878` | micro-ROS margin on a busy runner (the first dry run lost one session on the 115200 image; see the 2.4 evidence): 0.08 s of wall clock per 0.05 s of model time, 5 s before failed publishes end a session |
 | `6c08e78` | the assembly job read `robot_output.xml` with `grep -q` under `pipefail` (broken pipe): `grep -F` reads to the end |
 

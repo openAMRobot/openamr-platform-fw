@@ -89,7 +89,7 @@ They run the firmware as it is flashed (the same ELF) in Renode with a **real** 
 with the publisher's QoS and publishes the three inputs: the session is created, the topics arrive at their rates with the sequence counting by one and no gap longer than the stale limits, a /cmd_vel
 over ROS gives the velocity frames on CAN1, a killed and restarted agent is found again, and (Debug image) a hang of the main loop resets the controller. Renode has no bit timing, no real UART errors and
 no electrical layer; the agent runs in real time against virtual time (the test paces them); the host side is the test node, not the Jetson, and nothing proves that a Jetson with its UART header
-reaches the controller. The first power-up checklist has the items for that (33, 34 and 35).
+reaches the controller. The first power-up checklist has the items for that (41, 42 and 43).
 
 ## 7. Link load and the baud rate
 
@@ -107,7 +107,7 @@ traffic) plus the heartbeats of the stream.
 
 **Decision for Evans (TODO(Evans)):** 115200 carries today's content with 60 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
 (up to 16 faults, 16 subsystems and 8 constraints in one message: not measured, a few hundred bytes more), a second subscribed topic or an error rate on a real cable would use that margin; 921600 gives a factor 8 and costs nothing
-in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 33). The baud rate stays a build setting
+in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 41). The baud rate stays a build setting
 (`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600, and both pass the same tests.
 
 ## 8. Open points

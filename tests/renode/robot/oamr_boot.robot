@@ -295,6 +295,24 @@ Can1 Stat
     ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
     RETURN    ${value}
 
+Can2 Stat
+    [Documentation]    A counter of the FDCAN2 port (symbol can2_stats, the same layout as can1_stats).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    can2_stats
+    ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
+    RETURN    ${value}
+
+Daly Value Should Be
+    [Arguments]    ${name}    ${expected}
+    ${value}=    Daly Value    ${name}
+    Should Be Equal As Integers    ${value}    ${expected}    daly ${name}
+
+Daly Value
+    [Documentation]    A counter of the Daly BMS model (Renode monitor getter, printed in hex).
+    [Arguments]    ${name}
+    ${value}=    Monitor Number    daly ${name}
+    RETURN    ${value}
+
 Frames On A Bus
     [Documentation]    The frames a monitor saw, as (identifier, data bytes) pairs, from its history (the history holds the first 4096 characters).
     [Arguments]    ${monitor}
@@ -1081,20 +1099,28 @@ IWDG1 Runs With The 100 Millisecond Setting
     Should Be True    30 <= ${ticks} <= 55    uwTick is ${ticks} 50 ms after the watchdog reset: the image did not boot again
     Reserved Outputs Never Went High
 
-Only FDCAN1 Is Active At Boot
-    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN2 and FDCAN3 are initialised and never
-    ...    started: nothing is transmitted on them from reset through init and one second of main loop. FDCAN1 is the ZLAC8015D bus: the
-    ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects,
-    ...    and every frame the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). A frame
-    ...    sent by another node is counted (control), so silence is not a monitor that sees nothing. The ZLAC model on FDCAN1 is
-    ...    silenced here: this test is about what the firmware sends.
+Only FDCAN1 And The BMS Query Are Active At Boot
+    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN3 is initialised and never started: nothing is
+    ...    transmitted on it from reset through init and one second of main loop. FDCAN2 is the Daly BMS bus: the only frame the firmware sends
+    ...    on it is the query 0x0400FF80 (the model of the BMS counts every frame it receives, and every one is that query), and every frame
+    ...    the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). FDCAN1 is the ZLAC8015D bus: the
+    ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects, and
+    ...    every frame the firmware sent is on the bus. A frame sent by another node is counted (control), so silence is not a monitor that
+    ...    sees nothing. The ZLAC and BMS models are silenced here: this test is about what the firmware sends.
     Execute Command    zlac Silence true
+    Execute Command    daly Silence true
     Run To Main Loop
     Run For    1.0
-    FOR    ${bus}    IN    can2mon    can3mon
-        ${frames}=    Monitor Number    ${bus} FrameCount
-        Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame at boot
-    END
+    ${other}=    Monitor Number    can3mon FrameCount
+    Should Be Equal As Integers    ${other}    0    can3mon saw a frame at boot
+    ${sent2}=    Can2 Stat    tx_ok
+    ${seen2}=    Monitor Number    can2mon FrameCount
+    ${queries}=    Daly Value    QueriesReceived
+    Should Be True    ${sent2} >= 1    FDCAN2 sent nothing: the BMS poll did not start
+    Should Be Equal As Integers    ${seen2}    ${sent2}    the monitor and the firmware disagree on the frames of FDCAN2
+    Should Be Equal As Integers    ${queries}    ${sent2}    a frame of FDCAN2 was not the query
+    Daly Value Should Be    OtherFramesReceived    0
+    Daly Value Should Be    MalformedQueries    0
     ${sent}=    Can1 Stat    tx_ok
     ${full}=    Can1 Stat    tx_full
     ${failed}=    Can1 Stat    tx_error
@@ -1112,7 +1138,7 @@ Only FDCAN1 Is Active At Boot
     Create CAN Tester    can2hub
     Send ISOTP Message    0x123    0x456    010203
     ${control}=    Monitor Number    can2mon FrameCount
-    Should Be True    ${control} >= 1    the monitor did not see a frame that another node sent
+    Should Be True    ${control} > ${seen2}    the monitor did not see a frame that another node sent
     ${other}=    Monitor Number    can3mon FrameCount
     Should Be Equal As Integers    ${other}    0
 
@@ -1166,7 +1192,7 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     [Documentation]    A factory ZLAC model on FDCAN1: the firmware reads the pinned objects, writes exactly the expected list to the drive's RAM
     ...    (2000h and the regen thresholds from the build settings, the PDO map), reads each back, starts the drive's NMT and stops
     ...    there: "configured, disabled". No controlword, no velocity target, no store object 2010h, no RPDO ever reaches the drive; the
-    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 and FDCAN3 stay silent.
+    ...    drive stays in CiA 402 "switch on disabled"; FDCAN3 stays silent and FDCAN2 carries only the BMS query and its replies.
     Boot To Configured
     Drive Record Should Be    fault    0
     Drive Record Should Be    fault_first    0
@@ -1205,10 +1231,14 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     ${tpdo}=    Zlac Value    TpdoFrames
     Should Be True    ${tpdo} > 10    the drive's feedback PDOs did not run
     Drive Record Should Be    state    ${STATE_CONFIGURED}
-    FOR    ${bus}    IN    can2mon    can3mon
-        ${frames}=    Monitor Number    ${bus} FrameCount
-        Should Be Equal As Integers    ${frames}    0    ${bus} saw a frame
-    END
+    ${frames}=    Monitor Number    can3mon FrameCount
+    Should Be Equal As Integers    ${frames}    0    can3mon saw a frame
+    Daly Value Should Be    OtherFramesReceived    0
+    Daly Value Should Be    MalformedQueries    0
+    ${queries}=    Daly Value    QueriesReceived
+    ${replies}=    Daly Value    FramesSent
+    ${seen2}=    Monitor Number    can2mon FrameCount
+    Should Be Equal As Integers    ${seen2}    ${{ ${queries} + ${replies} }}    FDCAN2 carries frames that are neither the query nor a reply of the BMS
 
 A Normal Boot Never Writes 2010h
     [Documentation]    2010h is the drive's store object (non-volatile memory). Nothing in a normal boot writes it, whatever the drive holds: from a

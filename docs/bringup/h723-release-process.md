@@ -27,7 +27,7 @@ The numbers that the robot needs (wheel radius, track, counts per revolution, si
 [tools/release/settings.args](../../tools/release/settings.args), one `NAME=VALUE` per line, passed to CMake and to the tests. **It is empty today on purpose.** A release built from it has no
 geometry and the rulings are not approved, so the drive configures and reads back and **refuses every enable** (reasons CONFIG and RULINGS): such an image can sit on the robot and cannot move it. The
 owner fills the file after the first power-up (checklist items 16, 27, 32) and after the rulings, in a commit that is reviewed like any other; `OAMR_BRINGUP_TEST_VALUES` is rejected by the
-workflow, because it is for the Renode test images only. TODO(Evans): the values, the rulings, and the decision which image is the robot's (the UART and the baud: item 33).
+workflow, because it is for the Renode test images only. TODO(Evans): the values, the rulings, and the decision which image is the robot's (the UART and the baud: item 41).
 
 ## Run it without releasing: the dry run
 
@@ -52,7 +52,7 @@ SHA256SUMS). Nothing is published and no tag is needed. A dry run is not a relea
 1. Download the files of the image from the release page together with `SHA256SUMS`, and run **`sha256sum --check SHA256SUMS`** (all files must say OK).
 2. Flash the **BIN** or **HEX** of the image (or the ELF) of the checked set. The ELF hash is the one written in `robot-<image>.tar.gz` (`robot_output.xml` contains it): the file flashed is the file that
    was tested. TODO(Evans): the flashing tool and the recorded procedure.
-3. Write the tag and the image name in the session record of the first power-up checklist (item 36).
+3. Write the tag and the image name in the session record of the first power-up checklist (item 44).
 
 ## What a release is not
 

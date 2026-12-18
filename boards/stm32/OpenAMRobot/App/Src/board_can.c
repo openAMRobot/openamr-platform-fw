@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_can.h"
 
+#include "board_can2.h"
 #include "board_clock.h"
 #include "main.h"
 #include "oamr_drive_config.h"
@@ -8,6 +9,7 @@
 #include <string.h>
 
 extern FDCAN_HandleTypeDef hfdcan1;
+extern FDCAN_HandleTypeDef hfdcan2;
 
 typedef struct
 {
@@ -61,6 +63,15 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
   uint8_t data[8];
   uint64_t now_us = 0U;
 
+  if (hfdcan == &hfdcan2)
+  {
+    /* The Daly BMS bus has its own queue and statistics (board_can2.c); this is the one strong override of the HAL's weak callback. */
+    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0U)
+    {
+      board_can2_rx_fifo0_irq();
+    }
+    return;
+  }
   if (hfdcan != &hfdcan1 || (RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0U)
   {
     return;

@@ -31,6 +31,8 @@ PIN_MONITOR_ADDRESS = 0xF0000000
 
 INCLUDE_DIRS = (
     "boards/stm32/OpenAMRobot/Config",
+    "boards/stm32/OpenAMRobot/App/Inc",
+    "firmware/bms_daly/include",
     "firmware/common/include",
     "firmware/battery_monitor/include",
     "firmware/safety_io/include",
@@ -103,6 +105,8 @@ def parse_dump(text):
             board["sense"] = dict(zip(("r_top", "r_bottom", "vref_mv", "bits"), (int(v) for v in value.split(","))))
         elif key == "pll1":
             board["pll1"] = dict(zip(("divm", "divn", "divp", "divq", "divr", "fracn"), (int(v) for v in value.split(","))))
+        elif key == "bms_record":
+            board["bms_record"] = {name: int(offset) for name, _, offset in (item.partition(":") for item in value.split(","))}
         elif key in ("hse_source", "microros_uart", "microros_instance"):
             board[key] = value
         else:
@@ -129,6 +133,13 @@ def board_repl(board, platform_path):
     lines += [
         "zlac: Miscellaneous.OamrZlacModel @ sysbus",
         "    nodeId: %d" % board["zlac_node_id"],
+        "",
+    ]
+    # The Daly BMS of CAN2 (tests/renode/models/OamrDalyModel.cs), on the board number of the firmware's header; the resc attaches it
+    # to the CAN2 hub.
+    lines += [
+        "daly: Miscellaneous.OamrDalyModel @ sysbus",
+        "    boardNumber: %d" % board["bms_board_number"],
         "",
     ]
     by_port = {}
@@ -193,7 +204,7 @@ def main(argv=None):
         board["symbols"] = {name: {"count": len(found), "address": found[0][0], "size": found[0][1]}
                             for name, found in symbols.items() if name in ("latest", "uart_rx", "rx_storage", "debouncer", "edge_count", "board_loop_pass", "board_reset_log",
                                                                            "uwTick", "SystemCoreClock", "board_drive_record", "can1_stats", "board_drive_readback",
-                                                                           "board_host_if", "board_motion_record", "board_base_record", "board_uros_record", "board_debug_stall_request")}
+                                                                           "board_host_if", "board_motion_record", "board_base_record", "board_uros_record", "board_debug_stall_request", "board_bms_record", "can2_stats")}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "board.json"), "w") as f:
         json.dump(board, f, indent=2, sort_keys=True)
