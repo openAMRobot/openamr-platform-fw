@@ -94,13 +94,13 @@ jobs:
       # This image also takes non-default ZLAC settings (the CMake cache variables of Config/oamr_drive_config.h), so that the
       # boot-record test proves that a build setting reaches the image: 2000h 200 ms, regen thresholds 300 and 295 (0.1 V).
       # It takes non-default BMS and FW-6 settings too (Config/oamr_bms_config.h): board number 2, a 500 ms poll period, 4 stale
-      # periods, an FW-6 threshold of 23000 mV and a recovery band of 600 mV. The numbers are test values inside the allowed
+      # periods, an FW-6 threshold of 23000 mV, a recovery band of 600 mV and the Life-counter rule switched on (it is off by default). The numbers are test values inside the allowed
       # ranges, not recommendations.
       - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud, non-default ZLAC, BMS and FW-6 settings)
         working-directory: boards/stm32/OpenAMRobot
         run: |
           cmake --preset Release-Robot-921600 -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295 \
-            -DOAMR_BMS_BOARD_NUMBER=2 -DOAMR_BMS_POLL_PERIOD_MS=500 -DOAMR_BMS_STALE_PERIODS=4 -DOAMR_FW6_LOW_BATTERY_MV=23000 -DOAMR_FW6_HYSTERESIS_MV=600
+            -DOAMR_BMS_BOARD_NUMBER=2 -DOAMR_BMS_POLL_PERIOD_MS=500 -DOAMR_BMS_STALE_PERIODS=4 -DOAMR_FW6_LOW_BATTERY_MV=23000 -DOAMR_FW6_HYSTERESIS_MV=600 -DOAMR_BMS_REQUIRE_LIFE_PROGRESS=1
           cmake --build --preset Release-Robot-921600
           arm-none-eabi-size build/Release-Robot-921600/OpenAMRobot.elf
 
@@ -233,7 +233,7 @@ jobs:
             echo "OAMR_ZLAC_COMM_LOSS_MS=200"
             echo "OAMR_ZLAC_REGEN_3_DV=300"
             echo "OAMR_ZLAC_REGEN_4_DV=295"
-            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1 OAMR_BMS_BOARD_NUMBER=2 OAMR_BMS_POLL_PERIOD_MS=500 OAMR_BMS_STALE_PERIODS=4 OAMR_FW6_LOW_BATTERY_MV=23000 OAMR_FW6_HYSTERESIS_MV=600"
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1 OAMR_BMS_BOARD_NUMBER=2 OAMR_BMS_POLL_PERIOD_MS=500 OAMR_BMS_STALE_PERIODS=4 OAMR_FW6_LOW_BATTERY_MV=23000 OAMR_FW6_HYSTERESIS_MV=600 OAMR_BMS_REQUIRE_LIFE_PROGRESS=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/board"
           } >> "$GITHUB_ENV"
 

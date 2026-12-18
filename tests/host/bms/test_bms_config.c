@@ -19,7 +19,7 @@ static void test_defaults_are_the_documented_ones(void)
     CHECK(OAMR_BMS_BOARD_NUMBER == 1u);
     CHECK(OAMR_BMS_POLL_PERIOD_MS == 1000u);
     CHECK(OAMR_BMS_STALE_PERIODS == 3u);
-    CHECK(OAMR_BMS_REQUIRE_LIFE_PROGRESS == 1);
+    CHECK(OAMR_BMS_REQUIRE_LIFE_PROGRESS == 0); /* off until checked on the real Daly (owner, 18 Dec) */
     CHECK(OAMR_FW6_LOW_BATTERY_MV == 22400u);
     CHECK(OAMR_FW6_HYSTERESIS_MV == 500u);
     CHECK(OAMR_FW6_DISAGREE_MV == 1000u);

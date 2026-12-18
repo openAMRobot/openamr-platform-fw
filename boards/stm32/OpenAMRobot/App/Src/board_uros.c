@@ -112,12 +112,14 @@ static rcl_publisher_t pub_aux;
 static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_heartbeat;
 static rcl_subscription_t sub_enable;
+static rcl_subscription_t sub_fault_reset;
 static rclc_executor_t executor;
 static bool entities_up;
 
 static geometry_msgs__msg__Twist msg_cmd_vel;
 static std_msgs__msg__UInt32 msg_heartbeat;
 static std_msgs__msg__UInt32 msg_enable;
+static std_msgs__msg__UInt32 msg_fault_reset;
 
 static openamr_base_msgs__msg__BaseStatus msg_status;
 static openamr_base_msgs__msg__BaseFault msg_faults[OAMR_BASE_FAULT_MAX];
@@ -292,6 +294,14 @@ static void on_enable(const void *msg_in)
   board_uros_record[BOARD_UROS_REC_ENABLE_RX]++;
 }
 
+static void on_fault_reset(const void *msg_in)
+{
+  const std_msgs__msg__UInt32 *m = (const std_msgs__msg__UInt32 *)msg_in;
+
+  board_host_if.fault_reset_seq = m->data; /* the host's counter: a change is one fault reset request; it never enables, and an enable never resets a fault */
+  board_uros_record[BOARD_UROS_REC_FAULT_RESET_RX]++;
+}
+
 static void destroy_entities(void)
 {
   if (entities_up)
@@ -299,6 +309,7 @@ static void destroy_entities(void)
     rcl_ret_t rc = RCL_RET_OK;
 
     /* The agent may be gone: entity destruction does not wait for it (the session timeout of the context is 0). A failure is counted and the teardown goes on. */
+    rc |= rcl_subscription_fini(&sub_fault_reset, &node);
     rc |= rcl_subscription_fini(&sub_enable, &node);
     rc |= rcl_subscription_fini(&sub_heartbeat, &node);
     rc |= rcl_subscription_fini(&sub_cmd_vel, &node);
@@ -338,10 +349,12 @@ static bool create_entities(void)
   CHECK_RC(5U, rclc_subscription_init(&sub_cmd_vel, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), OAMR_UROS_TOPIC_CMD_VEL, &rmw_qos_profile_sensor_data));
   CHECK_RC(6U, rclc_subscription_init_default(&sub_heartbeat, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_HOST_HEARTBEAT));
   CHECK_RC(7U, rclc_subscription_init_default(&sub_enable, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_ENABLE_REQUEST));
-  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, 3U, &allocator));
+  CHECK_RC(12U, rclc_subscription_init_default(&sub_fault_reset, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_FAULT_RESET_REQUEST));
+  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, 4U, &allocator));
   CHECK_RC(9U, rclc_executor_add_subscription(&executor, &sub_cmd_vel, &msg_cmd_vel, on_cmd_vel, ON_NEW_DATA));
   CHECK_RC(10U, rclc_executor_add_subscription(&executor, &sub_heartbeat, &msg_heartbeat, on_heartbeat, ON_NEW_DATA));
   CHECK_RC(11U, rclc_executor_add_subscription(&executor, &sub_enable, &msg_enable, on_enable, ON_NEW_DATA));
+  CHECK_RC(13U, rclc_executor_add_subscription(&executor, &sub_fault_reset, &msg_fault_reset, on_fault_reset, ON_NEW_DATA));
   return true;
 }
 

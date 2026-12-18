@@ -246,6 +246,7 @@ The Record Holds The Settings In Use
     ...    OAMR_BMS_STALE_PERIODS    stale_periods
     ...    OAMR_FW6_LOW_BATTERY_MV    fw6_low_battery_mv
     ...    OAMR_FW6_HYSTERESIS_MV    fw6_hysteresis_mv
+    ...    OAMR_BMS_REQUIRE_LIFE_PROGRESS    require_life
         IF    '${name}' in $defs
             Bms Field Should Be    ${field}    ${defs}[${name}]
         END
@@ -453,7 +454,10 @@ A Stale BMS After Three Missed Periods Is A Fault
 
 A Frozen Life Counter Counts As Not Fresh
     [Documentation]    The BMS keeps answering every query but its Life counter stops: the replies arrive (the accepted counter grows, the repeats are counted), the pack voltage is
-    ...    decoded, and the BMS is still stale after the stale limit with the fault and the inhibit request, and fresh again as soon as the counter moves.
+    ...    decoded, and the BMS is still stale after the stale limit with the fault and the inhibit request, and fresh again as soon as the counter moves. The rule is OFF in
+    ...    the default build (owner, 18 Dec: until Evans has checked on the real Daly that Life rolls on every frame); this test runs on the image built with
+    ...    OAMR_BMS_REQUIRE_LIFE_PROGRESS=1, the next one on the others.
+    Skip If    ${BOARD['bms_require_life']} == 0    this image was built with the Life-counter rule off (the default)
     Start Rig
     Execute Command    daly FreezeLife true
     ${accepted0}=    Bms Field    id02
@@ -468,6 +472,22 @@ A Frozen Life Counter Counts As Not Fresh
     Execute Command    daly FreezeLife false
     Run Until Bms Field Is    fw6_faults    0    ${{ 2.5 * ${P} }}
     Bms Field Should Be    health    ${HEALTH_FRESH}
+
+A Frozen Life Counter Is Not A Fault While The Rule Is Off
+    [Documentation]    The default build has the Life-counter rule off: the BMS keeps answering every query with a frozen Life counter, and for longer than the stale limit the BMS stays
+    ...    fresh, no fault is raised and no inhibit is asked; the replies keep arriving and the pack voltage is decoded. (The rule itself is tested on the image that switches it on.)
+    Skip If    ${BOARD['bms_require_life']} != 0    this image was built with the Life-counter rule on
+    Start Rig
+    Execute Command    daly FreezeLife true
+    ${accepted0}=    Bms Field    id02
+    Run For    ${{ (${BOARD['bms_stale_periods']} + 2) * ${P} }}
+    ${accepted1}=    Bms Field    id02
+    Should Be True    ${accepted1} >= ${accepted0} + 2    the frozen replies did not keep arriving
+    Bms Field Should Be    health    ${HEALTH_FRESH}
+    Bms Field Should Be    fw6_faults    0
+    Bms Field Should Be    fw6_inhibit    0
+    Bms Field Should Be    pack_dv    256
+    Execute Command    daly FreezeLife false
 
 Low Battery At Or Below The Threshold Raises The Fault And Recovers With The Hysteresis
     [Documentation]    BMS and A agree. One step above the threshold nothing happens. At the threshold of the build (22.4 V by default) the low-battery fault and the motion inhibit

@@ -11,6 +11,7 @@ bool board_host_if_snapshot(oamr_host_if_t *out)
   out->angular_rps = board_host_if.angular_rps;
   out->host_hb_seq = board_host_if.host_hb_seq;
   out->enable_seq = board_host_if.enable_seq;
+  out->fault_reset_seq = board_host_if.fault_reset_seq;
   out->cmd_seq = board_host_if.cmd_seq;
   return out->cmd_seq == before;
 }

@@ -47,8 +47,9 @@ board_drive_frame_class_t board_drive_frame_class(const oamr_co_frame_t *frame, 
                                                   uint8_t node, bool targets_permitted);
 
 /*
- * The controlword is not the backend's: the motion supervisor writes it (6040h, SDO download of two bytes) and only these four values go out
- * (CiA 402: 0x0000 disable voltage, 0x0006 shutdown, 0x0007 switch on, 0x000F enable operation). Not the fault reset 0x0080, not quick stop 0x0002.
+ * The controlword is not the backend's: the motion supervisor writes it (6040h, SDO download of two bytes) and only these six values go out
+ * (CiA 402: 0x0000 disable voltage, 0x0002 quick stop, 0x0006 shutdown, 0x0007 switch on, 0x000F enable operation, 0x0080 fault reset). Quick stop and the fault
+ * reset were added on 18 Dec (owner's decisions: controlled causes stop with a quick stop; a drive fault is reset by its own request, never by an enable).
  * The guard above still refuses every 6040h from any other path.
  */
 bool board_drive_controlword_allowed(uint16_t controlword);

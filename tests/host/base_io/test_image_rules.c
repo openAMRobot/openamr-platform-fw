@@ -225,7 +225,7 @@ static unsigned int store_object_violations(const char *text)
 }
 
 /* Every use of the index of the controlword 6040h that is not the guard's refusal: the controlword is built by one sender only (board_drive_controlword_frame, which writes the
- * index as two bytes and sends four values), and nothing else in the image names the object. */
+ * index as two bytes and sends six values), and nothing else in the image names the object. */
 static unsigned int controlword_object_violations(const char *text)
 {
     return count_substr(text, "0x6040") - count_substr(text, "index == 0x6040u");

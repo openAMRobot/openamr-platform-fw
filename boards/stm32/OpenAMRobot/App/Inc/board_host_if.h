@@ -14,7 +14,8 @@ extern "C" {
  * request is a CHANGE of enable_seq; freshness is the local receipt time of a new counter value, never a ROS timestamp).
  *
  * The Renode tests inject commands by writing this symbol through the ELF (nothing in the firmware serves them): linear_mps and angular_rps at
- * offsets 0 and 4, cmd_seq at 8, host_hb_seq at 12, enable_seq at 16.
+ * offsets 0 and 4, cmd_seq at 8, host_hb_seq at 12, enable_seq at 16 (unchanged since step 2.4) and fault_reset_seq at 20 (appended 18 Dec: the request to reset a
+ * latched drive fault; an enable never resets a fault). The struct is 24 bytes.
  */
 extern volatile oamr_host_if_t board_host_if;
 

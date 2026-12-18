@@ -82,7 +82,7 @@ void board_drive_cfg_fill(oamr_zlac_config_t *cfg, oamr_co_send_fn send, void *s
 
 bool board_drive_controlword_allowed(uint16_t controlword)
 {
-  return controlword == 0x0000u || controlword == 0x0006u || controlword == 0x0007u || controlword == 0x000Fu;
+  return controlword == 0x0000u || controlword == 0x0002u || controlword == 0x0006u || controlword == 0x0007u || controlword == 0x000Fu || controlword == 0x0080u;
 }
 
 bool board_drive_controlword_frame(oamr_co_frame_t *frame, uint8_t node, uint16_t controlword)

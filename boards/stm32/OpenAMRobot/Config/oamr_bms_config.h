@@ -62,9 +62,18 @@
 #endif
 #define OAMR_BMS_STALE_PERIODS ((uint32_t)OAMR_BMS_STALE_PERIODS_VALUE)
 
-/* A Life counter that does not change between two replies is no sign of life (owner). 0 switches the rule off, in case the first power-up
- * shows that the counter of the DL-R10K-FTJ does not roll on every reply (TODO(Evans): decide from the candump). */
-#define OAMR_BMS_REQUIRE_LIFE_PROGRESS 1
+/* The Life-counter rule: a Life counter that does not change between two replies is no sign of life. OFF by default (owner, 18 Dec) until Evans has
+ * checked on the real Daly that Life rolls on every 0x0402 frame (first power-up item 36); the rule is kept and switchable (CMake OAMR_BMS_REQUIRE_LIFE_PROGRESS=1,
+ * reaches this file as OAMR_BMS_REQUIRE_LIFE_PROGRESS_BUILD). With the rule off, freshness is any accepted reply of this board. */
+#ifdef OAMR_BMS_REQUIRE_LIFE_PROGRESS_BUILD
+#define OAMR_BMS_REQUIRE_LIFE_PROGRESS_VALUE OAMR_BMS_REQUIRE_LIFE_PROGRESS_BUILD
+#else
+#define OAMR_BMS_REQUIRE_LIFE_PROGRESS_VALUE 0
+#endif
+#if OAMR_BMS_REQUIRE_LIFE_PROGRESS_VALUE != 0 && OAMR_BMS_REQUIRE_LIFE_PROGRESS_VALUE != 1
+#error "OAMR_BMS_REQUIRE_LIFE_PROGRESS must be 0 or 1"
+#endif
+#define OAMR_BMS_REQUIRE_LIFE_PROGRESS OAMR_BMS_REQUIRE_LIFE_PROGRESS_VALUE
 
 /* Plausibility limits of the decoder (frames outside them are counted and refused). TODO(Evans): not in the sheet. The pack ceiling is
  * above the full pack (OAMR_SENSE_PACK_FULL_MV, 29.2 V) and below the full scale of A (43.07 V); 0 switches a check off. The current limit
@@ -87,8 +96,8 @@
 #endif
 #define OAMR_FW6_LOW_BATTERY_MV ((uint32_t)OAMR_FW6_LOW_BATTERY_MV_VALUE)
 
-/* The fault clears when the voltage is at or above threshold + this. TODO(Evans): 500 mV is a proposal (a band wider than the 0.1 V
- * resolution of the BMS and the 10.5 mV of A, narrower than the 5 V of the use range); the final value is the owner's. */
+/* The fault clears when the voltage is at or above threshold + this. 500 mV is the default (owner, 18 Dec; a band wider than the 0.1 V
+ * resolution of the BMS and the 10.5 mV of A, narrower than the 5 V of the use range). */
 #define OAMR_FW6_HYSTERESIS_MV_DEFAULT 500
 #ifdef OAMR_FW6_HYSTERESIS_MV_BUILD
 #define OAMR_FW6_HYSTERESIS_MV_VALUE OAMR_FW6_HYSTERESIS_MV_BUILD
@@ -100,9 +109,9 @@
 #endif
 #define OAMR_FW6_HYSTERESIS_MV ((uint32_t)OAMR_FW6_HYSTERESIS_MV_VALUE)
 
-/* BMS and A disagree when they differ by more than this, and agree again at this minus the band. TODO(Evans): both are proposals (the
+/* BMS and A disagree when they differ by more than this, and agree again at this minus the band. 1.0 V and 0.2 V are the defaults (owner, 18 Dec; the
  * divider resistors are 0.1 %, one code of A is 10.5 mV, the BMS reads in 0.1 V, so 1.0 V is far above the expected error and far below the
- * use range); the final values are the owner's. */
+ * use range). */
 #define OAMR_FW6_DISAGREE_MV UINT32_C(1000)
 #define OAMR_FW6_DISAGREE_HYSTERESIS_MV UINT32_C(200)
 

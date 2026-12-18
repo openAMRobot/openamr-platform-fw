@@ -6,7 +6,7 @@ It is the host side of the test: it subscribes /base/status and /base/aux_status
 to --out, and publishes what the control file asks for: /cmd_vel (Twist, 20 Hz), /base/host_heartbeat (a counter that increases at 20 Hz) and /base/enable_request (the counter
 value that the host wants, repeated at 2 Hz: the same value again is not a new request). The control file is JSON, read when its modification time changes:
 
-  {"cmd_vel": [linear_mps, angular_rps] or null, "heartbeat": true or false, "enable": counter or null}
+  {"cmd_vel": [linear_mps, angular_rps] or null, "heartbeat": true or false, "enable": counter or null, "fault_reset": counter or null}
 
 Nothing here is firmware and nothing in the firmware knows this node.
 """
@@ -32,15 +32,17 @@ class Probe(Node):
         sensor = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
         self.out = open(out_path, "a", buffering=1)
         self.control_path = control_path
-        self.control = {"cmd_vel": None, "heartbeat": False, "enable": None}
+        self.control = {"cmd_vel": None, "heartbeat": False, "enable": None, "fault_reset": None}
         self.control_mtime = 0.0
         self.heartbeat = 0
         self.last_enable_publish = 0.0
+        self.last_fault_reset_publish = 0.0
         self.create_subscription(BaseStatus, "/base/status", self.on_status, latched)
         self.create_subscription(BaseAuxStatus, "/base/aux_status", self.on_aux, latched)
         self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", sensor)
         self.pub_hb = self.create_publisher(UInt32, "/base/host_heartbeat", reliable)
         self.pub_enable = self.create_publisher(UInt32, "/base/enable_request", reliable)
+        self.pub_fault_reset = self.create_publisher(UInt32, "/base/fault_reset_request", reliable)
         self.create_timer(0.05, self.tick)
         self.write({"event": "start"})
 
@@ -91,6 +93,9 @@ class Probe(Node):
         if c.get("enable") is not None and time.monotonic() - self.last_enable_publish >= 0.5:
             self.last_enable_publish = time.monotonic()
             self.pub_enable.publish(UInt32(data=int(c["enable"])))
+        if c.get("fault_reset") is not None and time.monotonic() - self.last_fault_reset_publish >= 0.5:
+            self.last_fault_reset_publish = time.monotonic()
+            self.pub_fault_reset.publish(UInt32(data=int(c["fault_reset"])))
 
 
 def main():

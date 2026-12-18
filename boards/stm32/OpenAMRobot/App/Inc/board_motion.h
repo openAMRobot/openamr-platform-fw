@@ -23,6 +23,9 @@ extern "C" {
  *
  * board_motion_record is the state by symbol, one 32-bit word per entry of board_motion_rec_index_t (a 64-bit time is a _LO and a _HI word, a signed
  * quantity is the two's complement of the word); the Renode tests find each offset from this header.
+ *
+ * The stop type of each cause is one table (oamr_stop_type() in firmware/motion_safety, docs/hardware/stm32h723/zlac-motion-path.md section 5): quick stop for the controlled
+ * causes, disable voltage for the rest.
  */
 #define BOARD_MOTION_RECORD_MAGIC UINT32_C(0x4D4F5456) /* "MOTV" */
 #define BOARD_MOTION_RECORD_VERSION UINT32_C(1)
@@ -41,7 +44,7 @@ typedef enum {
   BOARD_MOTION_REC_DISABLES_REPEATED = 10,
   BOARD_MOTION_REC_CW_ACKS = 11,
   BOARD_MOTION_REC_CW_ABORTS = 12,
-  BOARD_MOTION_REC_CW_REFUSED = 13,      /* controlwords the guard refused (a value that is not one of the four) */
+  BOARD_MOTION_REC_CW_REFUSED = 13,      /* controlwords the guard refused (a value that is not one of the six) */
   BOARD_MOTION_REC_Y32 = 14,             /* 0 unknown, 1 open, 2 closed */
   BOARD_MOTION_REC_HOST_ALIVE = 15,
   BOARD_MOTION_REC_CMD_FRESH = 16,
@@ -81,10 +84,29 @@ typedef enum {
   BOARD_MOTION_REC_RPDO_ZERO_SENT = 50,  /* zero-target frames sent by the supervisor itself in a stop */
   BOARD_MOTION_REC_TARGETS_BLOCKED = 51, /* non-zero velocity frames the guard refused */
   BOARD_MOTION_REC_RPDO_HELD = 52,       /* velocity frames not sent because the drive has not been started yet */
+  BOARD_MOTION_REC_STOP_TYPE = 53,       /* oamr_stop_type_t of the last stop: 1 quick stop, 2 disable voltage */
+  BOARD_MOTION_REC_FAULT_LATCHED = 54,   /* a drive fault is latched: only a fault reset request clears it */
+  BOARD_MOTION_REC_FAULT_RESET_REQUESTS = 55, /* changes of fault_reset_seq seen by the observer */
+  BOARD_MOTION_REC_FAULT_RESETS_DONE = 56,
+  BOARD_MOTION_REC_FAULT_RESETS_REFUSED = 57,
+  BOARD_MOTION_REC_LAST_FAULT_RESET_REJECT = 58, /* OAMR_REJECT_* of the last fault reset request that was refused */
+  BOARD_MOTION_REC_QUICK_STOPS_SENT = 59, /* quick-stop controlwords the controller accepted (the first one of each quick stop) */
+  BOARD_MOTION_REC_PERMIT_DENY_MASK = 60, /* board_motion_permit_deny_mask as the supervisor saw it */
+  BOARD_MOTION_REC_BATTERY_INHIBIT = 61,  /* board_bms_motion_inhibit() as the supervisor saw it */
+  BOARD_MOTION_REC_STANDSTILL = 62,       /* board_base_stopped(): the shared base_stopped rule as the supervisor saw it */
+  BOARD_MOTION_REC_FAULT_RESETS_FAILED = 63,
   BOARD_MOTION_REC_WORDS = 64
 } board_motion_rec_index_t;
 
 extern volatile uint32_t board_motion_record[BOARD_MOTION_REC_WORDS];
+
+/*
+ * The permit inputs of the supervisor: one bit per source that DENIES motion (bit 0 is reserved for the lift permit of Phase 3). An enabled drive with a bit set is
+ * stopped with a quick stop (cause OAMR_STOP_PERMIT_DENIED) and an enable request is refused while one is set (OAMR_REJECT_PERMIT). Written from the main loop by the
+ * modules that own a permit; the Renode tests write the symbol to prove the stop. FW-6 is not a bit here: it is board_bms_motion_inhibit().
+ */
+extern volatile uint32_t board_motion_permit_deny_mask;
+void board_motion_permit_deny(uint32_t source_bits, bool deny);
 
 /* Builds the drive-control configuration from Config/oamr_drive_config.h, the observer, the supervisor and the hooks, and starts the drive control of #95
  * on the given backend (its init and its boot configuration). Returns the drive control. */

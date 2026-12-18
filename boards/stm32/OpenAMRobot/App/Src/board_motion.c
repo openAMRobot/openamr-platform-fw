@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_motion.h"
 
+#include "board_base_status.h"
+#include "board_bms.h"
 #include "board_can.h"
 #include "board_drive.h"
 #include "board_drive_cfg.h"
@@ -12,6 +14,19 @@
 #include <string.h>
 
 volatile uint32_t board_motion_record[BOARD_MOTION_REC_WORDS];
+volatile uint32_t board_motion_permit_deny_mask;
+
+void board_motion_permit_deny(uint32_t source_bits, bool deny)
+{
+  if (deny)
+  {
+    board_motion_permit_deny_mask |= source_bits;
+  }
+  else
+  {
+    board_motion_permit_deny_mask &= ~source_bits;
+  }
+}
 
 static oamr_drive_control_t control;
 static oamr_motion_t sup;
@@ -307,6 +322,17 @@ static void write_record(uint64_t now_us, const oamr_drive_backend_state_t *st, 
   r[BOARD_MOTION_REC_RPDO_ZERO_SENT] = zero_sent;
   r[BOARD_MOTION_REC_TARGETS_BLOCKED] = targets_blocked;
   r[BOARD_MOTION_REC_RPDO_HELD] = rpdo_held;
+  r[BOARD_MOTION_REC_STOP_TYPE] = (uint32_t)sup.stop_type;
+  r[BOARD_MOTION_REC_FAULT_LATCHED] = (sup.fault_latched || sup.fr_pending) ? 1U : 0U;
+  r[BOARD_MOTION_REC_FAULT_RESET_REQUESTS] = observer.fault_reset_requests_seen;
+  r[BOARD_MOTION_REC_FAULT_RESETS_DONE] = sup.fault_resets_done;
+  r[BOARD_MOTION_REC_FAULT_RESETS_REFUSED] = sup.fault_resets_refused;
+  r[BOARD_MOTION_REC_LAST_FAULT_RESET_REJECT] = sup.last_fault_reset_reject;
+  r[BOARD_MOTION_REC_QUICK_STOPS_SENT] = sup.quick_stops_sent;
+  r[BOARD_MOTION_REC_PERMIT_DENY_MASK] = board_motion_permit_deny_mask;
+  r[BOARD_MOTION_REC_BATTERY_INHIBIT] = board_bms_motion_inhibit() ? 1U : 0U;
+  r[BOARD_MOTION_REC_STANDSTILL] = board_base_stopped() ? 1U : 0U;
+  r[BOARD_MOTION_REC_FAULT_RESETS_FAILED] = sup.fault_resets_failed;
 }
 
 const oamr_base_obs_t *board_motion_obs(void)
@@ -380,6 +406,9 @@ void board_motion_poll(uint64_t now_us)
   in.host_alive = host_alive;
   in.cmd_fresh = cmd_fresh;
   in.enable_edge = ev.enable_edge;
+  in.fault_reset_edge = ev.fault_reset_edge;
+  in.permit_denied = (board_motion_permit_deny_mask != 0U);
+  in.battery_inhibit = board_bms_motion_inhibit(); /* FW-6 and the state of the battery: a quick stop, an enable refusal, no restart by itself */
   in.readback_match = (st.readback == OAMR_DRIVE_READBACK_MATCH);
   in.rulings_approved = (OAMR_ZLAC_RULINGS_APPROVED != 0);
   in.zlac_hb_alive = st.heartbeat_alive;
@@ -390,7 +419,7 @@ void board_motion_poll(uint64_t now_us)
   in.bus_ok = (st.inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0U;
   in.config_ok = (control.config_inhibit == 0U);
   in.drive_configured = board_drive_configured();
-  in.wheels_stopped = (fabsf(control.previous.linear_mps) < 1.0e-4f) && (fabsf(control.previous.angular_rps) < 1.0e-4f);
+  in.wheels_stopped = board_base_stopped(); /* the one base_stopped rule (firmware/base_status), the same value as the status record */
   oamr_motion_tick(&sup, &in);
 
   if (sup.state != last_state)
