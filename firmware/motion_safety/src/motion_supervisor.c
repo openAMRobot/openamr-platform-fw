@@ -586,7 +586,9 @@ static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         in->statusword_valid && in->now_us >= m->first_frame_us) {
         const oamr_cia402_t st = oamr_cia402_decode(in->statusword);
 
-        if (st != OAMR_CIA402_OPERATION_ENABLED && st != OAMR_CIA402_UNKNOWN && st != OAMR_CIA402_NOT_READY) {
+        /* Any state that is not "operation enabled" is the drive's own answer to the stop (quick stop active, switch on disabled, fault, and "not ready to switch on" when the drive restarted, e.g. after a read-back mismatch);
+         * only a pattern that is no CiA 402 state at all says nothing. */
+        if (st != OAMR_CIA402_OPERATION_ENABLED && st != OAMR_CIA402_UNKNOWN) {
             m->confirm_us = in->now_us;
         }
     }

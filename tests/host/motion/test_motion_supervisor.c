@@ -381,6 +381,20 @@ static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
     CHECK(m.confirm_us == 0u || m.confirm_us > t_cause);
 }
 
+static void test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on(void) {
+    setup();
+    enable_to_enabled();
+    in.readback_match = false; /* a read-back mismatch: an immediate stop, and the drive restarts */
+    in.wheels_stopped = false;
+    sim.drive_follows = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.first_frame_us != 0u && m.confirm_us == 0u);
+    sim.statusword = 0x0000u; /* the drive shows "not ready to switch on" */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == sim.now); /* a confirmation, however the drive got there */
+    in.readback_match = true;
+}
+
 static void test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled(void) {
     setup();
     sim.quick_stop_ends_disabled = true; /* option code 605Ah: slow down and go to "switch on disabled" */
@@ -831,6 +845,7 @@ int main(void) {
     RUN(test_every_stop_cause_has_its_response_and_nothing_re_enables);
     RUN(test_the_stop_type_table_is_the_owners);
     RUN(test_the_confirmation_by_the_drive_is_a_time_of_its_own);
+    RUN(test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on);
     RUN(test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled);
     RUN(test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled);
     RUN(test_a_quick_stop_frame_that_the_controller_refused_is_sent_again);
