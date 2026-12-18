@@ -775,6 +775,16 @@ Base Record Should Be
     ${value}=    Base Record    ${field}
     Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
 
+Lift Permit Of The Aux Record Is The Producers
+    [Documentation]    /base/aux_status carries the permit producer's report once it is running (lane H, Phase 3): after the first second the permit is YES (2, reason NONE) or NO (1, a reason
+    ...    that is neither NONE nor UNKNOWN), and the age bound is the stale time of CTL-017 plus one /base/aux_status period, never 0. The cases of the permit are in oamr_lift_permit.robot.
+    ${permit}=    Base Record    lift_permit
+    ${reason}=    Base Record    lift_reason
+    ${max_age}=    Base Record    lift_max_age
+    Should Be True    ${permit} in (1, 2)    the lift permit is still UNKNOWN: ${permit}
+    Should Be True    (${permit} == 2 and ${reason} == 0) or (${permit} == 1 and ${reason} > 1)    permit ${permit} with reason ${reason}
+    Should Be Equal As Integers    ${max_age}    ${BOARD['lift_aux_max_age_ms']}
+
 Motion Signed
     [Arguments]    ${field}
     ${raw}=    Motion Record    ${field}
@@ -2323,7 +2333,7 @@ A Denied Permit Refuses The Enable
 The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is There
     [Documentation]    /base/status and /base/aux_status are filled every 100 ms and every 200 ms from what the firmware observes, with the sequence counting by one, a boot identity that is not
     ...    zero, and no host: the record shows the messages that the micro-ROS client publishes once it is connected. At boot, with the drive configured and Y32 closed: the controller is READY and
-    ...    LOCKED, the Y32 diagnostic says OBS_YES, the fields it cannot know are UNKNOWN and the lift permit is a placeholder (UNKNOWN).
+    ...    LOCKED, the Y32 diagnostic says OBS_YES, the fields it cannot know are UNKNOWN and the lift permit is the permit producer's (lane H): known after its first second, with an age bound that is not 0.
     Drive Y32 Contacts    closed
     Boot To Configured
     Run For    0.3
@@ -2345,7 +2355,7 @@ The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is Ther
     Base Record Should Be    n_faults    0
     Base Record Should Be    reason_mask    0
     Base Record Should Be    safety_ok    2
-    Base Record Should Be    lift_permit    0
+    Lift Permit Of The Aux Record Is The Producers
     Base Record Should Be    status_pending    1
     Base Record Should Be    status_published    0
 
@@ -2414,7 +2424,7 @@ A Y32 Open Is A Fault Of The Status And Closing It Again Clears It
 The Agent Connects And The Status Topics Arrive At Their Rates In Order
     [Documentation]    A real micro-ROS agent on the PTY of the UART and a ROS 2 node (Jazzy): the client creates its session, /base/status and /base/aux_status arrive with the sequence counting by one, the rates of
     ...    the contract (10 Hz and 5 Hz measured on the controller's own time base, monotonic_us), no gap longer than the stale limits (0.5 s and 0.6 s), the same boot_id as the record, the fields
-    ...    the firmware knows and the placeholders it does not (lift permit UNKNOWN).
+    ...    the firmware knows and the placeholders it does not; the lift permit is the permit producer's (YES or NO with its reason, an age bound of 400 ms: CTL-017's stale time and one period).
     [Tags]    uros
     [Teardown]    Uros Test Teardown
     Uros Test Setup
@@ -2449,8 +2459,9 @@ The Agent Connects And The Status Topics Arrive At Their Rates In Order
     Should Be Equal As Integers    ${last}[operating_state]    1
     Should Be Equal As Integers    ${last}[safety_ok]    2
     ${last_aux}=    Evaluate    $aux[-1]
-    Should Be Equal As Integers    ${last_aux}[lift_permit]    0
-    Should Be Equal As Integers    ${last_aux}[lift_permit_reason_code]    1
+    Should Be True    ${last_aux}[lift_permit] in (1, 2)    the lift permit is still UNKNOWN after 14 s: ${last_aux}[lift_permit]
+    Should Be Equal As Integers    ${last_aux}[lift_permit_max_age_ms]    ${BOARD['lift_aux_max_age_ms']}
+    Should Be True    (${last_aux}[lift_permit] == 2 and ${last_aux}[lift_permit_reason_code] == 0) or (${last_aux}[lift_permit] == 1 and ${last_aux}[lift_permit_reason_code] > 1)
     Uros Record Should Be    sessions    1
     Uros Record Should Be    create_failures    0
     ${errors}=    Uros Record    publish_errors
@@ -2500,6 +2511,41 @@ A Command Over ROS Reaches The CAN Frames
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
     Motion Record Should Be    stop_cause    ${STOP_HOST_HEARTBEAT}
     Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+
+The Real Agent Sees The Lift Permit Change
+    [Documentation]    The permit that /base/aux_status carries is the permit producer's, seen by a real micro-ROS agent and a ROS 2 node (Jazzy): with the drive configured, the base standing still and fresh
+    ...    STOWED arms the report is YES with reason NONE and an age bound of 400 ms (CTL-017's stale time 200 ms plus one aux period 200 ms); when the arms stop (the ArmStatus goes stale) it
+    ...    becomes NO with the reason ARM_STATUS_STALE (5) within the freshness of the arm evidence and two aux periods; when the arms are back it is YES again.
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Require Motion Image
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    10.0
+    Uros Record Should Be    sessions    1
+    ${aux}=    Probe Records    aux
+    Should Not Be Empty    ${aux}    no /base/aux_status message arrived
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    2    the permit is not YES after 10 s: reason ${last}[lift_permit_reason_code]
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    0
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    ${BOARD['lift_aux_max_age_ms']}
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    400
+    Execute Command    arms Stop
+    Uros Run    2.0
+    ${aux}=    Probe Records    aux
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    1    the agent still sees YES two seconds after the arms stopped
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    5    ARM_STATUS_STALE
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    400
+    ${changes}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($aux, $aux[1:]) if a['lift_permit'] != b['lift_permit']]
+    Should Not Be Empty    ${changes}    the agent never saw the permit change
+    ${arms}=    Symbol Address    arm_status_if
+    Execute Command    arms Start ${arms} 50
+    Uros Run    3.0
+    ${aux}=    Probe Records    aux
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    2    the permit did not come back with the arms
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    0
 
 A Restarted Agent Is Reconnected
     [Documentation]    The agent is killed while the client is connected and a new one is started: the client sees the pings fail, drops the session, finds the new agent and creates the session again; the status goes on

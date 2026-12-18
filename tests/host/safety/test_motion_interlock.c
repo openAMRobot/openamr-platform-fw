@@ -17,9 +17,6 @@ static void evidence_init(oamr_base_permit_t *p)
 
     memset(&c, 0, sizeof(c));
     c.configured = true;
-    c.stop_wheel_max = 0.1f;
-    c.stop_hold_us = 500000u;
-    c.wheel_stale_us = 100000u;
     c.arm_stale_us = ARM_STALE_US;
     oamr_base_permit_init(p, &c);
     oamr_base_permit_source_session(p, OAMR_SRC_ARMS, 3u);

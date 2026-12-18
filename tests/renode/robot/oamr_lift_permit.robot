@@ -29,9 +29,9 @@ ${BOOT_LIMIT}            0.3
 # board_drive_record: state at byte 32 (board_drive_state_t: 2 = configured, disabled).
 ${DRIVE_STATE_AT}        32
 ${STATE_CONFIGURED}      2
-# The host interface (board_host_if, oamr_host_if_t, 20 bytes): twist at 0 and 4, cmd_seq at 8, host_hb_seq at 12, enable_seq at 16; the supervisor state is word 2
+# The host interface (board_host_if, oamr_host_if_t, 24 bytes since 18 Dec): twist at 0 and 4, cmd_seq at 8, host_hb_seq at 12, enable_seq at 16, fault_reset_seq at 20 (not used here); the supervisor state is word 2
 # of board_motion_record (board_motion.h) and 2 is "enabled".
-${HOST_IF_SIZE}          20
+${HOST_IF_SIZE}          24
 ${HOST_CMD_AT}           8
 ${HOST_HB_AT}            12
 ${HOST_ENABLE_AT}        16
@@ -43,6 +43,12 @@ ${SENSE_STRUCT_SIZE}     32
 ${SENSE_TIME_AT}         8
 # The lift permit's reason codes on the wire (I8 Lift Permit design v0, the contract section 4.6).
 ${R_NONE}                0
+# BaseAuxStatus.lift_permit (OBS_*, firmware/base_status) and oamr_base_stop_evidence_t (firmware/safety/include/oamr/base_permit.h)
+${OBS_UNKNOWN}           0
+${OBS_NO}                1
+${OBS_YES}               2
+${EVIDENCE_MOVING}       1
+${EVIDENCE_STOPPED}      3
 ${R_UNKNOWN}             1
 ${R_BASE_MOVING}         2
 ${R_FEEDBACK_INVALID}    3
@@ -86,6 +92,10 @@ Prepare Board
     ${header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_lift.h
     ${offsets}=    Evaluate    (lambda fields: {n: 4 * sum(1 if not c else int(c) for _, c in fields[:i]) for i, (n, c) in enumerate(fields)})(re.findall(r'^ *uint32_t ([a-z0-9_]+)(?:[[]([0-9]+)[]])?;', re.search(r'typedef struct [{](.*?)[}] board_lift_record_t;', $header, re.S).group(1), re.M))    modules=re
     Set Suite Variable    ${LIFT_AT}    ${offsets}
+    # The status record (board_base_record, BOARD_BASE_REC_* of board_base_status.h): the state that /base/status and /base/aux_status are filled from.
+    ${base_header}=    Get File    ${REPO}/boards/stm32/OpenAMRobot/App/Inc/board_base_status.h
+    ${base_at}=    Evaluate    {m.group(1).lower(): int(m.group(2)) for m in re.finditer(r'BOARD_BASE_REC_([A-Z0-9_]+) = ([0-9]+)', $base_header)}    modules=re
+    Set Suite Variable    ${BASE_AT}    ${base_at}
     ${words}=    Evaluate    sum(1 if not c else int(c) for _, c in re.findall(r'^ *uint32_t ([a-z0-9_]+)(?:[[]([0-9]+)[]])?;', re.search(r'typedef struct [{](.*?)[}] board_lift_record_t;', $header, re.S).group(1), re.M))    modules=re
     Should Be Equal As Integers    ${board['symbols']['board_lift_record']['size']}    ${{ 4 * ${words} }}    msg=board_lift_record_t has another size than its header says
     Should Be Equal As Integers    ${board['symbols']['arm_status_if']['size']}    68    msg=oamr_arm_status_if_t has changed size: the feeder writes 17 words
@@ -97,6 +107,19 @@ Create Board
     Execute Command    $elf=@${ELF}
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
+    Set Battery Ok
+
+Set Battery
+    [Documentation]    The battery at the voltage given (millivolts) on both sources of FW-6: the model ADC channel of A through its divider, and the Daly BMS model (which shows 0.1 V).
+    [Arguments]    ${mv}
+    ${sense}=    Set Variable    ${BOARD['sense']}
+    ${pin_uv}=    Evaluate    round(${mv} * 1000 * ${sense['r_bottom']} / (${sense['r_top']} + ${sense['r_bottom']}))
+    Execute Command    sysbus.adc1 SetVoltage ${pin_uv} ${BOARD['adc'][0]['channel']}
+    Execute Command    daly SetPackMillivolts ${mv}
+
+Set Battery Ok
+    [Documentation]    Every board starts with a healthy battery (25.6 V) on both sources of FW-6: without it FW-6 has no state yet and inhibits motion (board_bms_motion_inhibit()), and the permit tests that move the base could not enable the drive.
+    Set Battery    25600
 
 Symbol Address
     [Documentation]    The address of a symbol of the ELF, from board.json (the monitor forgets the symbols of the ELF after a reset of the machine).
@@ -203,6 +226,18 @@ Arms Start
     ${address}=    Symbol Address    arm_status_if
     Execute Command    arms Start ${address} 50
 
+Base Record
+    [Documentation]    A word of board_base_record (board_base_status.h, BOARD_BASE_REC_* in lower case).
+    [Arguments]    ${field}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_base_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 4 * ${BASE_AT}[${field}] }}
+    RETURN    ${value}
+
+Base Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Base Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
+
 Step Until Lift Record
     [Documentation]    Runs in steps (10 ms by default) until a word of board_lift_record has the value; fails after the limit. Returns the virtual seconds used.
     [Arguments]    ${field}    ${value}    ${limit}    ${step}=0.01
@@ -307,7 +342,29 @@ Enable The Drive
         Host Run    ${HOST_STEP}
     END
     ${state}=    Supervisor State
-    Should Be Equal As Integers    ${state}    ${SUP_ENABLED}    the supervisor did not enable the drive within 1 s
+    ${base}=    Set Variable    ${BOARD['symbols']['board_motion_record']['address']}
+    ${why}=    Create List
+    ${bms}=    Set Variable    ${BOARD['symbols']['board_bms_record']['address']}
+    FOR    ${name}    IN    fw6_faults    fw6_source    fw6_voltage_mv    fw6_inhibit    bms_valid    bms_mv    a_valid    a_mv    polls
+        ${value}=    Read Word    ${{ ${bms} + ${BOARD['bms_record']}[${name}] }}
+        Append To List    ${why}    bms.${name}=${value}
+    END
+    FOR    ${name}    ${index}    IN
+    ...    last_reject    4
+    ...    enables_rejected    6
+    ...    enables_ignored    7
+    ...    y32    14
+    ...    host_alive    15
+    ...    cmd_fresh    16
+    ...    enable_requests_seen    19
+    ...    fault_latched    54
+    ...    permit_deny_mask    60
+    ...    battery_inhibit    61
+    ...    standstill    62
+        ${value}=    Read Word    ${{ ${base} + 4 * ${index} }}
+        Append To List    ${why}    ${name}=${value}
+    END
+    Should Be Equal As Integers    ${state}    ${SUP_ENABLED}    the supervisor did not enable the drive within 1 s: ${why}
 
 A Missing Condition Denies
     [Arguments]    ${missing}    ${reason}    ${stopped}
@@ -405,9 +462,6 @@ Boot Denies The Permit With UNKNOWN And Sends A Frame Every 50 Ms
     Lift Record Should Be    hb_consumer_ms    ${BOARD['lift_hb_consumer_ms']}
     Lift Record Should Be    hb_producer_ms    ${BOARD['lift_hb_producer_ms']}
     Lift Record Should Be    status_timeout_ms    ${BOARD['lift_status_timeout_ms']}
-    Lift Record Should Be    stop_hold_ms    ${BOARD['lift_stop_hold_ms']}
-    Lift Record Should Be    stop_wheel_mrpm    ${BOARD['lift_stop_wheel_mrpm']}
-    Lift Record Should Be    wheel_stale_ms    ${BOARD['lift_wheel_stale_ms']}
     Lift Record Should Be    arm_stale_ms    ${BOARD['lift_arm_stale_ms']}
     Lift Record Should Be    unknown_hold_ms    ${BOARD['lift_unknown_hold_ms']}
     Lift Record Should Be    bench_no_arms    ${BOARD['lift_bench_no_arms']}
@@ -547,6 +601,8 @@ Wheel Motion Withdraws The Permit And The Hold Starts Again
     Lift Record Should Be    permit    0
     Lift Record Should Be    reason_wire    ${R_BASE_MOVING}
     Lift Record Should Be    base_stopped    0
+    Lift Record Should Be    stop_evidence    ${EVIDENCE_MOVING}
+    Base Record Should Be    stopped    0
     Step Until Ctl    PermitValid    0    0.1
     Host Set Twist    0.0    0.0
     FOR    ${step}    IN RANGE    200
@@ -563,6 +619,46 @@ Wheel Motion Withdraws The Permit And The Hold Starts Again
     Host Run    0.5
     Lift Record Should Be    permit    1
     Lift Record Should Be    base_stopped    1
+    Base Record Should Be    stopped    1
+
+The Permit Is Reported In The Aux Status Record
+    [Documentation]    /base/aux_status is filled from the permit producer: UNKNOWN with reason UNKNOWN in the first second (and an age bound that is never 0), then YES with reason NONE while
+    ...    the permit is granted, NO with the reason of the loss when it is withdrawn (the arms stop: ARM_STATUS_STALE), YES again when the evidence is back. The age bound is the stale time
+    ...    of CTL-017 (200 ms) plus one /base/aux_status period (200 ms). base_stopped of the record is the one shared rule: the same value as the permit's evidence.
+    Require Deploy Image
+    Drive Y32 Contacts    closed
+    Run To Main Loop
+    Run For    0.5
+    Base Record Should Be    lift_permit    ${OBS_UNKNOWN}
+    Base Record Should Be    lift_reason    ${R_UNKNOWN}
+    Base Record Should Be    lift_max_age    ${BOARD['lift_aux_max_age_ms']}
+    Should Be True    ${BOARD['lift_aux_max_age_ms']} == ${BOARD['lift_permit_stale_ms']} + ${BOARD['base_aux_period_ms']}
+    Boot To Configured
+    Arms Start
+    Step Until Lift Record    permit    1    8.0
+    Step Until Ctl    PermitValid    1    1.0
+    Run For    0.5
+    Base Record Should Be    lift_permit    ${OBS_YES}
+    Base Record Should Be    lift_reason    ${R_NONE}
+    Base Record Should Be    lift_max_age    ${BOARD['lift_aux_max_age_ms']}
+    Base Record Should Be    stopped    1
+    Lift Record Should Be    base_stopped    1
+    Lift Record Should Be    stop_evidence    ${EVIDENCE_STOPPED}
+    Lift Record Should Be    aux_known    1
+    Lift Record Should Be    aux_reason_code    ${R_NONE}
+    Lift Record Should Be    aux_max_age_ms    ${BOARD['lift_aux_max_age_ms']}
+    Execute Command    arms Stop
+    Run For    0.9
+    Lift Record Should Be    permit    0
+    Base Record Should Be    lift_permit    ${OBS_NO}
+    Base Record Should Be    lift_reason    ${R_ARM_STALE}
+    Base Record Should Be    lift_max_age    ${BOARD['lift_aux_max_age_ms']}
+    Base Record Should Be    stopped    1
+    Arms Start
+    Step Until Lift Record    permit    1    4.0
+    Run For    0.5
+    Base Record Should Be    lift_permit    ${OBS_YES}
+    Base Record Should Be    lift_reason    ${R_NONE}
 
 The Model Of CTL-017 Sees Stale When The Frames Stop
     [Documentation]    The permit frames stop reaching the node (the model drops that one identifier: a bus fault, not a silent firmware): the node's permit is valid up to 199 ms

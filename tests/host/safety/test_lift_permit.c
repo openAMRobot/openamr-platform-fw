@@ -4,7 +4,9 @@
 #include "test_harness.h"
 
 #include "oamr/lift_permit.h"
+#include "wheel_stop_harness.h"
 
+#include <math.h>
 #include <string.h>
 
 #define MS(x) ((uint64_t)(x) * 1000u)
@@ -16,7 +18,19 @@
 #define LIMIT 0.10471975f /* 1 rpm in rad/s */
 
 typedef struct {
+    bool valid;
+    float speed;
+    uint64_t age_us;
+} wheel_t;
+
+/* The rig stands in for the board: it turns wheel feedback into the stop evidence with the harness of the model of #84 (the firmware's own
+ * rule is firmware/base_status, board_base_stopped(), tested in tests/host/base_status). */
+typedef struct {
     oamr_lift_permit_t p;
+    wheel_stop_t ws;
+    wheel_t left;
+    wheel_t right;
+    uint32_t wseq;
     oamr_arm_status_if_t arms;
     oamr_lift_inputs_t in;
     uint64_t now;
@@ -31,13 +45,33 @@ static oamr_lift_permit_cfg_t cfg(bool bench)
 
     memset(&c, 0, sizeof(c));
     c.permit.configured = true;
-    c.permit.stop_wheel_max = LIMIT;
-    c.permit.stop_hold_us = HOLD_US;
-    c.permit.wheel_stale_us = WHEEL_STALE_US;
     c.permit.arm_stale_us = ARM_STALE_US;
     c.unknown_hold_us = UNKNOWN_HOLD_US;
     c.bench_no_arms = bench;
     return c;
+}
+
+static void rig_wheels(rig_t *r)
+{
+    wheel_stop_cfg_t w;
+
+    memset(&w, 0, sizeof(w));
+    w.stop_wheel_max = LIMIT;
+    w.stop_hold_us = HOLD_US;
+    w.wheel_stale_us = WHEEL_STALE_US;
+    wheel_stop_init(&r->ws, &w);
+    wheel_stop_session(&r->ws, 0u, 1u);
+    wheel_stop_session(&r->ws, 1u, 1u);
+    r->left.valid = true;
+    r->right.valid = true;
+}
+
+static void submit_wheel(rig_t *r, unsigned side, const wheel_t *w, uint64_t now_us)
+{
+    bool ok = w->valid && isfinite(w->speed) && w->age_us <= now_us;
+
+    r->wseq++;
+    (void)wheel_stop_wheel(&r->ws, side, 1u, r->wseq, ok, ok ? w->speed : 0.0f, ok ? (now_us - w->age_us) : now_us);
 }
 
 static void report(oamr_arm_report_t *r, uint32_t pose, uint32_t sequence)
@@ -71,11 +105,19 @@ static void rig_init(rig_t *r, bool bench)
     oamr_lift_permit_init(&r->p, &c, r->now);
     r->in.base_health_ok = true;
     r->in.link_alive = true;
-    r->in.left.valid = true;
-    r->in.right.valid = true;
+    rig_wheels(r);
     r->in.arms = &r->arms;
     r->left_rx = r->now;
     r->right_rx = r->now;
+}
+
+/* The board's part of a pass: the wheel feedback of the rig becomes the stop evidence, then the permit is updated. */
+static void rig_update(rig_t *r)
+{
+    submit_wheel(r, 0u, &r->left, r->now);
+    submit_wheel(r, 1u, &r->right, r->now);
+    r->in.base_stop = wheel_stop_evidence(&r->ws, r->now);
+    oamr_lift_permit_update(&r->p, &r->in);
 }
 
 /* One 20 ms pass. fresh_wheels: a new wheel sample arrived in this pass; fresh_arms: a new ArmStatus message did. */
@@ -90,9 +132,9 @@ static void step(rig_t *r, bool fresh_wheels, bool fresh_arms)
         arm_message(r);
     }
     r->in.now_us = r->now;
-    r->in.left.age_us = r->now - r->left_rx;
-    r->in.right.age_us = r->now - r->right_rx;
-    oamr_lift_permit_update(&r->p, &r->in);
+    r->left.age_us = r->now - r->left_rx;
+    r->right.age_us = r->now - r->right_rx;
+    rig_update(r);
 }
 
 static void run(rig_t *r, uint64_t duration_us, bool fresh_wheels, bool fresh_arms)
@@ -151,13 +193,13 @@ static void test_every_condition_is_needed_for_a_grant(void)
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_ARM_STATUS_MISSING);
     /* no wheel feedback */
     rig_init(&r, false);
-    r.in.left.valid = false;
-    r.in.right.valid = false;
+    r.left.valid = false;
+    r.right.valid = false;
     run(&r, MS(2000), true, true);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_FEEDBACK_INVALID);
     /* one wheel invalid */
     rig_init(&r, false);
-    r.in.right.valid = false;
+    r.right.valid = false;
     run(&r, MS(2000), true, true);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_FEEDBACK_INVALID);
     /* base health not ok */
@@ -186,11 +228,11 @@ static void test_wheel_motion_withdraws_at_once_and_the_hold_starts_again(void)
 
     granted(&r);
     CHECK(r.p.permit);
-    r.in.left.speed = LIMIT; /* at the limit */
+    r.left.speed = LIMIT; /* at the limit */
     step(&r, true, true);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_MOVING && !r.p.base_stopped);
     CHECK(r.p.core.stop_request);
-    r.in.left.speed = 0.0f;
+    r.left.speed = 0.0f;
     run(&r, HOLD_US - MS(40), true, true);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_MOVING); /* not stopped for 500 ms yet */
     run(&r, MS(60), true, true);
@@ -202,20 +244,20 @@ static void test_stale_or_invalid_wheel_feedback_withdraws_at_once(void)
     rig_t r;
 
     granted(&r);
-    r.in.right.valid = false;
+    r.right.valid = false;
     step(&r, true, true);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_FEEDBACK_INVALID);
     granted(&r);
     run(&r, WHEEL_STALE_US + MS(20), false, true); /* no new wheel sample: the age grows */
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_FEEDBACK_INVALID);
     granted(&r);
-    r.in.left.age_us = UINT64_MAX; /* "never" */
-    r.in.left.valid = true;
+    r.left.age_us = UINT64_MAX; /* "never" */
+    r.left.valid = true;
     r.left_rx = 0u;
     r.now += MS(20);
     r.in.now_us = r.now;
-    r.in.left.age_us = UINT64_MAX;
-    oamr_lift_permit_update(&r.p, &r.in);
+    r.left.age_us = UINT64_MAX;
+    rig_update(&r);
     CHECK(!r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_BASE_FEEDBACK_INVALID);
 }
 
@@ -347,8 +389,7 @@ static void test_a_counter_already_set_at_boot_is_not_a_message(void)
     oamr_lift_permit_init(&r.p, &c, r.now);
     r.in.base_health_ok = true;
     r.in.link_alive = true;
-    r.in.left.valid = true;
-    r.in.right.valid = true;
+    rig_wheels(&r);
     r.in.arms = &r.arms;
     r.left_rx = r.now;
     run(&r, MS(2000), true, false);
@@ -524,11 +565,53 @@ static void test_the_wire_carries_the_decision_and_the_reason(void)
     CHECK(l.permit_frames == 1u);
 }
 
+static void test_the_stop_evidence_from_the_shared_rule(void)
+{
+    /* feedback_valid, wheels_below, stopped */
+    CHECK(oamr_lift_stop_evidence(false, false, false) == OAMR_STOP_EVIDENCE_UNKNOWN);
+    CHECK(oamr_lift_stop_evidence(false, true, true) == OAMR_STOP_EVIDENCE_UNKNOWN); /* invalid feedback is never stopped, whatever else is claimed */
+    CHECK(oamr_lift_stop_evidence(true, false, false) == OAMR_STOP_EVIDENCE_MOVING);
+    CHECK(oamr_lift_stop_evidence(true, true, false) == OAMR_STOP_EVIDENCE_NOT_QUALIFIED);
+    CHECK(oamr_lift_stop_evidence(true, true, true) == OAMR_STOP_EVIDENCE_STOPPED);
+    CHECK(oamr_lift_stop_evidence(true, false, true) == OAMR_STOP_EVIDENCE_STOPPED);
+}
+
+/* /base/aux_status: the flag, the wire reason and a max age that is never 0 */
+static void test_the_aux_report_of_the_permit(void)
+{
+    rig_t r;
+    oamr_lift_aux_t a;
+
+    rig_init(&r, false);
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(!a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN && a.max_age_ms == 400u); /* boot: UNKNOWN, but a non-zero age */
+    run(&r, MS(100), true, true);
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(!a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN); /* the report-only window of the first second */
+    run(&r, UNKNOWN_HOLD_US, true, true);
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(a.known && a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_NONE && a.max_age_ms == 400u);
+    r.left.speed = LIMIT; /* one wheel at the limit */
+    run(&r, MS(20), true, true);
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_BASE_MOVING);
+    r.left.speed = 0.0f;
+    r.arms.left.pose_class = (uint32_t)OAMR_POSE_CARRY;
+    run(&r, HOLD_US + MS(40), true, true);
+    arm_message(&r);
+    r.arms.left.pose_class = (uint32_t)OAMR_POSE_CARRY;
+    run(&r, MS(20), true, false);
+    oamr_lift_permit_aux(&r.p, 150u, 250u, &a);
+    CHECK(a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_ARM_POSE_UNSAFE && a.max_age_ms == 400u);
+}
+
 int main(void)
 {
     RUN(test_boot_denies_with_unknown_and_nothing_carries_over);
     RUN(test_the_unknown_report_is_only_a_report);
     RUN(test_every_condition_is_needed_for_a_grant);
+    RUN(test_the_stop_evidence_from_the_shared_rule);
+    RUN(test_the_aux_report_of_the_permit);
     RUN(test_wheel_motion_withdraws_at_once_and_the_hold_starts_again);
     RUN(test_stale_or_invalid_wheel_feedback_withdraws_at_once);
     RUN(test_stale_arm_status_withdraws_at_the_limit);

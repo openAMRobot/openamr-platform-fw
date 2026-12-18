@@ -45,6 +45,8 @@ typedef enum {
   BOARD_BASE_REC_AUX_PENDING = 20,
   BOARD_BASE_REC_STATUS_OVERWRITTEN = 21, /* messages replaced by a newer one before the adapter published them */
   BOARD_BASE_REC_AUX_OVERWRITTEN = 22,
+  BOARD_BASE_REC_LIFT_REASON = 23,      /* lift_permit_reason_code of the last /base/aux_status message filled (lane H) */
+  BOARD_BASE_REC_LIFT_MAX_AGE = 24,     /* lift_permit_max_age_ms of the same message */
   BOARD_BASE_REC_WORDS = 32
 } board_base_rec_index_t;
 
@@ -57,6 +59,10 @@ void board_base_status_init(uint64_t now_us);
 void board_base_status_poll(uint64_t now_us);
 
 uint32_t board_base_boot_id(void);
+
+/* The shared base_stopped rule, one step earlier: valid feedback and both wheels below the limit NOW, the hold time not necessarily complete (the lift permit tells
+ * BASE_MOVING from BASE_STOP_NOT_QUALIFIED with it). It is the same state as board_base_stopped(), not a second rule. */
+bool board_base_stopped_below(void);
 
 const oamr_base_status_t *board_base_status_msg(void);
 const oamr_base_aux_t *board_base_aux_msg(void);

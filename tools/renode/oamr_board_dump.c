@@ -60,9 +60,7 @@ int main(void)
     (void)printf("lift_status_timeout_ms=%lu\n", (unsigned long)OAMR_LIFT_STATUS_TIMEOUT_MS);
     (void)printf("lift_nmt_retry_ms=%lu\n", (unsigned long)OAMR_LIFT_NMT_RETRY_MS);
     (void)printf("lift_unknown_hold_ms=%lu\n", (unsigned long)OAMR_LIFT_UNKNOWN_HOLD_MS);
-    (void)printf("lift_stop_hold_ms=%lu\n", (unsigned long)OAMR_LIFT_STOP_HOLD_MS);
-    (void)printf("lift_stop_wheel_mrpm=%lu\n", (unsigned long)OAMR_LIFT_STOP_WHEEL_MRPM);
-    (void)printf("lift_wheel_stale_ms=%lu\n", (unsigned long)OAMR_LIFT_WHEEL_STALE_MS);
+    (void)printf("lift_aux_max_age_ms=%lu\n", (unsigned long)(OAMR_LIFT_PERMIT_STALE_MS + OAMR_BASE_AUX_PERIOD_MS));
     (void)printf("lift_arm_stale_ms=%lu\n", (unsigned long)OAMR_LIFT_ARM_STALE_MS);
     (void)printf("lift_bench_no_arms=%lu\n", (unsigned long)(OAMR_BENCH_NO_ARMS_ON ? 1U : 0U));
     (void)printf("lift_deploy_profile=%lu\n", (unsigned long)(OAMR_DEPLOY_PROFILE_ON ? 1U : 0U));

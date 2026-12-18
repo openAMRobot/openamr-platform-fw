@@ -37,9 +37,6 @@ typedef struct {
   uint32_t hb_consumer_ms;
   uint32_t hb_producer_ms;
   uint32_t status_timeout_ms;
-  uint32_t stop_hold_ms;
-  uint32_t stop_wheel_mrpm;
-  uint32_t wheel_stale_ms;
   uint32_t arm_stale_ms;
   uint32_t unknown_hold_ms;
   uint32_t bench_no_arms; /* 1: the bench profile "no arms fitted" is built in (the motion interlock skips its ArmStatus check) */
@@ -49,7 +46,8 @@ typedef struct {
   uint32_t permit;          /* the flag the frames carry now */
   uint32_t reason_wire;     /* oamr_lift_reason_t */
   uint32_t reason_internal; /* oamr_permit_reason_t */
-  uint32_t base_stopped;
+  uint32_t base_stopped;    /* the stop evidence says STOPPED: the shared rule board_base_stopped() */
+  uint32_t stop_evidence;   /* oamr_base_stop_evidence_t handed to the permit this pass: 0 UNKNOWN, 1 MOVING, 2 NOT_QUALIFIED, 3 STOPPED */
   uint32_t link_alive;
   uint32_t link_class;     /* oamr_co_hb_class_t of the CTL-017 heartbeat */
   uint32_t node_nmt_state; /* last heartbeat state of CTL-017 (0xFF none) */
@@ -83,10 +81,13 @@ typedef struct {
   uint32_t can_started;
   uint32_t init_fault; /* 0 none, 1 the link configuration was refused, 2 FDCAN3 did not start */
   uint32_t polls;
-  uint32_t reserved[3];
+  uint32_t aux_known;       /* what /base/aux_status last took from board_lift_aux(): 1 the permit is YES or NO, 0 UNKNOWN */
+  uint32_t aux_reason_code;
+  uint32_t aux_max_age_ms;
+  uint32_t reserved[1];
 } board_lift_record_t;
 
-_Static_assert(sizeof(board_lift_record_t) == 220U, "the Renode tests read board_lift_record by offset");
+_Static_assert(sizeof(board_lift_record_t) == 216U, "the Renode tests read board_lift_record by offset");
 
 extern board_lift_record_t board_lift_record;
 extern oamr_arm_status_if_t arm_status_if;
@@ -106,8 +107,11 @@ void board_lift_poll(uint64_t now_us, bool health_ok);
  */
 bool board_lift_wheel_command_allowed(uint64_t now_us);
 
-/* base_stopped for /base/aux_status (step 2.4): both wheels below the limit for the hold time, from fresh valid feedback. */
-bool board_lift_base_stopped(void);
+/*
+ * What /base/aux_status reports of the permit: the flag, the reason byte of the permit frame and a max age that is never 0
+ * (oamr_lift_permit_aux, docs/safety/h723-lift-permit.md section 7.2). false while the lift module is not running (the placeholder stays).
+ */
+bool board_lift_aux(oamr_lift_aux_t *out);
 
 #ifdef __cplusplus
 }

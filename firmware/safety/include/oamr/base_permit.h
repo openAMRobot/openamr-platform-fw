@@ -6,21 +6,24 @@
  *
  * LANE H. Needs two human approvals, one of them Evans; not to be flashed before approval.
  *
- * The base controller asserts the CTL-017 lift permit only while it holds fresh, current-session evidence that the base is stopped
- * (both wheels, for the full hold time), both arms and the bimanual pose are STOWED, not moving and not faulted, no base fault, and
- * the CTL-017 link is up. Every unknown denies: missing parameters (NOT_CONFIGURED), wrong session, invalid, duplicate or
- * out-of-order evidence drop the sample of that source. A permit that goes from true to false raises stop_request for that tick.
+ * The base controller asserts the CTL-017 lift permit only while it holds fresh, current-session evidence that the base is stopped,
+ * both arms and the bimanual pose are STOWED, not moving and not faulted, no base fault, and the CTL-017 link is up. Every unknown
+ * denies: missing parameters (NOT_CONFIGURED), wrong session, invalid, duplicate or out-of-order ArmStatus drops the sample. A permit that
+ * goes from true to false raises stop_request for that tick.
+ *
+ * "The base is stopped" is NOT decided here. There is ONE base_stopped rule in the firmware (firmware/base_status, oamr_base_stopped_t,
+ * board_base_stopped(): both wheels below one setting for one hold time, from valid drive feedback; Evans, 18 Dec, decision 5), and the board
+ * hands its result in as a stop evidence (oamr_base_permit_base_stop). This module has no wheel speed, no limit and no hold time of its own.
  *
  * Port of BasePermitModel in tools/spec/model.py (platform-fw #84, branch night-shift/fw3-safety-base-2026-12-03, blob of
- * firmware/safety/src/base_permit.c): the reasons and the rejection strings are those of the model, so the vectors of
- * tests/spec/vectors replay unchanged. What differs from #84 (the only changes):
+ * firmware/safety/src/base_permit.c): the reasons and the rejection strings are those of the model. What differs from #84:
  *   - POSES: the approved_poses mask (CONFLICT C8) is gone. Only STOWED is a permitted pose (Alex, 12 Dec, OD-6). CARRY stays a pose
  *     CLASS that the evidence can carry, and it is never permitted; CARRY is future work.
- *   - STOP CRITERION: stop_wheel_max (a limit on each wheel's own speed, in the unit of the wheel samples) is added next to the
- *     v / w limits of the model. Each criterion that is configured (limit above 0) must hold; at least one must be configured. The
- *     board configures the per-wheel criterion only (E-01 rev 5: both wheels below 1 rpm for 500 ms); the vectors configure the v / w
- *     criterion only, so they run unchanged.
- *   - base_stopped is kept (stopped qualification complete, wheels fresh), so that /base/aux_status can publish it.
+ *   - THE STOP CRITERIA (the v / w limits, the hold time, the wheel sources with their sessions and freshness) are not in this module. The
+ *     model of #84 computes them from wheel samples; the vector driver (tests/host/safety/permit_vector_driver.c) carries that computation
+ *     in its own harness (tests/host/safety/wheel_stop_harness.h) and hands the result to this module as the stop evidence, so the vectors
+ *     of #84 still run unchanged against the code that is in the firmware, and no second base_stopped rule is in the firmware.
+ *   - base_stopped is kept (the stop evidence says stopped), so that the record and /base/aux_status can show it.
  *   - oamr_base_permit_arm_reason() exposes the arm part of the evaluation to the motion interlock.
  *
  * Pure C11, no HAL, no clock calls. Times are microseconds of a monotonic clock passed in.
@@ -65,18 +68,27 @@ typedef enum {
     OAMR_REJ_OUT_OF_ORDER
 } oamr_reject_t;
 
-typedef enum { OAMR_SRC_LEFT = 0, OAMR_SRC_RIGHT, OAMR_SRC_ARMS, OAMR_SRC_COUNT } oamr_permit_src_t;
+/* The evidence sources this module accepts (sessions, sequences). The wheels are not one: see above. */
+typedef enum { OAMR_SRC_ARMS = 0, OAMR_SRC_COUNT } oamr_permit_src_t;
+
+/*
+ * What the base stop rule says, once per pass (the board maps board_base_stopped() and its feedback validity to it):
+ *   UNKNOWN        no evidence yet, or the wheel feedback is not valid or not fresh: unknown is never stopped (BASE_FEEDBACK_INVALID)
+ *   MOVING         valid feedback, a wheel is not below the limit now (BASE_MOVING)
+ *   NOT_QUALIFIED  valid feedback, both wheels below the limit now, the hold time is not complete (BASE_STOP_NOT_QUALIFIED)
+ *   STOPPED        the shared rule says stopped
+ */
+typedef enum {
+    OAMR_STOP_EVIDENCE_UNKNOWN = 0,
+    OAMR_STOP_EVIDENCE_MOVING,
+    OAMR_STOP_EVIDENCE_NOT_QUALIFIED,
+    OAMR_STOP_EVIDENCE_STOPPED
+} oamr_base_stop_evidence_t;
 
 /* Parameters. configured = false keeps the permit false with NOT_CONFIGURED (default: no value is ruled). */
 typedef struct {
     bool configured;
-    float stop_v_max;        /* v criterion: |(vl + vr) / 2| below this, in the unit of the samples (vectors: m/s). 0 = criterion off */
-    float stop_w_max;        /* w criterion: |(vr - vl) / track| below this (vectors: rad/s). 0 = off. With stop_v_max and track_m */
-    float stop_wheel_max;    /* per-wheel criterion: |v| of each wheel below this, in the unit of the samples. 0 = off */
-    uint32_t stop_hold_us;   /* the criteria must hold continuously this long (E-01 rev 5: 500 ms, provisional pending B5) */
-    uint32_t wheel_stale_us; /* TODO(Evans) */
-    uint32_t arm_stale_us;   /* TODO(Evans) with the manipulation owners */
-    float track_m;           /* TODO(Evans) drivetrain geometry; needed only by the v / w criterion */
+    uint32_t arm_stale_us; /* TODO(Evans) with the manipulation owners */
 } oamr_base_permit_cfg_t;
 
 typedef struct {
@@ -91,7 +103,6 @@ typedef struct {
     uint32_t last_seq;
     bool has_sample;
     uint64_t rx_us;
-    float v; /* wheel: speed of the wheel, the unit of the configured limits */
     oamr_arm_status_t left, right;
     oamr_pose_t bimanual;
 } oamr_permit_source_t;
@@ -101,10 +112,9 @@ typedef struct {
 typedef struct {
     oamr_base_permit_cfg_t cfg;
     oamr_permit_source_t src[OAMR_SRC_COUNT];
+    oamr_base_stop_evidence_t stop;
     bool permit;
-    bool have_stopped_since;
-    uint64_t stopped_since_us;
-    bool base_stopped; /* wheels fresh, every configured criterion met for the whole hold time (independent of the arms and the link) */
+    bool base_stopped; /* the stop evidence says STOPPED (configured; independent of the arms and the link) */
     bool base_fault;
     bool ctl_link_ok;
     oamr_permit_reason_t reason;
@@ -120,8 +130,8 @@ void oamr_base_permit_boot(oamr_base_permit_t *p);
 /* Start of a tick: clears the rejection list. */
 void oamr_base_permit_begin(oamr_base_permit_t *p);
 void oamr_base_permit_source_session(oamr_base_permit_t *p, oamr_permit_src_t src, uint32_t session);
-void oamr_base_permit_wheel(oamr_base_permit_t *p, oamr_permit_src_t side, uint32_t session, uint32_t seq, bool valid, float v,
-                            uint64_t now_us);
+/* The stop evidence of this tick. It stays until the next call: the caller gives it once per pass. */
+void oamr_base_permit_base_stop(oamr_base_permit_t *p, oamr_base_stop_evidence_t evidence);
 void oamr_base_permit_arms(oamr_base_permit_t *p, uint32_t session, uint32_t seq, bool valid, const oamr_arm_status_t *left,
                            const oamr_arm_status_t *right, oamr_pose_t bimanual, uint64_t now_us);
 void oamr_base_permit_base_fault(oamr_base_permit_t *p, bool active);

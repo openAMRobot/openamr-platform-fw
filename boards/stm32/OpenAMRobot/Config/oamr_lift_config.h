@@ -117,44 +117,13 @@
 #endif
 #define OAMR_LIFT_UNKNOWN_HOLD_MS ((uint32_t)OAMR_LIFT_UNKNOWN_HOLD_MS_VALUE)
 
-/* The base is stopped when both wheels stay below the limit continuously this long (E-01 rev 5: 500 ms; provisional pending B5). CMake cache variable OAMR_LIFT_STOP_HOLD_MS, passed as OAMR_LIFT_STOP_HOLD_MS_BUILD. */
-#define OAMR_LIFT_STOP_HOLD_MS_MIN 100
-#define OAMR_LIFT_STOP_HOLD_MS_MAX 5000
-#ifdef OAMR_LIFT_STOP_HOLD_MS_BUILD
-#define OAMR_LIFT_STOP_HOLD_MS_VALUE OAMR_LIFT_STOP_HOLD_MS_BUILD
-#else
-#define OAMR_LIFT_STOP_HOLD_MS_VALUE 500
+/* "The base is stopped" is NOT a lift setting. There is one base_stopped rule and one setting for it (Config/oamr_base_config.h,
+ * OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS; board_base_stopped()); the permit takes its result (Evans, 18 Dec, decision 5). The three
+ * lift settings that used to be here (OAMR_LIFT_STOP_HOLD_MS, OAMR_LIFT_STOP_WHEEL_MRPM, OAMR_LIFT_WHEEL_STALE_MS) are removed, and a build that still
+ * passes one is refused rather than ignored. */
+#if defined(OAMR_LIFT_STOP_HOLD_MS_BUILD) || defined(OAMR_LIFT_STOP_WHEEL_MRPM_BUILD) || defined(OAMR_LIFT_WHEEL_STALE_MS_BUILD)
+#error "OAMR_LIFT_STOP_HOLD_MS, OAMR_LIFT_STOP_WHEEL_MRPM and OAMR_LIFT_WHEEL_STALE_MS no longer exist: base_stopped has one rule, OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS"
 #endif
-#if OAMR_LIFT_STOP_HOLD_MS_VALUE < OAMR_LIFT_STOP_HOLD_MS_MIN || OAMR_LIFT_STOP_HOLD_MS_VALUE > OAMR_LIFT_STOP_HOLD_MS_MAX
-#error "OAMR_LIFT_STOP_HOLD_MS is outside 100 to 5000"
-#endif
-#define OAMR_LIFT_STOP_HOLD_MS ((uint32_t)OAMR_LIFT_STOP_HOLD_MS_VALUE)
-
-/* Wheel speed limit of 'stopped' in milli-rpm (E-01 rev 5: 1 rpm; provisional pending B5). The feedback of 606Ch has a resolution of 0.1 r/min. CMake cache variable OAMR_LIFT_STOP_WHEEL_MRPM, passed as OAMR_LIFT_STOP_WHEEL_MRPM_BUILD. */
-#define OAMR_LIFT_STOP_WHEEL_MRPM_MIN 100
-#define OAMR_LIFT_STOP_WHEEL_MRPM_MAX 10000
-#ifdef OAMR_LIFT_STOP_WHEEL_MRPM_BUILD
-#define OAMR_LIFT_STOP_WHEEL_MRPM_VALUE OAMR_LIFT_STOP_WHEEL_MRPM_BUILD
-#else
-#define OAMR_LIFT_STOP_WHEEL_MRPM_VALUE 1000
-#endif
-#if OAMR_LIFT_STOP_WHEEL_MRPM_VALUE < OAMR_LIFT_STOP_WHEEL_MRPM_MIN || OAMR_LIFT_STOP_WHEEL_MRPM_VALUE > OAMR_LIFT_STOP_WHEEL_MRPM_MAX
-#error "OAMR_LIFT_STOP_WHEEL_MRPM is outside 100 to 10000"
-#endif
-#define OAMR_LIFT_STOP_WHEEL_MRPM ((uint32_t)OAMR_LIFT_STOP_WHEEL_MRPM_VALUE)
-
-/* A wheel feedback sample older than this is not 'stopped' evidence. TODO(Evans); the backend itself already refuses a sample older than OAMR_ZLAC_FEEDBACK_MAX_AGE_US (60 ms). CMake cache variable OAMR_LIFT_WHEEL_STALE_MS, passed as OAMR_LIFT_WHEEL_STALE_MS_BUILD. */
-#define OAMR_LIFT_WHEEL_STALE_MS_MIN 20
-#define OAMR_LIFT_WHEEL_STALE_MS_MAX 1000
-#ifdef OAMR_LIFT_WHEEL_STALE_MS_BUILD
-#define OAMR_LIFT_WHEEL_STALE_MS_VALUE OAMR_LIFT_WHEEL_STALE_MS_BUILD
-#else
-#define OAMR_LIFT_WHEEL_STALE_MS_VALUE 100
-#endif
-#if OAMR_LIFT_WHEEL_STALE_MS_VALUE < OAMR_LIFT_WHEEL_STALE_MS_MIN || OAMR_LIFT_WHEEL_STALE_MS_VALUE > OAMR_LIFT_WHEEL_STALE_MS_MAX
-#error "OAMR_LIFT_WHEEL_STALE_MS is outside 20 to 1000"
-#endif
-#define OAMR_LIFT_WHEEL_STALE_MS ((uint32_t)OAMR_LIFT_WHEEL_STALE_MS_VALUE)
 
 /* An ArmStatus message older than this (local receipt time) is stale. TODO(Evans) with the manipulation owners; the default is the test value of the #84 vectors, not a decision. CMake cache variable OAMR_LIFT_ARM_STALE_MS, passed as OAMR_LIFT_ARM_STALE_MS_BUILD. */
 #define OAMR_LIFT_ARM_STALE_MS_MIN 20

@@ -126,7 +126,8 @@ class BoardVars(unittest.TestCase):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
         self.assertEqual((b["lift_node_id"], b["lift_permit_cob_id"], b["lift_permit_period_ms"], b["lift_permit_stale_ms"]), (16, 0x410, 50, 200))
         self.assertEqual((b["lift_hb_consumer_ms"], b["lift_hb_producer_ms"], b["lift_status_timeout_ms"]), (300, 100, 300))
-        self.assertEqual((b["lift_stop_hold_ms"], b["lift_stop_wheel_mrpm"]), (500, 1000))
+        self.assertEqual(b["lift_aux_max_age_ms"], 200 + 200)  # CTL-017's stale time plus one /base/aux_status period
+        self.assertNotIn("lift_stop_hold_ms", b)  # base_stopped has one rule and one setting (base_stopped_hold_ms)
         self.assertEqual((b["lift_bench_no_arms"], b["lift_deploy_profile"]), (0, 0))
         b = g.parse_dump(g.build_and_run_dump(REPO, "", defines=["OAMR_DEPLOY_PROFILE=1"]))
         self.assertEqual((b["lift_bench_no_arms"], b["lift_deploy_profile"]), (0, 1))

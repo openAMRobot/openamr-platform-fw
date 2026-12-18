@@ -156,9 +156,13 @@ oamr_optional_setting(OAMR_LIFT_HB_PRODUCER_MS "Period of the base controller he
 oamr_optional_setting(OAMR_LIFT_STATUS_TIMEOUT_MS "TPDO1 LiftStatus lost after this many ms (default 300, TODO(Evans))")
 oamr_optional_setting(OAMR_LIFT_NMT_RETRY_MS "NMT start repeated this often in ms (default 100, TODO(Evans))")
 oamr_optional_setting(OAMR_LIFT_UNKNOWN_HOLD_MS "A denied permit is reported UNKNOWN for this many ms after boot (default 1000, TODO(Evans))")
-oamr_optional_setting(OAMR_LIFT_STOP_HOLD_MS "Base stopped when both wheels stay below the limit this many ms (default 500, E-01 rev 5)")
-oamr_optional_setting(OAMR_LIFT_STOP_WHEEL_MRPM "Wheel speed limit of stopped in milli-rpm (default 1000, E-01 rev 5)")
-oamr_optional_setting(OAMR_LIFT_WHEEL_STALE_MS "Wheel feedback older than this many ms is not stopped evidence (default 100, TODO(Evans))")
+# base_stopped has ONE rule and one setting (OAMR_BASE_STOPPED_RPM_X100, OAMR_BASE_STOPPED_HOLD_MS above); the permit takes its result. The three lift settings
+# that used to be here are gone, and a configuration that still passes one is refused rather than ignored.
+foreach(_oamr_removed OAMR_LIFT_STOP_HOLD_MS OAMR_LIFT_STOP_WHEEL_MRPM OAMR_LIFT_WHEEL_STALE_MS)
+    if(DEFINED ${_oamr_removed} AND NOT "${${_oamr_removed}}" STREQUAL "")
+        message(FATAL_ERROR "${_oamr_removed} no longer exists: base_stopped has one rule, set OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS")
+    endif()
+endforeach()
 oamr_optional_setting(OAMR_LIFT_ARM_STALE_MS "ArmStatus older than this many ms is stale (default 200, TODO(Evans))")
 
 # Profiles. OAMR_DEPLOY_PROFILE: the deploy / release profile; the four Release presets set it ON, and a plain Release build defaults to ON.

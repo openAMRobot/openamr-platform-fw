@@ -6,8 +6,9 @@
  * needs two human approvals, one of them Evans; nothing is powered with it before approval.
  *
  * The permit is granted only when ALL hold (Evans, 15 and 17 Dec; platform-fw #20, I8 Lift Permit design v0):
- *   - the base is stopped: both wheels below the limit continuously for the hold time (E-01 rev 5: 1 rpm, 500 ms; settings, provisional
- *     pending B5), from FRESH, VALID ZLAC feedback: invalid or stale feedback is "not stopped";
+ *   - the base is stopped, by the ONE base_stopped rule of the firmware (firmware/base_status, board_base_stopped(): both wheels below one
+ *     setting for one hold time, from valid ZLAC feedback; E-01 rev 5: 1 rpm, 500 ms, provisional pending B5; Evans, 18 Dec, decision 5).
+ *     This module has no wheel rule of its own: the board hands in the result as a stop evidence; unknown or invalid feedback is "not stopped";
  *   - fresh, current-session ArmStatus says both arms (and the combined pose) are STOWED, with no active trajectory, jog, motion or
  *     stopping, and healthy controllers (OD-6: STOWED only, CARRY is future work);
  *   - the base controller's health is OK and there is no blocking fault;
@@ -63,15 +64,8 @@ typedef struct {
 /* ---- evidence ------------------------------------------------------------------------------------------------------------------------ */
 
 typedef struct {
-    bool valid;      /* fresh and plausible feedback of this wheel (oamr_drive_wheel_feedback_t.valid) */
-    float speed;     /* the unit of the limits in the configuration (the board uses rad/s) */
-    uint64_t age_us; /* now minus the time the sample arrived (oamr_drive_wheel_feedback_t.age_us) */
-} oamr_lift_wheel_t;
-
-typedef struct {
     uint64_t now_us;
-    oamr_lift_wheel_t left;
-    oamr_lift_wheel_t right;
+    oamr_base_stop_evidence_t base_stop; /* the shared base_stopped rule, see oamr_lift_stop_evidence() */
     const oamr_arm_status_if_t *arms; /* a consistent snapshot (NULL = none yet) */
     bool base_health_ok;              /* the base controller's own health (loop checks, sensing) */
     bool blocking_fault;              /* a fault that blocks the permit (drive fault, safety chain not confirmed closed) */
@@ -90,7 +84,6 @@ typedef struct {
     oamr_motion_interlock_t interlock;
     uint64_t start_us;
     bool started;
-    uint32_t wheel_seq;
     uint32_t arm_msg_seq;
     uint32_t arm_session;
     bool counter_seen;
@@ -112,7 +105,29 @@ typedef struct {
     uint32_t session_changes;
 } oamr_lift_permit_t;
 
-#define OAMR_LIFT_WHEEL_SESSION 1u /* the wheel evidence is local: one session for the whole boot */
+/*
+ * The stop evidence from the three facts that the board takes from the shared base_stopped rule: the wheel feedback is valid (and fresh: the drive
+ * backend refuses a stale sample), both wheels are below the limit now, and the rule says stopped (the hold time is complete).
+ */
+oamr_base_stop_evidence_t oamr_lift_stop_evidence(bool feedback_valid, bool wheels_below, bool stopped);
+
+/*
+ * What /base/aux_status reports of the permit (lift_permit, lift_permit_reason_code, lift_permit_max_age_ms), from the last update:
+ *   known         false while the permit is UNKNOWN: the first unknown_hold after start, or not configured (OBS_UNKNOWN); true gives YES / NO by permit
+ *   permit        the flag that the frames carry now
+ *   reason_code   the wire reason of the permit frame (the I8 table: 0 NONE, 1 UNKNOWN, 2 BASE_MOVING ...), the same byte as the frame's
+ *   max_age_ms    how long after its receipt a consumer may treat this report as current; never 0 (the contract calls 0 invalid):
+ *                 permit_stale_ms (CTL-017's own stale time, contract section 4.4: after that long without a new frame CTL-017 treats the
+ *                 permit as gone) plus one publication period of the message (a report is up to one period old when it is built).
+ */
+typedef struct {
+    bool known;
+    bool permit;
+    uint16_t reason_code;
+    uint32_t max_age_ms;
+} oamr_lift_aux_t;
+
+void oamr_lift_permit_aux(const oamr_lift_permit_t *p, uint32_t permit_stale_ms, uint32_t aux_period_ms, oamr_lift_aux_t *out);
 
 void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *cfg, uint64_t now_us);
 

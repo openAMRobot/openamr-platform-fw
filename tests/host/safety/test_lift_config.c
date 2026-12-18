@@ -18,8 +18,6 @@ static void test_the_contract_and_e01_numbers(void)
     CHECK(OAMR_LIFT_HB_CONSUMER_TIMEOUT_MS == 300u); /* D15 */
     CHECK(OAMR_LIFT_TPDO1_GAP_LIMIT == 3u);          /* D15 */
     CHECK(OAMR_LIFT_TPDO1_RESYNC_FRAMES == 3u);      /* D15 */
-    CHECK(OAMR_LIFT_STOP_HOLD_MS == 500u);           /* E-01 rev 5 */
-    CHECK(OAMR_LIFT_STOP_WHEEL_MRPM == 1000u);       /* E-01 rev 5: 1 rpm */
 }
 
 static void test_the_default_profile_is_neither_bench_nor_deploy(void)

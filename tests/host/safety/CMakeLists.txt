@@ -74,6 +74,9 @@ oamr_config_probe(config_bench_profile_in_deploy_is_refused "refused in the depl
 oamr_config_probe(config_bench_value_other_than_0_or_1_is_refused "are 0 or 1" -DOAMR_BENCH_NO_ARMS_BUILD=2)
 oamr_config_probe(config_period_below_range_is_refused "OAMR_LIFT_PERMIT_PERIOD_MS is outside" -DOAMR_LIFT_PERMIT_PERIOD_MS_BUILD=5)
 oamr_config_probe(config_period_above_range_is_refused "OAMR_LIFT_PERMIT_PERIOD_MS is outside" -DOAMR_LIFT_PERMIT_PERIOD_MS_BUILD=101)
+oamr_config_probe(config_removed_stop_hold_is_refused "no longer exist" -DOAMR_LIFT_STOP_HOLD_MS_BUILD=500)
+oamr_config_probe(config_removed_stop_wheel_limit_is_refused "no longer exist" -DOAMR_LIFT_STOP_WHEEL_MRPM_BUILD=1000)
+oamr_config_probe(config_removed_wheel_stale_is_refused "no longer exist" -DOAMR_LIFT_WHEEL_STALE_MS_BUILD=100)
 oamr_config_probe(config_stale_time_under_two_periods_is_refused "must cover at least two permit periods" -DOAMR_LIFT_PERMIT_STALE_MS_BUILD=80)
 
 # The driver that replays the vectors of tests/spec/vectors (run by tests/spec/test_permit_vectors.py): built here too, with the same flags

@@ -2,6 +2,7 @@
 #include "board_base_status.h"
 
 #include "board_boot.h"
+#include "board_lift.h"
 #include "board_motion.h"
 #include "main.h"
 #include "oamr_base_config.h"
@@ -92,6 +93,17 @@ void board_base_status_poll(uint64_t now_us)
   obs.boot_id = boot_id;
   obs.reset_cause = reset_cause_for_message();
   obs.reset_flags_raw = board_boot_reset_record()->raw_flags;
+  {
+    /* The lift permit of lane H, as of the last pass of the permit producer (it runs after this function in the loop: one pass old at most). */
+    oamr_lift_aux_t lift;
+
+    if (board_lift_aux(&lift))
+    {
+      obs.lift_permit = lift.known ? (lift.permit ? (uint8_t)OAMR_OBS_YES : (uint8_t)OAMR_OBS_NO) : (uint8_t)OAMR_OBS_UNKNOWN;
+      obs.lift_permit_reason_code = lift.reason_code;
+      obs.lift_permit_max_age_ms = lift.max_age_ms;
+    }
+  }
   (void)oamr_base_stopped_update(&stopped, now_us, obs.feedback_valid, obs.left_rpm, obs.right_rpm);
 
   if (oamr_base_pacer_due(&status_pacer, now_us, &seq))
@@ -134,6 +146,8 @@ void board_base_status_poll(uint64_t now_us)
   board_base_record[BOARD_BASE_REC_LAST_FILL_US_LO] = (uint32_t)(last_fill_us & 0xFFFFFFFFU);
   board_base_record[BOARD_BASE_REC_LAST_FILL_US_HI] = (uint32_t)(last_fill_us >> 32);
   board_base_record[BOARD_BASE_REC_LIFT_PERMIT] = aux.lift_permit;
+  board_base_record[BOARD_BASE_REC_LIFT_REASON] = aux.lift_permit_reason_code;
+  board_base_record[BOARD_BASE_REC_LIFT_MAX_AGE] = aux.lift_permit_max_age_ms;
   board_base_record[BOARD_BASE_REC_STATUS_PENDING] = status_pending ? 1U : 0U;
   board_base_record[BOARD_BASE_REC_AUX_PENDING] = aux_pending ? 1U : 0U;
   board_base_record[BOARD_BASE_REC_STATUS_OVERWRITTEN] = status_overwritten;
@@ -180,4 +194,9 @@ void board_base_aux_published(void)
 bool board_base_stopped(void)
 {
   return stopped.stopped;
+}
+
+bool board_base_stopped_below(void)
+{
+  return stopped.below_since_us != 0U;
 }

@@ -2,7 +2,6 @@
 /* LANE H, needs two human approvals, one of them Evans. See lift_permit.h. */
 #include "oamr/lift_permit.h"
 
-#include <math.h>
 #include <string.h>
 
 void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *cfg, uint64_t now_us)
@@ -10,22 +9,12 @@ void oamr_lift_permit_init(oamr_lift_permit_t *p, const oamr_lift_permit_cfg_t *
     memset(p, 0, sizeof(*p));
     p->cfg = *cfg;
     oamr_base_permit_init(&p->core, &cfg->permit);
-    oamr_base_permit_source_session(&p->core, OAMR_SRC_LEFT, OAMR_LIFT_WHEEL_SESSION);
-    oamr_base_permit_source_session(&p->core, OAMR_SRC_RIGHT, OAMR_LIFT_WHEEL_SESSION);
     oamr_motion_interlock_init(&p->interlock, cfg->bench_no_arms);
     p->start_us = now_us;
     p->started = true;
     p->reason = OAMR_PERMIT_BOOT;
     p->wire_reason = OAMR_LIFT_REASON_UNKNOWN;
     p->interlock_state = oamr_motion_interlock_peek(&p->interlock, &p->core, now_us);
-}
-
-static void submit_wheel(oamr_lift_permit_t *p, oamr_permit_src_t side, const oamr_lift_wheel_t *w, uint64_t now_us)
-{
-    bool ok = w->valid && isfinite(w->speed) && w->age_us <= now_us;
-
-    p->wheel_seq++;
-    oamr_base_permit_wheel(&p->core, side, OAMR_LIFT_WHEEL_SESSION, p->wheel_seq, ok, ok ? w->speed : 0.0f, ok ? (now_us - w->age_us) : now_us);
 }
 
 static oamr_pose_t pose_of(uint32_t pose_class)
@@ -99,8 +88,7 @@ void oamr_lift_permit_update(oamr_lift_permit_t *p, const oamr_lift_inputs_t *in
 
     p->updates++;
     oamr_base_permit_begin(&p->core);
-    submit_wheel(p, OAMR_SRC_LEFT, &in->left, now_us);
-    submit_wheel(p, OAMR_SRC_RIGHT, &in->right, now_us);
+    oamr_base_permit_base_stop(&p->core, in->base_stop);
     if (in->arms != NULL) {
         ingest_arms(p, in->arms, now_us);
     }
@@ -119,4 +107,23 @@ void oamr_lift_permit_update(oamr_lift_permit_t *p, const oamr_lift_inputs_t *in
 bool oamr_lift_permit_wheel_command_allowed(oamr_lift_permit_t *p, uint64_t now_us)
 {
     return oamr_interlock_allows(oamr_motion_interlock_check(&p->interlock, &p->core, now_us));
+}
+
+oamr_base_stop_evidence_t oamr_lift_stop_evidence(bool feedback_valid, bool wheels_below, bool stopped)
+{
+    if (!feedback_valid) {
+        return OAMR_STOP_EVIDENCE_UNKNOWN; /* unknown is never stopped */
+    }
+    if (stopped) {
+        return OAMR_STOP_EVIDENCE_STOPPED;
+    }
+    return wheels_below ? OAMR_STOP_EVIDENCE_NOT_QUALIFIED : OAMR_STOP_EVIDENCE_MOVING;
+}
+
+void oamr_lift_permit_aux(const oamr_lift_permit_t *p, uint32_t permit_stale_ms, uint32_t aux_period_ms, oamr_lift_aux_t *out)
+{
+    out->known = (p->wire_reason != OAMR_LIFT_REASON_UNKNOWN);
+    out->permit = p->permit;
+    out->reason_code = (uint16_t)p->wire_reason;
+    out->max_age_ms = permit_stale_ms + aux_period_ms;
 }

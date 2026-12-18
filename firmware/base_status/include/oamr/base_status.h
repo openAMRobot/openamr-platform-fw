@@ -140,6 +140,9 @@ typedef struct {
     uint32_t reset_cause;         /* BaseStatus.RESET_CAUSE_* */
     uint32_t reset_flags_raw;
     float speed_limit_mps;        /* the speed ceiling in force */
+    uint8_t lift_permit;          /* OBS_*: the lift permit of the permit producer (lane H); only used when lift_permit_max_age_ms is not 0 */
+    uint16_t lift_permit_reason_code; /* LIFT_PERMIT_REASON_*: the reason byte of the permit frame (I8 Lift Permit design v0) */
+    uint32_t lift_permit_max_age_ms;  /* 0: no permit producer reports (the placeholder below); not 0: the age bound of the report */
 } oamr_base_obs_t;
 
 typedef struct {
@@ -187,9 +190,9 @@ typedef struct {
     uint32_t boot_id;
     uint32_t sequence;
     uint64_t monotonic_us;
-    uint8_t lift_permit;           /* OBS_UNKNOWN: Phase 3 */
-    uint16_t lift_permit_reason_code; /* LIFT_PERMIT_REASON_UNKNOWN (1) while the permit is a placeholder */
-    uint32_t lift_permit_max_age_ms;  /* 0 is invalid in the contract: it stays 0 with the permit UNKNOWN, a placeholder for Phase 3 */
+    uint8_t lift_permit;           /* OBS_YES / OBS_NO from the permit producer (obs->lift_permit_max_age_ms not 0), else OBS_UNKNOWN */
+    uint16_t lift_permit_reason_code; /* LIFT_PERMIT_REASON_*: the reason of the permit frame; UNKNOWN (1) while there is no producer */
+    uint32_t lift_permit_max_age_ms;  /* 0 is invalid in the contract: it is 0 only with no producer; with one it is never 0 (permit stale time + aux period) */
 } oamr_base_aux_t;
 
 /*

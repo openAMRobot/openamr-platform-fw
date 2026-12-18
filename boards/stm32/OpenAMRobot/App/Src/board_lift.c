@@ -6,8 +6,9 @@
 #include "board_clock.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_motion.h"
 #include "main.h"
-#include "oamr/drive_units.h"
+#include "oamr_base_config.h"
 #include "oamr_lift_config.h"
 
 #include <string.h>
@@ -49,20 +50,12 @@ static bool read_arm_status(oamr_arm_status_if_t *out)
   return false;
 }
 
-static float stop_limit_rad_s(void)
-{
-  return (float)OAMR_LIFT_STOP_WHEEL_MRPM * OAMR_RAD_S_PER_RPM / 1000.0f;
-}
-
 static void permit_init(uint64_t now_us)
 {
   oamr_lift_permit_cfg_t pc;
 
   (void)memset(&pc, 0, sizeof(pc));
   pc.permit.configured = true;
-  pc.permit.stop_wheel_max = stop_limit_rad_s();
-  pc.permit.stop_hold_us = OAMR_LIFT_STOP_HOLD_MS * 1000U;
-  pc.permit.wheel_stale_us = OAMR_LIFT_WHEEL_STALE_MS * 1000U;
   pc.permit.arm_stale_us = OAMR_LIFT_ARM_STALE_MS * 1000U;
   pc.unknown_hold_us = OAMR_LIFT_UNKNOWN_HOLD_MS * 1000U;
   pc.bench_no_arms = OAMR_BENCH_NO_ARMS_ON;
@@ -96,9 +89,6 @@ void board_lift_init(void)
   r->hb_consumer_ms = OAMR_LIFT_HB_CONSUMER_TIMEOUT_MS;
   r->hb_producer_ms = OAMR_LIFT_HB_PRODUCER_MS;
   r->status_timeout_ms = OAMR_LIFT_STATUS_TIMEOUT_MS;
-  r->stop_hold_ms = OAMR_LIFT_STOP_HOLD_MS;
-  r->stop_wheel_mrpm = OAMR_LIFT_STOP_WHEEL_MRPM;
-  r->wheel_stale_ms = OAMR_LIFT_WHEEL_STALE_MS;
   r->arm_stale_ms = OAMR_LIFT_ARM_STALE_MS;
   r->unknown_hold_ms = OAMR_LIFT_UNKNOWN_HOLD_MS;
   r->bench_no_arms = OAMR_BENCH_NO_ARMS_ON ? 1U : 0U;
@@ -139,7 +129,8 @@ void board_lift_init(void)
   }
 }
 
-static void update_record(uint64_t now_us, bool blocking, const oamr_drive_wheel_feedback_t *wl, const oamr_drive_wheel_feedback_t *wr, bool link_alive)
+static void update_record(uint64_t now_us, bool blocking, const oamr_drive_wheel_feedback_t *wl, const oamr_drive_wheel_feedback_t *wr, bool link_alive,
+                          oamr_base_stop_evidence_t in_stop)
 {
   board_lift_record_t *r = &board_lift_record;
 
@@ -147,6 +138,7 @@ static void update_record(uint64_t now_us, bool blocking, const oamr_drive_wheel
   r->reason_wire = (uint32_t)permit.wire_reason;
   r->reason_internal = (uint32_t)permit.reason;
   r->base_stopped = permit.base_stopped ? 1U : 0U;
+  r->stop_evidence = (uint32_t)in_stop;
   r->link_alive = link_alive ? 1U : 0U;
   r->link_class = (uint32_t)lift.hb.last_class;
   r->node_nmt_state = lift.hb.seen ? (uint32_t)lift.hb.last_state : 0xFFU;
@@ -212,12 +204,9 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
 
   (void)memset(&in, 0, sizeof(in));
   in.now_us = now_us;
-  in.left.valid = wl.valid;
-  in.left.speed = wl.rad_s;
-  in.left.age_us = wl.age_us;
-  in.right.valid = wr.valid;
-  in.right.speed = wr.rad_s;
-  in.right.age_us = wr.age_us;
+  /* "The base is stopped" is the one shared rule (board_base_stopped(), updated earlier in this pass); the permit takes its result and the validity of the feedback
+   * that rule worked from (the drive backend refuses a sample that is stale or implausible). */
+  in.base_stop = oamr_lift_stop_evidence(board_motion_obs()->feedback_valid, board_base_stopped_below(), board_base_stopped());
   in.arms = arms_ok ? &arms : NULL;
   in.base_health_ok = health_ok;
   in.blocking_fault = blocking;
@@ -225,7 +214,7 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
   oamr_lift_permit_update(&permit, &in);
   oamr_lift_link_set_permit(&lift, permit.permit, permit.wire_reason);
   oamr_lift_link_poll(&lift, now_us);
-  update_record(now_us, blocking, &wl, &wr, in.link_alive);
+  update_record(now_us, blocking, &wl, &wr, in.link_alive, in.base_stop);
 }
 
 bool board_lift_wheel_command_allowed(uint64_t now_us)
@@ -233,7 +222,15 @@ bool board_lift_wheel_command_allowed(uint64_t now_us)
   return oamr_lift_permit_wheel_command_allowed(&permit, now_us);
 }
 
-bool board_lift_base_stopped(void)
+bool board_lift_aux(oamr_lift_aux_t *out)
 {
-  return permit.base_stopped;
+  if (!ready)
+  {
+    return false;
+  }
+  oamr_lift_permit_aux(&permit, OAMR_LIFT_PERMIT_STALE_MS, OAMR_BASE_AUX_PERIOD_MS, out);
+  board_lift_record.aux_reason_code = out->reason_code;
+  board_lift_record.aux_max_age_ms = out->max_age_ms;
+  board_lift_record.aux_known = out->known ? 1U : 0U;
+  return true;
 }
