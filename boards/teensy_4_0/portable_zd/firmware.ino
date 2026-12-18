@@ -243,13 +243,30 @@ static struct timespec getTime(void)
     return tp;
 }
 
+/* Epoch stamp of a board sample taken age_us ago (zero when unsynchronised). */
+static struct timespec sampleTime(uint64_t age_us)
+{
+    struct timespec tp = {0};
+    if (rmw_uros_epoch_synchronized()) {
+        int64_t ns = rmw_uros_epoch_nanos() - (int64_t)age_us * 1000LL;
+        if (ns < 0) ns = 0;
+        tp.tv_sec = (time_t)(ns / 1000000000LL);
+        tp.tv_nsec = (long)(ns % 1000000000LL);
+    }
+    return tp;
+}
+
 static void publishData(void)
 {
     oamr_zd_debug_t debug;
     oamr_zd_odom_t odom;
+    uint64_t odom_age_us = 0u;
     struct timespec stamp = getTime();
+    struct timespec odom_stamp;
+    bool odom_fresh;
     oamr_zd_app_debug(&teensy_zd.app, &debug);
-    oamr_zd_app_odom(&teensy_zd.app, &odom);
+    odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
+    odom_stamp = sampleTime(odom_age_us);
 
     imu_msg = imu.getData();
     mag_msg = mag.getData();
@@ -263,8 +280,8 @@ static void publishData(void)
 #endif
 
     (void)memset(&odom_msg, 0, sizeof(odom_msg));
-    odom_msg.header.stamp.sec = stamp.tv_sec;
-    odom_msg.header.stamp.nanosec = stamp.tv_nsec;
+    odom_msg.header.stamp.sec = odom_stamp.tv_sec;
+    odom_msg.header.stamp.nanosec = odom_stamp.tv_nsec;
     odom_msg.header.frame_id.data = (char *)"odom";
     odom_msg.header.frame_id.size = strlen("odom");
     odom_msg.header.frame_id.capacity = odom_msg.header.frame_id.size + 1;
@@ -277,7 +294,8 @@ static void publishData(void)
     odom_msg.pose.pose.orientation.w = cos(odom.yaw_rad * 0.5);
     odom_msg.twist.twist.linear.x = odom.linear_mps;
     odom_msg.twist.twist.angular.z = odom.angular_rps;
-    if (odom.valid) RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL));
+    /* Only a new valid sample is published; a cached pose is never restamped. */
+    if (odom_fresh) RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL));
 
     debug_left_msg.x = debug.wheel[0].target_rpm;
     debug_left_msg.y = debug.wheel[0].measured_rpm;

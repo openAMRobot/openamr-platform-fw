@@ -199,8 +199,10 @@ extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
         motor_write_raw(wheel, OAMR_ZD_DIR_NONE, 0u);
     }
     interrupts();
-    /* GPIO write confirmation only; not external conditioning or motion. */
-    return accepted;
+    /* GPIO write confirmation only; not external conditioning or motion. A
+     * neutral request is what a latched adapter writes, so it is confirmed:
+     * passive sampling while latched must not mark the output uncertain. */
+    return accepted || dir == OAMR_ZD_DIR_NONE;
 }
 
 extern "C" bool teensy_output_disable(void *ctx, uint64_t now_us)
@@ -313,7 +315,16 @@ void teensy_zd_board_tick(void)
 {
     uint64_t now_us = board_now_us();
     safety_reconcile(now_us);
-    if (safety_latched()) return;
+    if (safety_latched()) {
+        /* Passive sampling only: encoders and odometry stay observable during
+         * a cutoff (hand-turn check). Outputs are disabled, the command is
+         * cleared and the session is disarmed by the reconcile above; the
+         * adapter accepts nothing but neutral while latched. The loop stamp
+         * and the provider session are not advanced. */
+        (void)oamr_zd_app_tick(&teensy_zd.app, now_us);
+        safety_reconcile(board_now_us());
+        return;
+    }
     noInterrupts();
     teensy_zd.safety_tick_us = now_us;
     interrupts();
@@ -458,4 +469,26 @@ void teensy_zd_debug(oamr_zd_debug_t *debug)
 void teensy_zd_odom(oamr_zd_odom_t *odom)
 {
     oamr_zd_app_odom(&teensy_zd.app, odom);
+}
+
+bool teensy_zd_odom_take(oamr_zd_odom_t *odom, uint64_t *age_us)
+{
+    uint64_t now_us;
+    bool fresh;
+    if (odom == NULL || age_us == NULL) return false;
+    now_us = board_now_us();
+    oamr_zd_app_odom(&teensy_zd.app, odom);
+    fresh = odom->valid && odom->stamp_us != 0u && odom->stamp_us != teensy_zd.odom_taken_us &&
+            now_us >= odom->stamp_us &&
+            now_us - odom->stamp_us <= 2u * OAMR_ZD_LAB_CONTROL_PERIOD_US;
+    *age_us = 0u;
+    if (!fresh) {
+        odom->valid = false;
+        odom->linear_mps = 0.0f;
+        odom->angular_rps = 0.0f;
+        return false;
+    }
+    teensy_zd.odom_taken_us = odom->stamp_us;
+    *age_us = now_us - odom->stamp_us;
+    return true;
 }

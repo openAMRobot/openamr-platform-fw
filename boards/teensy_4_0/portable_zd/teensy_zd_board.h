@@ -14,6 +14,7 @@ typedef struct {
     oamr_zd_output_provider_t provider;
     uint32_t boot_disabled;
     uint32_t publish_errors;
+    uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
     volatile uint64_t safety_now_us;
     volatile uint64_t safety_cmd_us;
@@ -63,6 +64,10 @@ bool teensy_zd_outputs_enabled(void);
 uint32_t teensy_zd_inhibit(void);
 void teensy_zd_debug(oamr_zd_debug_t *debug);
 void teensy_zd_odom(oamr_zd_odom_t *odom);
+/* True once per new valid odometry sample no older than two control periods;
+ * *age_us is its age on the board clock. Otherwise odom is marked invalid with
+ * zero velocity and must not be published (no restamping of cached poses). */
+bool teensy_zd_odom_take(oamr_zd_odom_t *odom, uint64_t *age_us);
 
 #ifdef __cplusplus
 }
