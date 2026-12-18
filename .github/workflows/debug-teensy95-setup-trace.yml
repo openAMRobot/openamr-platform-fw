@@ -137,6 +137,16 @@ jobs:
             || { echo "::error::setup() does not neutralise pins before TRACE_BANNER()"; exit 1; }
           echo "OK: fault kill linked, stack-free, chains via IPSR, vectors 3..6, before the banner" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Guard - GPT1 (safety clock) has no other user (T5)
+        run: |
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          core=~/.platformio/packages/framework-arduinoteensy/cores/teensy4
+          users=$(grep -rlE 'GPT1_|IMXRT_GPT1|IRQ_GPT1' "$core" "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null \
+            | grep -vE '/imxrt\.h$|/teensy_zd_board\.cpp$' || true)
+          if [ -n "$users" ]; then echo "::error::other GPT1 users: $users"; exit 1; fi
+          grep -q 'GPT1_CNT' "$fw/src/teensy_zd_board.cpp" || { echo "::error::board does not use GPT1"; exit 1; }
+          echo "OK: GPT1 is used only by the board safety clock" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Collect
         run: |
           b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"

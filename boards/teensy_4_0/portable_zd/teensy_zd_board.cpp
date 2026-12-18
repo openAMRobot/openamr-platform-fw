@@ -49,7 +49,45 @@ enum {
     CUTOFF_LINK = 1u << 3,
     CUTOFF_SETUP = 1u << 4,
     CUTOFF_TRACE = 1u << 5,
+    CUTOFF_GAP = 1u << 6,   /* a PIT expiry was not serviced (coalesced callbacks) */
+    CUTOFF_CLOCK = 1u << 7, /* the free-running safety counter did not advance */
 };
+
+/* Safety time comes from GPT1, free-running at 24 MHz from the crystal
+ * (independent of CPU clock, PIT and systick; 32-bit wrap every ~179 s).
+ * Elapsed time is the wrap-safe difference of two reads; the PIT callback only
+ * decides when to look. One missed PIT expiry latches CUTOFF_GAP. */
+static const uint32_t HW_TICKS_PER_US = 24u;
+static const uint32_t SAFETY_PERIOD_US = 1000u;
+static const uint32_t SERVICE_GAP_US = 2u * SAFETY_PERIOD_US;
+#ifdef OAMR_TEENSY_HOST_TEST
+static bool hw_counter_start(void) { return true; }
+static uint32_t hw_counter_read(void) { return test_hw_count; }
+#else
+static uint32_t hw_counter_read(void) { return GPT1_CNT; }
+
+static bool hw_counter_start(void)
+{
+    uint32_t cyc0, cyc1, cnt0, cnt1, want;
+    CCM_CCGR1 |= CCM_CCGR1_GPT1_BUS(CCM_CCGR_ON) | CCM_CCGR1_GPT1_SERIAL(CCM_CCGR_ON);
+    GPT1_CR = 0u;
+    GPT1_PR = 0u; /* PRESCALER24M = 0, PRESCALER = 0: 24 MHz */
+    GPT1_IR = 0u;
+    GPT1_SR = 0x3Fu;
+    GPT1_CR = GPT_CR_EN_24M;
+    GPT1_CR = GPT_CR_EN_24M | GPT_CR_CLKSRC(5) | GPT_CR_FRR | GPT_CR_ENMOD;
+    GPT1_CR |= GPT_CR_EN;
+    /* Refuse a counter that is not at 24 MHz against the CPU cycle counter. */
+    cyc0 = ARM_DWT_CYCCNT;
+    cnt0 = GPT1_CNT;
+    while ((uint32_t)(ARM_DWT_CYCCNT - cyc0) < F_CPU_ACTUAL / 5000u) {}
+    cnt1 = GPT1_CNT;
+    cyc1 = ARM_DWT_CYCCNT;
+    want = (uint32_t)((uint64_t)(uint32_t)(cyc1 - cyc0) * 24000000u / F_CPU_ACTUAL);
+    return (uint32_t)(cnt1 - cnt0) >= want - want / 10u &&
+           (uint32_t)(cnt1 - cnt0) <= want + want / 10u;
+}
+#endif
 
 extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
                                     uint32_t compare, uint32_t period, uint64_t now_us);
@@ -101,11 +139,25 @@ static void safety_cutoff_isr(void)
     uint64_t tick;
     uint32_t mask = 0u;
 
+    uint32_t count;
+    uint32_t raw;
+    uint64_t ticks;
+    uint64_t elapsed;
+
     if (teensy_zd.safety_running == 0u) return;
-    /* One PIT millisecond is the sole board safety timebase. It is independent
-     * of millis()/micros() wrap and of a blocked main loop. */
-    now = teensy_zd.safety_now_us + 1000u;
+    /* Real elapsed time since the last callback, not one period per call: a
+     * masked interval spanning several PIT periods delivers one callback. */
+    count = hw_counter_read();
+    raw = count - teensy_zd.safety_hw_last;
+    ticks = (uint64_t)raw + teensy_zd.safety_hw_rem;
+    elapsed = ticks / HW_TICKS_PER_US;
+    teensy_zd.safety_hw_rem = (uint32_t)(ticks % HW_TICKS_PER_US);
+    teensy_zd.safety_hw_last = count;
+    now = teensy_zd.safety_now_us + elapsed;
     teensy_zd.safety_now_us = now;
+    if (elapsed > teensy_zd.safety_max_gap_us) teensy_zd.safety_max_gap_us = (uint32_t)elapsed;
+    if (raw == 0u) mask |= CUTOFF_CLOCK;
+    if (elapsed >= SERVICE_GAP_US) mask |= CUTOFF_GAP;
     if (teensy_zd.safety_isr_latched != 0u) {
         neutral_raw(); /* remain neutral until deliberate main-loop enable */
         return;
@@ -133,7 +185,11 @@ static uint64_t board_now_us(void)
 {
     uint64_t now;
     noInterrupts();
-    now = teensy_zd.safety_now_us;
+    /* The ISR's clock plus the counter time since its last callback, so main
+     * and the ISR stamp on the same free-running counter. */
+    now = teensy_zd.safety_now_us +
+          ((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
+           teensy_zd.safety_hw_rem) / HW_TICKS_PER_US;
     interrupts();
     return now;
 }
@@ -168,7 +224,12 @@ static void safety_disable(uint64_t now_us, uint32_t cause)
 
 static bool safety_timer_start(void)
 {
-    return safety_timer.begin(safety_cutoff_isr, 1000u);
+    if (!hw_counter_start()) return false;
+    noInterrupts();
+    teensy_zd.safety_hw_last = hw_counter_read();
+    teensy_zd.safety_hw_rem = 0u;
+    interrupts();
+    return safety_timer.begin(safety_cutoff_isr, SAFETY_PERIOD_US);
 }
 
 static oamr_zd_output_ops_t output_ops(void)

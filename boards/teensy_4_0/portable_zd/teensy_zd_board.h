@@ -22,6 +22,9 @@ typedef struct {
     volatile uint64_t safety_tick_us;
     volatile uint32_t safety_cutoffs;
     volatile uint32_t safety_cutoff_mask;
+    volatile uint32_t safety_hw_last; /* free-running counter at the last callback */
+    volatile uint32_t safety_hw_rem;  /* sub-microsecond counter remainder */
+    volatile uint32_t safety_max_gap_us;
     volatile uint8_t safety_running;
     volatile uint8_t safety_isr_latched;
     uint8_t safety_main_latched;
