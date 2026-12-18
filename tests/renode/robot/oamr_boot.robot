@@ -264,7 +264,6 @@ Test Prologue
     Skip If    ${UROS_IMAGE} != 1 and ${is_uros}    this image has no micro-ROS client
     Skip If    ${UROS_DEBUG} == 1 and not ${is_hang}    the Debug image runs the hang test only
     Skip If    ${UROS_DEBUG} != 1 and ${is_hang}    the hang test needs the Debug image (board_debug_stall_request)
-    Set Battery Ok
 
 Set Battery
     [Documentation]    The battery at the voltage given (millivolts) on both sources of FW-6: the model ADC channel of A through its divider, and the Daly BMS model (which shows 0.1 V).
@@ -275,7 +274,7 @@ Set Battery
     Execute Command    daly SetPackMillivolts ${mv}
 
 Set Battery Ok
-    [Documentation]    Every test starts with a healthy battery (25.6 V) on both sources: without it FW-6 has no state yet and inhibits motion (board_bms_motion_inhibit()), and the model ADC reads 0 V.
+    [Documentation]    Every board starts with a healthy battery (25.6 V) on both sources (Create Board, so also a test that makes its own board): without it FW-6 has no state yet and inhibits motion (board_bms_motion_inhibit()), and the model ADC reads 0 V.
     Set Battery    25600
 
 Create Board
@@ -284,6 +283,7 @@ Create Board
     Execute Command    $elf=@${ELF}
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
+    Set Battery Ok
 
 Symbol Address
     [Arguments]    ${name}
@@ -878,7 +878,8 @@ Remove Stop Trigger
         Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_motion_permit_deny_mask']['address']} 0
     ELSE IF    '${trigger}' == 'battery'
         Set Battery Ok
-        Host Run    1.5
+        ${recovered}=    Host Run Until    battery_inhibit    0    5.0
+        Log To Console    battery: the inhibit of FW-6 ended ${recovered} s after the recovery of the battery (the BMS answers once per poll period and FW-6 needs the recovery point)
     END
 
 A Stop Stays A Stop
@@ -952,7 +953,14 @@ A Stop Stays A Stop
     ${rejected}=    Motion Record    enables_rejected
     Host Bump    ${HOST_ENABLE_AT}
     IF    ${enables_again}
-        Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        ${enabled}=    Run Keyword And Return Status    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        IF    not ${enabled}
+            ${why}=    Motion Record    last_reject
+            ${inhibit}=    Motion Record    battery_inhibit
+            ${bms}=    Symbol Address    board_bms_record
+            ${fw6}=    Read Word    ${{ ${bms} + $BOARD['bms_record']['fw6_faults'] }}
+            Fail    the fresh request after the stop of ${trigger} did not enable: last_reject ${why}, battery_inhibit ${inhibit}, fw6_faults ${fw6}
+        END
         Motion Record Should Be    enables_accepted    ${{ ${accepted} + 1 }}
         Zlac Value Should Be    BrakeReleased    1
     ELSE
