@@ -52,6 +52,15 @@ oamr_add_bms_test(test_bms_poll)
 oamr_add_bms_test(test_battery_fw6)
 oamr_add_bms_test(test_bms_fw6_chain)
 
+# FW-6 into the motion supervisor (the board's wiring of board_bms_motion_inhibit()): the portable supervisor is linked into this one test only.
+add_library(oamr_motion_for_bms STATIC ${REPO_ROOT}/firmware/motion_safety/src/motion_supervisor.c)
+target_include_directories(oamr_motion_for_bms PUBLIC ${REPO_ROOT}/firmware/common/include ${REPO_ROOT}/firmware/motion_safety/include)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oamr_motion_for_bms PRIVATE -Wall -Wextra -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+oamr_add_bms_test(test_bms_motion_chain)
+target_link_libraries(test_bms_motion_chain PRIVATE oamr_motion_for_bms)
+
 # The board's BMS configuration header (no HAL): the defaults, the bit rate and the filter of FDCAN2.
 oamr_add_bms_test(test_bms_config)
 target_include_directories(test_bms_config PRIVATE

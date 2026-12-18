@@ -638,6 +638,12 @@ A Wrong Size Is Refused
     ${store}=    Zlac Value    Writes2010
     Should Be Equal As Integers    ${store}    0
 
+Fw6 Faults
+    [Documentation]    The FW-6 fault word of the firmware's BMS record (symbol board_bms_record, offsets from board.json).
+    ${base}=    Symbol Address    board_bms_record
+    ${value}=    Read Word    ${{ ${base} + $BOARD['bms_record']['fw6_faults'] }}
+    RETURN    ${value}
+
 Motion Record
     [Documentation]    A word of the motion record (the symbol board_motion_record); the field is the name of a BOARD_MOTION_REC_* entry of board_motion.h in lower case.
     [Arguments]    ${field}
@@ -2265,6 +2271,39 @@ A Stale BMS With A Also Low Stops The Moving Robot Like A Low Battery
     Set Battery Ok
     Host Run Until    battery_inhibit    0    4.0
     Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+
+A Stale BMS With A Normal Quick Stops The Moving Robot And Nothing Restarts
+    [Documentation]    Owner, 18 Dec: the BMS stops answering while the A input stays fresh and healthy (25.6 V). The stale fault is reported (alone: A is normal), the moving robot gets the quick
+    ...    stop (cause battery) all the same, an enable request is refused while the fault remains, and with the BMS back nothing moves until a fresh enable request.
+    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.0
+    Zlac Value Should Be    Cia402State    ${CIA_OPERATION_ENABLED}
+    Execute Command    daly Silence true
+    ${limit}=    Evaluate    (${BOARD['bms_stale_periods']} + 2) * ${BOARD['bms_poll_period_ms']} / 1000.0 + 1.0
+    ${seen}=    Host Run Until    sup_state    ${SUP_STOPPING}    ${limit}
+    Log To Console    stale BMS with A normal: quick stop ${seen} s after the BMS went silent
+    Motion Record Should Be    stop_cause    ${STOP_BATTERY}
+    Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+    ${faults}=    Fw6 Faults
+    Should Be Equal As Integers    ${faults}    2    only the stale fault (0x02) is expected while A is normal
+    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
+    ${writes}=    Zlac Value    ControlwordWrites
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_BATTERY}) == ${REJECT_BATTERY}    the enable was refused for ${reject}, not for the FW-6 fault
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Execute Command    daly Silence false
+    Host Run Until    battery_inhibit    0    5.0
+    ${faults}=    Fw6 Faults
+    Should Be Equal As Integers    ${faults}    0
+    Host Run    2.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
     Zlac Value Should Be    ControlwordWrites    ${writes}
     Host Bump    ${HOST_ENABLE_AT}
