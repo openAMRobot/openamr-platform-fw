@@ -216,7 +216,8 @@ void oamr_lift_link_on_frame(oamr_lift_link_t *l, const oamr_co_frame_t *f, uint
 void oamr_lift_link_set_permit(oamr_lift_link_t *l, bool permit, oamr_lift_reason_t reason)
 {
     if (l->flag && !permit) {
-        l->withdraw_pending = true;
+        l->deny_pending = true; /* latched: the deny and its reason are what the next accepted frame says, whatever the flag becomes before that */
+        l->deny_reason = (reason == OAMR_LIFT_REASON_NONE) ? (uint8_t)OAMR_LIFT_REASON_UNKNOWN : (uint8_t)reason;
         l->withdrawals++;
     } else if (!l->flag && permit) {
         l->grants++;
@@ -236,12 +237,22 @@ bool oamr_lift_link_alive(oamr_lift_link_t *l, uint64_t now_us)
     return l->status_seen && l->in_sync && now_us >= l->status_rx_us && (now_us - l->status_rx_us) <= l->cfg.status_timeout_us;
 }
 
+/*
+ * One permit frame. withdraw = the latched deny is delivered: the payload is the DENY with its latched reason, NOT the live flag (the live flag may have
+ * been set again by evidence that recovered while the controller refused the frame). Otherwise the payload is the live decision; a denial never carries the
+ * reason 0.
+ */
 static void send_permit(oamr_lift_link_t *l, uint64_t now_us, bool withdraw)
 {
     uint8_t data[OAMR_LIFT_PERMIT_LEN];
     uint16_t next = (uint16_t)(l->seq + 1u);
+    bool flag = withdraw ? false : l->flag;
+    uint8_t reason = withdraw ? l->deny_reason : l->reason;
 
-    oamr_lift_permit_encode(data, l->flag, l->cfg.boot_id, next, (oamr_lift_reason_t)l->reason);
+    if (!flag && reason == (uint8_t)OAMR_LIFT_REASON_NONE) {
+        reason = (uint8_t)OAMR_LIFT_REASON_UNKNOWN;
+    }
+    oamr_lift_permit_encode(data, flag, l->cfg.boot_id, next, (oamr_lift_reason_t)reason);
     if (!send_frame(l, l->cfg.permit_cob_id, data, (uint8_t)OAMR_LIFT_PERMIT_LEN)) {
         l->permit_tx_failed++;
         return; /* the sequence is not used up: the next call sends this one again */
@@ -249,16 +260,13 @@ static void send_permit(oamr_lift_link_t *l, uint64_t now_us, bool withdraw)
     l->seq = next;
     l->permit_frames++;
     if (withdraw) {
-        l->permit_withdraw_frames++;
-        l->withdraw_pending = false;
+        l->permit_withdraw_frames++; /* counted only here: a frame whose payload is the deny, accepted by the controller */
+        l->deny_pending = false;
         l->next_permit_us = now_us + l->cfg.permit_period_us;
     } else {
         l->next_permit_us += l->cfg.permit_period_us;
         if (l->next_permit_us <= now_us) {
             l->next_permit_us = now_us + l->cfg.permit_period_us;
-        }
-        if (!l->flag) {
-            l->withdraw_pending = false; /* this frame says "no permit" as well */
         }
     }
 }
@@ -294,8 +302,8 @@ void oamr_lift_link_poll(oamr_lift_link_t *l, uint64_t now_us)
         }
     }
 
-    /* The permit frame: periodic, and at once after a withdrawal. */
-    if (l->withdraw_pending) {
+    /* The permit frame: the latched deny first and at once, then periodic by the live flag. */
+    if (l->deny_pending) {
         send_permit(l, now_us, true);
     } else if (now_us >= l->next_permit_us) {
         send_permit(l, now_us, false);

@@ -127,7 +127,8 @@ typedef struct {
     uint16_t seq;
     bool flag;
     uint8_t reason;
-    bool withdraw_pending;
+    bool deny_pending;   /* a withdrawal (1 to 0) whose DENY frame has not been accepted by the controller yet: latched, see oamr_lift_link_set_permit() */
+    uint8_t deny_reason; /* the reason of that withdrawal, latched with it; never 0 (0 is only for a grant) */
     /* TPDO1 */
     oamr_lift_status_t status;
     bool status_seen;
@@ -138,7 +139,7 @@ typedef struct {
     bool in_sync;
     /* counters, for the board record */
     uint32_t permit_frames;
-    uint32_t permit_withdraw_frames;
+    uint32_t permit_withdraw_frames; /* DENY frames accepted by the CAN controller for a latched withdrawal (accepted into the TX FIFO: no proof that the bus delivered it or that CTL-017 acted) */
     uint32_t permit_tx_failed;
     uint32_t hb_frames;
     uint32_t nmt_starts;
@@ -160,7 +161,12 @@ bool oamr_lift_link_init(oamr_lift_link_t *l, const oamr_lift_link_cfg_t *cfg, u
 /* Every frame received on the lift bus, with the local receipt time. */
 void oamr_lift_link_on_frame(oamr_lift_link_t *l, const oamr_co_frame_t *f, uint64_t rx_us);
 
-/* The decision to put in the permit frame from now on. A change from 1 to 0 makes the next poll send a frame at once. */
+/*
+ * The decision to put in the permit frame from now on. A change from 1 to 0 LATCHES a pending deny and its reason: the next poll sends a frame at once, and
+ * until a frame that says "no permit" has been accepted by the controller NO other permit frame is sent, whatever the flag is by then (a send that was
+ * refused, and the evidence that recovered meanwhile, must not turn the withdrawal into a grant on the wire). Only later frames follow the live flag.
+ * A deny frame never carries the reason 0 (0 is only for a grant): reason NONE with a denial is sent as UNKNOWN.
+ */
 void oamr_lift_link_set_permit(oamr_lift_link_t *l, bool permit, oamr_lift_reason_t reason);
 
 /* The link is alive (see above). Non-const: it classifies the heartbeat. */

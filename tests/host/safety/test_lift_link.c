@@ -422,6 +422,171 @@ static void test_a_withdrawal_that_the_bus_refuses_is_retried_on_the_next_poll(v
     }
 }
 
+/* The permit frames on the bus, in order: (flag, reason, sequence, time). */
+static unsigned permit_frame(const bus_t *b, unsigned nth, bool *permit, uint8_t *reason, uint16_t *seq, uint64_t *t)
+{
+    const oamr_co_frame_t *f = nth_with_id(b, 0x410u, nth, t);
+    uint16_t boot;
+
+    if (f == NULL) {
+        return 0u;
+    }
+    return oamr_lift_permit_decode(f->data, f->dlc, permit, &boot, seq, reason) ? 1u : 0u;
+}
+
+/* H3 of the independent firmware audit, 18 Dec: the controller refuses the withdrawal, the evidence recovers before the retry: the first frame that is
+ * accepted afterwards must still be the DENY with the reason of the withdrawal; only a later frame may grant. */
+static void test_a_refused_withdrawal_is_still_a_deny_when_the_evidence_recovers_before_the_retry(void)
+{
+    bus_t b;
+    oamr_lift_link_t l;
+    oamr_lift_link_cfg_t c;
+    bool permit = false;
+    uint8_t reason = 0u;
+    uint16_t seq = 0u;
+    uint64_t t = 0u;
+    uint64_t now;
+
+    memset(&b, 0, sizeof(b));
+    b.accept = true;
+    c = cfg_for(&b);
+    CHECK(oamr_lift_link_init(&l, &c, 0u));
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+    oamr_lift_link_poll(&l, 0u); /* frame 1: the grant */
+    CHECK(count_id(&b, 0x410u) == 1u && permit_frame(&b, 0u, &permit, &reason, &seq, &t) && permit && seq == 1u);
+    b.now = MS(10);
+    oamr_lift_link_set_permit(&l, false, OAMR_LIFT_REASON_ARM_STATUS_STALE);
+    b.accept = false;
+    oamr_lift_link_poll(&l, MS(10));
+    CHECK(count_id(&b, 0x410u) == 1u && l.permit_tx_failed == 1u && l.deny_pending);
+    /* the evidence is back before the retry: the live flag is 1 again */
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+    CHECK(l.flag && l.deny_pending && l.deny_reason == (uint8_t)OAMR_LIFT_REASON_ARM_STATUS_STALE);
+    oamr_lift_link_poll(&l, MS(11)); /* still refused */
+    CHECK(count_id(&b, 0x410u) == 1u && l.permit_tx_failed == 2u && l.permit_withdraw_frames == 0u);
+    b.accept = true;
+    b.now = MS(12);
+    oamr_lift_link_poll(&l, MS(12));
+    CHECK(count_id(&b, 0x410u) == 2u);
+    CHECK(permit_frame(&b, 1u, &permit, &reason, &seq, &t));
+    CHECK(!permit && reason == (uint8_t)OAMR_LIFT_REASON_ARM_STATUS_STALE && seq == 2u && t == MS(12)); /* the first accepted frame after the refusal is the deny */
+    CHECK(l.permit_withdraw_frames == 1u && !l.deny_pending && l.withdrawals == 1u && l.grants == 2u);
+    /* nothing else until the grid (12 + 50 ms), then the live flag, which is the grant */
+    for (now = MS(13); now < MS(62); now += MS(1)) {
+        b.now = now;
+        oamr_lift_link_poll(&l, now);
+    }
+    CHECK(count_id(&b, 0x410u) == 2u);
+    b.now = MS(62);
+    oamr_lift_link_poll(&l, MS(62));
+    CHECK(count_id(&b, 0x410u) == 3u && permit_frame(&b, 2u, &permit, &reason, &seq, &t) && permit && reason == 0u && seq == 3u);
+    CHECK(l.permit_withdraw_frames == 1u); /* a grant is never counted as a withdrawal */
+}
+
+/* The same with a periodic grant that the controller refused just before the withdrawal: that grant must not go out after it, nor instead of it. */
+static void test_a_refused_periodic_grant_cannot_follow_or_replace_a_withdrawal(void)
+{
+    bus_t b;
+    oamr_lift_link_t l;
+    oamr_lift_link_cfg_t c;
+    bool permit = true;
+    uint8_t reason = 0u;
+    uint16_t seq = 0u;
+    uint64_t t = 0u;
+    unsigned grants_on_bus = 0u;
+    unsigned i;
+
+    memset(&b, 0, sizeof(b));
+    b.accept = true;
+    c = cfg_for(&b);
+    CHECK(oamr_lift_link_init(&l, &c, 0u));
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+    oamr_lift_link_poll(&l, 0u);
+    b.accept = false;
+    b.now = MS(50);
+    oamr_lift_link_poll(&l, MS(50)); /* the periodic grant is refused and is retried at every poll */
+    b.now = MS(52);
+    oamr_lift_link_poll(&l, MS(52));
+    CHECK(count_id(&b, 0x410u) == 1u && l.permit_tx_failed == 2u);
+    oamr_lift_link_set_permit(&l, false, OAMR_LIFT_REASON_BASE_MOVING);
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE); /* the loss was only for one pass */
+    oamr_lift_link_poll(&l, MS(53));
+    b.accept = true;
+    b.now = MS(54);
+    oamr_lift_link_poll(&l, MS(54));
+    CHECK(count_id(&b, 0x410u) == 2u);
+    CHECK(permit_frame(&b, 1u, &permit, &reason, &seq, &t) && !permit && reason == (uint8_t)OAMR_LIFT_REASON_BASE_MOVING && seq == 2u);
+    /* afterwards the live flag decides: one grant, after the grid restarted at the deny */
+    for (i = 0u; i < 3u; i++) {
+        b.now = MS(55) + MS(50) * i;
+        oamr_lift_link_poll(&l, b.now);
+    }
+    for (i = 0u; i < b.n; i++) {
+        grants_on_bus += (b.f[i].id == 0x410u && b.f[i].data[0] == 1u) ? 1u : 0u;
+    }
+    CHECK(grants_on_bus >= 2u); /* the first frame of the test and the later ones; none of them between the refusal and the deny */
+    CHECK(permit_frame(&b, 2u, &permit, &reason, &seq, &t) && permit && t >= MS(54) + MS(50));
+}
+
+/* Several withdrawals and recoveries while the controller refuses: one deny is delivered, with the reason of the latest withdrawal, and it is first. */
+static void test_flapping_evidence_while_the_bus_refuses_delivers_one_deny_first(void)
+{
+    bus_t b;
+    oamr_lift_link_t l;
+    oamr_lift_link_cfg_t c;
+    bool permit = true;
+    uint8_t reason = 0u;
+    uint16_t seq = 0u;
+    uint64_t t = 0u;
+    unsigned k;
+
+    memset(&b, 0, sizeof(b));
+    b.accept = true;
+    c = cfg_for(&b);
+    CHECK(oamr_lift_link_init(&l, &c, 0u));
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+    oamr_lift_link_poll(&l, 0u);
+    b.accept = false;
+    for (k = 0u; k < 4u; k++) {
+        b.now = MS(5) + MS(2) * k;
+        oamr_lift_link_set_permit(&l, false, (k == 3u) ? OAMR_LIFT_REASON_ARM_POSE_UNSAFE : OAMR_LIFT_REASON_BASE_MOVING);
+        oamr_lift_link_poll(&l, b.now);
+        oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+        oamr_lift_link_poll(&l, b.now + MS(1));
+    }
+    CHECK(count_id(&b, 0x410u) == 1u && l.withdrawals == 4u && l.permit_withdraw_frames == 0u);
+    b.accept = true;
+    b.now = MS(20);
+    oamr_lift_link_poll(&l, MS(20));
+    CHECK(count_id(&b, 0x410u) == 2u && permit_frame(&b, 1u, &permit, &reason, &seq, &t));
+    CHECK(!permit && reason == (uint8_t)OAMR_LIFT_REASON_ARM_POSE_UNSAFE && seq == 2u);
+    CHECK(l.permit_withdraw_frames == 1u && !l.deny_pending);
+}
+
+/* 0 is only for a grant: a denial that arrives with the reason NONE is sent as UNKNOWN, as a withdrawal and as a periodic frame. */
+static void test_a_denial_never_carries_the_reason_zero(void)
+{
+    bus_t b;
+    oamr_lift_link_t l;
+    oamr_lift_link_cfg_t c;
+    bool permit = true;
+    uint8_t reason = 7u;
+    uint16_t seq = 0u;
+    uint64_t t = 0u;
+
+    memset(&b, 0, sizeof(b));
+    b.accept = true;
+    c = cfg_for(&b);
+    CHECK(oamr_lift_link_init(&l, &c, 0u));
+    oamr_lift_link_set_permit(&l, false, OAMR_LIFT_REASON_NONE);
+    oamr_lift_link_poll(&l, 0u); /* a periodic frame with a denial */
+    CHECK(permit_frame(&b, 0u, &permit, &reason, &seq, &t) && !permit && reason == (uint8_t)OAMR_LIFT_REASON_UNKNOWN);
+    oamr_lift_link_set_permit(&l, true, OAMR_LIFT_REASON_NONE);
+    oamr_lift_link_set_permit(&l, false, OAMR_LIFT_REASON_NONE); /* a withdrawal with NONE */
+    oamr_lift_link_poll(&l, MS(10));
+    CHECK(permit_frame(&b, 1u, &permit, &reason, &seq, &t) && !permit && reason == (uint8_t)OAMR_LIFT_REASON_UNKNOWN);
+}
+
 static void test_heartbeat_producer_bootup_then_operational(void)
 {
     bus_t b;
@@ -650,6 +815,10 @@ int main(void)
     RUN(test_sequence_wraps_from_65535_to_0);
     RUN(test_a_withdrawal_is_sent_at_once_and_a_grant_waits_for_the_period);
     RUN(test_a_withdrawal_that_the_bus_refuses_is_retried_on_the_next_poll);
+    RUN(test_a_refused_withdrawal_is_still_a_deny_when_the_evidence_recovers_before_the_retry);
+    RUN(test_a_refused_periodic_grant_cannot_follow_or_replace_a_withdrawal);
+    RUN(test_flapping_evidence_while_the_bus_refuses_delivers_one_deny_first);
+    RUN(test_a_denial_never_carries_the_reason_zero);
     RUN(test_heartbeat_producer_bootup_then_operational);
     RUN(test_nmt_start_only_for_a_node_that_is_heard_and_not_operational);
     RUN(test_link_alive_needs_heartbeat_operational_and_status_in_sequence);
