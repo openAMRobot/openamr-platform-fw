@@ -278,7 +278,7 @@ jobs:
           for d in parts/image-*; do
             n="${d#parts/image-}"
             want="$(sha256sum "release/oamr-$v-$n.elf" | cut -d' ' -f1)"
-            tar -xzOf "release/robot-$n.tar.gz" ./robot_output.xml | grep -q "$want"
+            tar -xzOf "release/robot-$n.tar.gz" ./robot_output.xml | grep -F "$want" > /dev/null
           done
           count="$(ls release/*.elf | wc -l)"
           test "$count" -eq 6
