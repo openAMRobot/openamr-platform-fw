@@ -2,6 +2,7 @@
 #include "board_can3.h"
 
 #include "board_clock.h"
+#include "board_fdcan_rx.h"
 #include "main.h"
 #include "oamr_lift_config.h"
 
@@ -58,8 +59,7 @@ bool board_can3_start(void)
 void board_can3_rx_fifo0(void *handle, uint32_t rx_fifo0_its)
 {
   FDCAN_HandleTypeDef *hfdcan = (FDCAN_HandleTypeDef *)handle;
-  FDCAN_RxHeaderTypeDef header;
-  uint8_t data[8];
+  oamr_fdcan_rx_frame_t element;
   uint64_t now_us = 0U;
 
   if (hfdcan != &hfdcan3 || (rx_fifo0_its & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0U)
@@ -67,16 +67,25 @@ void board_can3_rx_fifo0(void *handle, uint32_t rx_fifo0_its)
     return;
   }
   (void)board_clock_now_us(&now_us); /* interrupt-safe: the update runs with interrupts masked */
-  while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U)
+  for (;;)
   {
     uint32_t next;
+    const board_fdcan_rx_result_t result = board_fdcan_rx_fifo0_pop(hfdcan, &element);
 
-    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &header, data) != HAL_OK)
+    if (result == BOARD_FDCAN_RX_EMPTY)
     {
       break;
     }
     can3_stats.rx_frames++;
-    if (header.IdType != FDCAN_STANDARD_ID || header.RxFrameType != FDCAN_DATA_FRAME || header.DataLength > 8U)
+    if (result == BOARD_FDCAN_RX_REJECTED)
+    {
+      /* An FD frame, or a DLC above 8 or above the configured element: checked and acknowledged BEFORE any byte was copied (finding H6 of the independent firmware
+       * audit, 18 Dec; the same helper as CAN1 and CAN2). */
+      can3_stats.rx_malformed++;
+      can3_stats.rx_rejected++;
+      continue;
+    }
+    if (element.extended || element.remote)
     {
       can3_stats.rx_rejected++;
       continue;
@@ -88,9 +97,9 @@ void board_can3_rx_fifo0(void *handle, uint32_t rx_fifo0_its)
       continue;
     }
     (void)memset(&rxq[rx_head].frame, 0, sizeof(rxq[rx_head].frame));
-    rxq[rx_head].frame.id = header.Identifier;
-    rxq[rx_head].frame.dlc = (uint8_t)header.DataLength;
-    (void)memcpy(rxq[rx_head].frame.data, data, header.DataLength);
+    rxq[rx_head].frame.id = element.id;
+    rxq[rx_head].frame.dlc = element.dlc;
+    (void)memcpy(rxq[rx_head].frame.data, element.data, element.dlc);
     rxq[rx_head].rx_us = now_us;
     __DMB();
     rx_head = next;

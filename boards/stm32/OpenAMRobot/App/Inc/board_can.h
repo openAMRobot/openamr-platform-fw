@@ -29,7 +29,7 @@ typedef struct {
   uint32_t rx_frames;   /* frames taken from the controller FIFO */
   uint32_t rx_queued;   /* frames put in the software queue */
   uint32_t rx_dropped;  /* queue full */
-  uint32_t rx_rejected; /* extended, remote or longer than 8 bytes */
+  uint32_t rx_rejected; /* extended, remote, malformed or longer than 8 bytes */
   uint32_t tx_ok;       /* frames accepted by the controller */
   uint32_t tx_full;     /* refused: transmit FIFO full */
   uint32_t tx_error;    /* refused: not started, bad frame or HAL error */
@@ -37,6 +37,7 @@ typedef struct {
   uint32_t error_passive;
   uint32_t tx_error_counter;
   uint32_t rx_error_counter;
+  uint32_t rx_malformed; /* elements rejected before any copy: an FD frame, a DLC above 8 or above the element (also counted in rx_rejected) */
 } board_can_stats_t;
 
 extern board_can_stats_t can1_stats;

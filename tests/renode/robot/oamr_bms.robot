@@ -30,7 +30,7 @@ ${SENSE_TIME_AT}         8
 # board_can_stats_t (App/Inc/board_can.h) in the symbols can1_stats and can2_stats.
 &{CAN_AT}                started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
 ...                      bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44
-${CAN_STATS_SIZE}        48
+${CAN_STATS_SIZE}        52
 # board_drive_record_t (App/Inc/board_drive.h): state at 32, fault at 36; CONFIGURED_DISABLED is 2.
 ${DRIVE_STATE_AT}        32
 ${DRIVE_FAULT_AT}        36

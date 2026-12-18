@@ -215,6 +215,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_can3.c
     App/Src/board_can2.c
     App/Src/board_clock.c
+    App/Src/board_fdcan_rx.c
     App/Src/board_debug.c
     App/Src/board_drive.c
     App/Src/board_drive_cfg.c
@@ -238,6 +239,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/byte_ring.c
+    ${OAMR_REPO_ROOT}/firmware/transport/src/fdcan_rx.c
     ${OAMR_REPO_ROOT}/firmware/transport/src/uart_rx.c
     # The ZLAC8015D drive path of #95: the CANopen client pieces, the ZLAC backend with its pinned table, the units
     ${OAMR_REPO_ROOT}/firmware/canopen/src/co_cobid.c
@@ -270,7 +272,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_can3.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
+    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_can3.c App/Src/board_fdcan_rx.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
     App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_lift.c App/Src/board_loop.c App/Src/board_motion.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
