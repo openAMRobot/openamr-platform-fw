@@ -1,0 +1,28 @@
+// STM32H723 as far as the very first instructions of Reset_Handler need it: the Cortex-M7,
+// the memories, and the PWR register block as plain memory so that the test decides what
+// PWR_CSR1 reads (the flag ACTVOSRDY is bit 13 of the word at 0x58024804). Every other
+// peripheral is missing on purpose: an access to RCC, GPIO, IWDG... shows up in the log as
+// "non existing peripheral", which is how the test sees that the clock tree was touched.
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m7"
+    nvic: nvic
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xF0
+    systickFrequency: 64000000
+    IRQ -> cpu@0
+
+flash: Memory.MappedMemory @ { sysbus 0x08000000; sysbus 0x0 }
+    size: 0x100000
+
+dtcm: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x20000
+
+axi_sram: Memory.MappedMemory @ sysbus 0x24000000
+    size: 0x50000
+
+sram_d2: Memory.MappedMemory @ sysbus 0x30000000
+    size: 0x8000
+
+pwr: Memory.MappedMemory @ sysbus 0x58024800
+    size: 0x400
