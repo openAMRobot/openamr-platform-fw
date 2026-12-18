@@ -139,25 +139,6 @@ static rclc_support_t support;
 static rcl_allocator_t allocator;
 static rcl_node_t node;
 
-extern "C" int clock_gettime(clockid_t clock_id, struct timespec *tp)
-{
-    int64_t ns;
-    (void)clock_id;
-    if (tp == NULL) return -1;
-    ns = rmw_uros_epoch_nanos();
-    tp->tv_sec = (time_t)(ns / 1000000000LL);
-    tp->tv_nsec = (long)(ns % 1000000000LL);
-    return 0;
-}
-
-extern "C" int clock_settime(clockid_t clock_id, const struct timespec *tp)
-{
-    /* Agent session synchronization owns the micro-ROS epoch. */
-    (void)clock_id;
-    (void)tp;
-    return 0;
-}
-
 static nav_msgs__msg__Odometry odom_msg;
 static sensor_msgs__msg__Imu imu_msg;
 static sensor_msgs__msg__MagneticField mag_msg;
@@ -247,10 +228,17 @@ void enableCallback(const void *msgin)
     teensy_zd_set_enabled(m != NULL && m->data);
 }
 
+/* micro-ROS reads the board clock through clock_gettime() (micro_ros_platformio's
+ * micros() implementation); the firmware must not override or call it. Stamps
+ * are the agent epoch once the session is synchronised, otherwise zero. */
 static struct timespec getTime(void)
 {
     struct timespec tp = {0};
-    clock_gettime(CLOCK_REALTIME, &tp);
+    if (rmw_uros_epoch_synchronized()) {
+        int64_t ns = rmw_uros_epoch_nanos();
+        tp.tv_sec = (time_t)(ns / 1000000000LL);
+        tp.tv_nsec = (long)(ns % 1000000000LL);
+    }
     return tp;
 }
 

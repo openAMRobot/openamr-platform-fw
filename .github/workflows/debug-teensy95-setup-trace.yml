@@ -37,6 +37,15 @@ jobs:
           ~/.platformio/penv/bin/python -m pip install "platformio==${PIO_CORE}"
           echo "$HOME/.platformio/penv/bin" >> "$GITHUB_PATH"
 
+      - name: Guard - portable firmware must not define clock_gettime/clock_settime
+        run: |
+          # micro-ROS reads its clock via clock_gettime(); an override that calls
+          # rmw_uros_epoch_nanos() recurses (17 Dec bench: hang after "L1 loop entered").
+          if grep -rnE '^[^/*]*\bclock_(get|set)time[[:space:]]*\([^;]*$' boards/teensy_4_0/portable_zd/; then
+            echo "::error::boards/teensy_4_0/portable_zd defines clock_gettime/clock_settime"
+            exit 1
+          fi
+
       - name: Build
         run: |
           set -o pipefail
@@ -49,6 +58,23 @@ jobs:
           echo "commit $GITHUB_SHA variant ${{ matrix.variant }} extra flags: [$extra]"
           mkdir -p out
           EXTRA_BUILD_FLAGS="$extra" bash boards/teensy_4_0/portable_zd/build.sh "$RUNNER_TEMP/build" 2>&1 | tee out/build-${{ matrix.variant }}.log
+
+      - name: Guard - clock_gettime must not come from the firmware object
+        run: |
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          b="$fw/.pio/build/teensy40"
+          nm=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin/arm-none-eabi-nm
+          obj="$b/src/firmware.ino.cpp.o"
+          test -f "$obj" || { echo "::error::missing $obj"; exit 1; }
+          echo "ELF symbols:"; "$nm" "$b/firmware.elf" | grep -E ' clock_(get|set)time$' || true
+          echo "Defining objects:"
+          find "$b" "$fw/.pio/libdeps" \( -name '*.o' -o -name '*.a' \) -print0 \
+            | xargs -0 "$nm" -A --defined-only 2>/dev/null | grep -E ' clock_(get|set)time$' || true
+          if "$nm" --defined-only "$obj" | grep -E ' clock_(get|set)time$'; then
+            echo "::error::firmware.ino.cpp.o defines clock_gettime/clock_settime"
+            exit 1
+          fi
+          echo "OK: firmware.ino.cpp.o does not define clock_gettime/clock_settime"
 
       - name: Collect
         run: |
