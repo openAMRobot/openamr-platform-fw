@@ -214,8 +214,52 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+static bool all_neutral(void)
+{
+    return pwm[1] == 0 && pwm[5] == 0 && gpio[20] == LOW && gpio[21] == LOW &&
+           gpio[6] == LOW && gpio[8] == LOW;
+}
+static void safe_start_neutralises_pins(void)
+{
+    for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
+    teensy_zd_board_safe_start();
+    CHECK(all_neutral());
+}
+#ifdef OAMR_TEENSY_SETUP_TRACE
+/* T9: trace images (A, and B with the late PIT) never enable or actuate. */
+static void trace_build_never_actuates(void)
+{
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    CHECK(test_timer_starts == 0u);
+    teensy_zd_board_start_safety();
+    CHECK(teensy_zd.safety_running != 0u);
+#endif
+    CHECK(test_timer_starts == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    CHECK(all_neutral());
+    for (int round = 0; round < 3; ++round) {
+        teensy_zd_host_link(true);
+        teensy_zd_set_enabled(true);
+        CHECK((teensy_zd.safety_cutoff_mask & (1u << 5)) != 0u);
+        for (int i = 0; i < 30; ++i) {
+            command(0.1); tick(); teensy_zd_host_activity();
+            CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+            CHECK(!oamr_zd_output_provider_armed(&teensy_zd.provider));
+        }
+    }
+    /* Even a direct adapter write is refused and leaves the pins neutral. */
+    CHECK(!teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 512u, 1024u, teensy_zd.safety_now_us));
+    CHECK(all_neutral());
+}
+#endif
 int main(void)
 {
+    RUN(safe_start_neutralises_pins);
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    RUN(trace_build_never_actuates);
+    return TEST_END();
+#else
     RUN(boot_and_configuration); RUN(no_timer_never_initialises_outputs);
     RUN(blocked_main_loop_cuts_output); RUN(command_timeout_boundary_with_live_loop);
     RUN(cutoff_latch_and_deliberate_recovery);
@@ -223,4 +267,5 @@ int main(void)
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
     return TEST_END();
+#endif
 }

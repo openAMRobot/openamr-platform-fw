@@ -53,7 +53,8 @@ void flashLED(int n_times);
 #ifdef OAMR_TEENSY_SETUP_TRACE
 /* Bench debug build only (bench test 17 Dec): prints setup progress on USB serial
  * and blinks the LED. Never for motion; not for merge. Absent by default, so the
- * normal build contains none of this. Pass OAMR_TRACE_REV as a bare token. */
+ * normal build contains none of this. Pass OAMR_TRACE_REV as a bare token.
+ * The board adapter refuses enable and holds neutral in this build. */
 #include <CrashReport.h>
 #define OAMR_STR_(x) #x
 #define OAMR_STR(x) OAMR_STR_(x)
@@ -382,6 +383,8 @@ static void destroyEntities(void)
 
 void setup(void)
 {
+    /* Motor pins inactive before any USB wait or trace output. */
+    teensy_zd_board_safe_start();
     pinMode(LED_PIN, OUTPUT);
     TRACE_BANNER();
     /* Motor outputs are made inactive before any IMU, transport or agent work. */

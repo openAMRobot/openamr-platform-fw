@@ -48,6 +48,7 @@ enum {
     CUTOFF_LOOP = 1u << 2,
     CUTOFF_LINK = 1u << 3,
     CUTOFF_SETUP = 1u << 4,
+    CUTOFF_TRACE = 1u << 5,
 };
 
 extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
@@ -56,7 +57,13 @@ extern "C" bool teensy_output_disable(void *ctx, uint64_t now_us);
 
 static bool safety_latched(void)
 {
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    /* Diagnostic trace images (A/B) never actuate: every output path sees a
+     * permanent latch, whatever the enable topic or command traffic does. */
+    return true;
+#else
     return teensy_zd.safety_isr_latched != 0u || teensy_zd.safety_main_latched != 0u;
+#endif
 }
 
 static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
@@ -223,14 +230,9 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
-void teensy_zd_board_setup(void)
+void teensy_zd_board_safe_start(void)
 {
-    oamr_zd_output_ops_t ops;
-    oamr_status_t status;
-    uint64_t now_us;
     uint8_t w;
-
-    (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
     analogWriteResolution(PWM_BITS);
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
         analogWrite(motor_pins[w].pwm, 0u);
@@ -242,6 +244,16 @@ void teensy_zd_board_setup(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
+}
+
+void teensy_zd_board_setup(void)
+{
+    oamr_zd_output_ops_t ops;
+    oamr_status_t status;
+    uint64_t now_us;
+
+    (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
+    teensy_zd_board_safe_start();
     now_us = (uint64_t)micros() + 1u;
     teensy_zd.safety_now_us = now_us;
     teensy_zd.safety_host_us = now_us;
@@ -264,6 +276,11 @@ void teensy_zd_board_setup(void)
         return; /* no real-output app without the independent cutoff */
     }
     teensy_zd.safety_running = 1u;
+#endif
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    teensy_zd.safety_isr_latched = 1u; /* the PIT reapplies neutral every 1 ms */
+    teensy_zd.safety_main_latched = 1u;
+    teensy_zd.safety_cutoff_mask |= CUTOFF_TRACE;
 #endif
     ops = output_ops();
     oamr_zd_output_provider_init(&teensy_zd.provider, &teensy_zd.app, &teensy_zd.hooks);
@@ -348,6 +365,10 @@ void teensy_zd_set_enabled(bool enable)
         safety_disable(now_us, CUTOFF_LINK);
         return;
     }
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    safety_disable(now_us, CUTOFF_TRACE); /* diagnostic image: never enable */
+    return;
+#endif
     safety_reconcile(now_us);
 #ifdef OAMR_TEENSY_LATE_PIT
     if (teensy_zd.safety_running == 0u) {

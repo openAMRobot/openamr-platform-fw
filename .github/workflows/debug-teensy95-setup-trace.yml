@@ -13,6 +13,31 @@ permissions:
   contents: read
 
 jobs:
+  host-tests:
+    name: host tests (tests/host, incl. Teensy adapter base/A/B)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build and run each tests/host project (warnings are errors)
+        run: |
+          set -euo pipefail
+          for proj in tests/host/*/CMakeLists.txt; do
+            dir=$(dirname "$proj"); name=$(basename "$dir")
+            echo "::group::$name"
+            cmake -S "$dir" -B "build/host/$name"
+            cmake --build "build/host/$name" -j "$(nproc)" 2>&1 | tee "build/host/$name.log"
+            if grep -E ': warning:' "build/host/$name.log"; then
+              echo "::error::Compiler warnings in $name"; exit 1
+            fi
+            ctest --test-dir "build/host/$name" --output-on-failure --no-tests=error | tee "build/host/$name.ctest"
+            echo "::endgroup::"
+            echo "- \`$name\`: $(grep -E 'tests passed' "build/host/$name.ctest" | tail -1)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          for t in test_teensy_board test_teensy_board_trace_A test_teensy_board_trace_B; do
+            grep -qE "Test +#[0-9]+: $t \.+ +Passed" build/host/drive.ctest || { echo "::error::$t did not pass"; exit 1; }
+          done
+
   build:
     name: build ${{ matrix.variant }}
     runs-on: ubuntu-24.04
@@ -94,7 +119,7 @@ jobs:
 
   collect:
     name: collect with SHA256SUMS
-    needs: build
+    needs: [host-tests, build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
