@@ -79,3 +79,56 @@ Not shown: the real regulator-ready time, how long the bounded wait really lasts
 times the 10 ms minimum, since a poll is a read over the bus bridges), and the state of CYCLE, MAKE and the
 inputs during the early reset loop; those are bench items 18 and 19. The later wait for the same flag in
 `SystemClock_Config` runs under the boot watchdog and is not changed.
+
+## H7: stdio hooks that nothing defines
+
+The commit that adds this section. The generated `Core/Src/syscalls.c` has weak `_read` and `_write` that call
+the weak `__io_getchar` and `__io_putchar`, which nothing defines. `App/Src/board_stdio.c` now defines strong
+`_read` and `_write` that fail with -1 and `errno = ENOSYS` and never call a hook; `syscalls.c` is not edited.
+
+**Link-map evidence for the shipped images (Release and Debug, this commit and the previous one).**
+`arm-none-eabi-nm` finds none of `_write`, `_read`, `_write_r`, `_read_r`, `printf`, `iprintf`, `puts`, `fputs`, `fgetc`,
+`fflush`, `__sinit`, `_vfprintf_r`, `__io_putchar`, `__io_getchar` or `board_stdio_unsupported` in either image. The map
+shows how: the `exit` called by `crt0.o` pulls the newlib-nano members `libc_a-findfp.o`, `libc_a-stdio.o`,
+`libc_a-readr.o`, `libc_a-writer.o` and `libc_a-fflush.o` into the link (via `__stdio_exit_handler`), and `--gc-sections`
+removes their code again because nothing calls `exit`; `board_stdio.c`'s sections are in the map's "Discarded input
+sections" for the same reason, and the weak `_write` and `_read` of `syscalls.c` are discarded too. There is no
+reference to `__io_putchar` or `__io_getchar`. The images are therefore byte-for-byte the images of the previous
+commit (same hashes below). The fix matters for an image in which some code calls stdio; this branch has none.
+
+**What the weak versions do on the target (the smoke image, `tests/renode/stdio_smoke`).** The smoke image is
+built with the project's own startup, linker script, `system_stm32h7xx.c`, `syscalls.c`, `sysmem.c` and the same
+newlib-nano, and calls `write`, `read`, `printf`, `fputs` + `fflush` and `fgetc`. Without `board_stdio.c` (control):
+`nm` shows `_write` and `_read` as weak definitions and no `__io_*` symbol; the disassembly of the weak `_write` is a
+loop (`ldrb.w r0, [r6], #1`, then `nop.w`, then the loop test) whose call of `__io_putchar` the linker replaced by
+`nop.w`, and the weak `_read` is the same loop storing `r0` (`nop.w`, `strb.w r0, [r6], #1`).
+
+```
+without board_stdio.c  (Renode 1.17.1, read back from the image)
+  write(1,"x",1)  -> 1  errno 0      (reported written, written nowhere)
+  read(0,&c,1)    -> 1  errno 0      (reported read; c is overwritten, no longer 0x5A)
+  printf("hello 42\n") -> 9          (reported as written)
+  fputs + fflush  -> 0, 0            (reported as written)
+  fgetc(stdin)    -> 0  errno 0      (a "character" that was never read)
+with board_stdio.c
+  write -> -1 errno 88 (ENOSYS)    read -> -1 errno 88, c still 0x5A
+  printf -> -1 errno 88            fputs -> 0 (it only buffers), fflush -> -1 errno 88
+  fgetc -> -1 (EOF) errno 88
+RESULT: PASS
+```
+
+| Check | Result |
+|---|---|
+| `test_board_stdio` (3 tests, 42 checks): both functions return -1 with ENOSYS for file numbers 0 to 3, lengths 0 and 8 and a null pointer; the buffers are left alone | pass |
+| `test_ioc_contract` `test_stdio_has_no_absent_hook_path`: `syscalls.c` keeps its weak versions, the strong ones never call a hook and are not weak, and `board_stdio.c` is in the board build twice (sources and the -Werror list) | pass |
+| `tests/renode/stdio_smoke/check_stdio.py` (run by hand, not by a workflow) | PASS (above); the control shows the defect, so the check sees it |
+
+Image of this commit and of the previous one (Release / Debug, text data bss): 31444 16 7504 / 65600 16 7520;
+Release `.elf` `85ecba70aa8672416b1cbd50d890038efe937b1ed038fab5ce4719f55b427ff3`, `.bin`
+`bb09e1444ed3467cc99b4c70a96efe8be6d0e17962effc54aa6e679a5ba7472d`, `.hex`
+`f2c95a74645f2913190e0e0bd3cda5cae3dba425cb368886b9076e374776012f`; Debug `.bin`
+`bf3c2ac16b6c828f17344508ea0834d37d860debe91b75ac3e973ad659b26eb8`, `.hex`
+`55cd692c29d076e9af7c50509eaa71972bb8d074776003854f872122e4b39fd3`. 0 compiler warnings.
+
+Not shown: that no code path on the real robot ever reaches stdio (bench item 20), and the behaviour of any
+library that the later phases add; the micro-ROS client is not in this branch.

@@ -159,6 +159,20 @@ passed. A stalled or failing pass therefore ends in a reset like a hung loop. `t
 checks the order in the source. In the Debug build only, `board_debug_stall_request` (set from a
 debugger) makes the next pass spin before any check, to test exactly this.
 
+**stdio (independent firmware audit, 18 Dec, finding H7).** The CubeMX `Core/Src/syscalls.c` defines `_read` and `_write`
+as weak functions that call `__io_getchar` and `__io_putchar`, which are weak too and which nothing here defines
+(the BSP versions are compiled only with `USE_COM_LOG`, which is 0). If any library routine (`printf`, `puts`,
+`fgetc`, an assertion or error message of a linked library) pulled them in, the call of the missing hook would be
+resolved to a no-op: `_write` would report the whole buffer written and `_read` the whole request read, filling the
+caller's buffer with whatever was left in a register, and nothing would say so. `App/Src/board_stdio.c` now defines `_read` and `_write` as strong
+functions that fail with -1 and `errno = ENOSYS` and never call a hook; the weak ones are not linked. The shipped
+Release and Debug images of this branch link no stdio at all (`nm` shows no `_write`, `_read`, `printf` or `__io_*` symbol
+and the map has no reference to them), so the policy matters for images that add a library that uses stdio (the
+micro-ROS client of the later phases): there it is what a stray call hits. A console, if one is wanted, is a separate
+bounded sink and must not share a transport with an agent link. Checked on the target C library in Renode
+(`tests/renode/stdio_smoke`: `write`, `read`, `printf`, `fputs` and `fgetc` all fail with ENOSYS, and the same image without
+the file shows the silent success) and by `test_board_stdio` and `test_stdio_has_no_absent_hook_path` on the host.
+
 **Reset cause.** RCC_RSR bits are cumulative and reset only by power-on reset, and several are
 set together (an IWDG1 timeout also sets PINRSTF; a power-on reset also sets PINRSTF and
 BORRSTF; RM0468 Table 52). The decoder picks the most specific: IWDG1, WWDG1, low-power

@@ -87,3 +87,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wshadow -Wstrict-prototypes -Wpedantic)
 endif()
 add_test(NAME test_board_loop_clock COMMAND test_board_loop_clock)
+
+# The board's stdio policy (App/Src/board_stdio.c): the real file, compiled for the host.
+add_executable(test_board_stdio test_board_stdio.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_stdio.c)
+target_include_directories(test_board_stdio PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc")
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_stdio PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_stdio COMMAND test_board_stdio)

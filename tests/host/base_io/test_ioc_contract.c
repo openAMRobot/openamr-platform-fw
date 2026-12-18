@@ -885,6 +885,36 @@ static void test_early_power_wait_is_bounded(void)
     free(startup);
 }
 
+static void test_stdio_has_no_absent_hook_path(void)
+{
+    char *stdio_c = read_board_file("App/Src/board_stdio.c");
+    char *cmake = read_board_file("CMakeLists.txt");
+    char *syscalls = read_board_file("Core/Src/syscalls.c");
+
+    CHECK(stdio_c != NULL && cmake != NULL && syscalls != NULL);
+    if (stdio_c == NULL || cmake == NULL || syscalls == NULL) {
+        free(stdio_c);
+        free(cmake);
+        free(syscalls);
+        return;
+    }
+    /* Independent firmware audit, 18 Dec, finding H7: the generated syscalls.c keeps its weak _read and
+     * _write, which call the weak __io_getchar and __io_putchar that nothing defines. The board's own strong
+     * versions replace them, they fail with ENOSYS and never call a hook, and they are built (and built with
+     * -Werror) in every image. */
+    CHECK(strstr(syscalls, "__attribute__((weak)) int _read(") != NULL);
+    CHECK(strstr(syscalls, "__attribute__((weak)) int _write(") != NULL);
+    CHECK(strstr(stdio_c, "int _write(int file, char *ptr, int len)") != NULL);
+    CHECK(strstr(stdio_c, "int _read(int file, char *ptr, int len)") != NULL);
+    CHECK(strstr(stdio_c, "errno = ENOSYS;") != NULL);
+    CHECK(strstr(stdio_c, "__io_putchar(") == NULL && strstr(stdio_c, "__io_getchar(") == NULL);
+    CHECK(strstr(stdio_c, "__attribute__((weak))") == NULL);
+    CHECK(count_substr(cmake, "App/Src/board_stdio.c") == 2u);
+    free(stdio_c);
+    free(cmake);
+    free(syscalls);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -909,6 +939,7 @@ int main(void)
     RUN(test_timer_and_uart_policy);
     RUN(test_ethernet_is_kept_but_not_initialised);
     RUN(test_early_power_wait_is_bounded);
+    RUN(test_stdio_has_no_absent_hook_path);
     free(ioc_text);
     free(main_text);
     return TEST_END();

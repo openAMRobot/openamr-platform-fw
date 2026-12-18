@@ -66,6 +66,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_io.c
     App/Src/board_loop.c
     App/Src/board_sense.c
+    App/Src/board_stdio.c
     App/Src/board_watchdog.c
     App/Src/stm32h7_reset_flags.c
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
@@ -82,7 +83,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
     App/Src/board_boot.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_io.c App/Src/board_loop.c
-    App/Src/board_sense.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
+    App/Src/board_sense.c App/Src/board_stdio.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 # Add include paths
