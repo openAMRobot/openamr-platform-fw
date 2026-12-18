@@ -416,6 +416,7 @@ void board_motion_poll(uint64_t now_us)
   in.statusword_valid = st.statusword_valid;
   in.statusword = st.statusword;
   in.drive_fault = st.emcy_active || (st.drive_fault_code != 0U);
+  in.emcy_active = st.emcy_active;
   in.bus_ok = (st.inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0U;
   in.config_ok = (control.config_inhibit == 0U);
   in.drive_configured = board_drive_configured();

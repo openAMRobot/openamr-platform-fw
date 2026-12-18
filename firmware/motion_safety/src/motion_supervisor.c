@@ -291,6 +291,9 @@ static uint32_t reject_reasons(const oamr_motion_t *m, const oamr_motion_inputs_
     if (m->fault_latched || m->fr_pending) {
         r |= OAMR_REJECT_FAULT_LATCHED;
     }
+    if (in->emcy_active) {
+        r |= OAMR_REJECT_EMCY_ACTIVE;
+    }
     if (in->battery_inhibit) {
         r |= OAMR_REJECT_BATTERY;
     }
@@ -403,6 +406,12 @@ static void fault_reset_request(oamr_motion_t *m, const oamr_motion_inputs_t *in
     } else {
         st = oamr_cia402_decode(in->statusword);
     }
+    if (in->emcy_active) {
+        r |= OAMR_REJECT_EMCY_ACTIVE; /* refused and consumed: no 0x0080, the latch stays (owner, 18 Dec) */
+    }
+    if (st == OAMR_CIA402_SWITCH_ON_DISABLED && in->drive_fault) {
+        r |= OAMR_REJECT_DRIVE_STATE; /* the drive shows "switch on disabled" but a fault code is still reported: the fault has not gone */
+    }
     if (r != 0u) {
         m->last_fault_reset_reject = r;
         m->fault_resets_refused += 1u;
@@ -431,8 +440,13 @@ static void fault_reset_progress(oamr_motion_t *m, const oamr_motion_inputs_t *i
     }
     if (in->statusword_valid && oamr_cia402_decode(in->statusword) == OAMR_CIA402_SWITCH_ON_DISABLED) {
         m->fr_pending = false;
-        m->fault_latched = false;
-        m->fault_resets_done += 1u;
+        if (in->drive_fault) {
+            m->last_fault_reset_reject = in->emcy_active ? OAMR_REJECT_EMCY_ACTIVE : OAMR_REJECT_DRIVE_STATE;
+            m->fault_resets_failed += 1u; /* the drive shows "switch on disabled" but the fault persists (EMCY or a fault code): not a success, the latch stays */
+        } else {
+            m->fault_latched = false;
+            m->fault_resets_done += 1u;
+        }
     } else if (in->now_us - m->fr_us >= m->cfg.enable_step_timeout_us) {
         m->fr_pending = false;
         m->fault_resets_failed += 1u; /* the fault stays latched */
