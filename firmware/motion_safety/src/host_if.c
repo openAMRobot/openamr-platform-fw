@@ -14,6 +14,7 @@ bool oamr_host_observer_init(oamr_host_observer_t *obs, const oamr_host_observer
     obs->last_cmd_seq = snapshot->cmd_seq;
     obs->last_hb_seq = snapshot->host_hb_seq;
     obs->last_enable_seq = snapshot->enable_seq;
+    obs->last_fault_reset_seq = snapshot->fault_reset_seq;
     obs->initialised = true;
     return true;
 }
@@ -48,6 +49,11 @@ void oamr_host_observer_update(oamr_host_observer_t *obs, const oamr_host_if_t *
         obs->last_enable_seq = snapshot->enable_seq;
         obs->enable_requests_seen += 1u;
         events->enable_edge = true;
+    }
+    if (snapshot->fault_reset_seq != obs->last_fault_reset_seq) {
+        obs->last_fault_reset_seq = snapshot->fault_reset_seq;
+        obs->fault_reset_requests_seen += 1u;
+        events->fault_reset_edge = true;
     }
 }
 

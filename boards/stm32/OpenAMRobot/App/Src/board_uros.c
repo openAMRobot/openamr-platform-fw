@@ -112,12 +112,14 @@ static rcl_publisher_t pub_aux;
 static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_heartbeat;
 static rcl_subscription_t sub_enable;
+static rcl_subscription_t sub_fault_reset;
 static rclc_executor_t executor;
 static bool entities_up;
 
 static geometry_msgs__msg__Twist msg_cmd_vel;
 static std_msgs__msg__UInt32 msg_heartbeat;
 static std_msgs__msg__UInt32 msg_enable;
+static std_msgs__msg__UInt32 msg_fault_reset;
 
 static openamr_base_msgs__msg__BaseStatus msg_status;
 static openamr_base_msgs__msg__BaseFault msg_faults[OAMR_BASE_FAULT_MAX];
@@ -292,6 +294,14 @@ static void on_enable(const void *msg_in)
   board_uros_record[BOARD_UROS_REC_ENABLE_RX]++;
 }
 
+static void on_fault_reset(const void *msg_in)
+{
+  const std_msgs__msg__UInt32 *m = (const std_msgs__msg__UInt32 *)msg_in;
+
+  board_host_if.fault_reset_seq = m->data; /* the host's counter: a change is one fault reset request; it never enables, and an enable never resets a fault */
+  board_uros_record[BOARD_UROS_REC_FAULT_RESET_RX]++;
+}
+
 static void destroy_entities(void)
 {
   if (entities_up)
@@ -299,6 +309,7 @@ static void destroy_entities(void)
     rcl_ret_t rc = RCL_RET_OK;
 
     /* The agent may be gone: entity destruction does not wait for it (the session timeout of the context is 0). A failure is counted and the teardown goes on. */
+    rc |= rcl_subscription_fini(&sub_fault_reset, &node);
     rc |= rcl_subscription_fini(&sub_enable, &node);
     rc |= rcl_subscription_fini(&sub_heartbeat, &node);
     rc |= rcl_subscription_fini(&sub_cmd_vel, &node);
@@ -338,10 +349,12 @@ static bool create_entities(void)
   CHECK_RC(5U, rclc_subscription_init(&sub_cmd_vel, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), OAMR_UROS_TOPIC_CMD_VEL, &rmw_qos_profile_sensor_data));
   CHECK_RC(6U, rclc_subscription_init_default(&sub_heartbeat, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_HOST_HEARTBEAT));
   CHECK_RC(7U, rclc_subscription_init_default(&sub_enable, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_ENABLE_REQUEST));
-  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, 3U, &allocator));
+  CHECK_RC(12U, rclc_subscription_init_default(&sub_fault_reset, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_FAULT_RESET_REQUEST));
+  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, 4U, &allocator));
   CHECK_RC(9U, rclc_executor_add_subscription(&executor, &sub_cmd_vel, &msg_cmd_vel, on_cmd_vel, ON_NEW_DATA));
   CHECK_RC(10U, rclc_executor_add_subscription(&executor, &sub_heartbeat, &msg_heartbeat, on_heartbeat, ON_NEW_DATA));
   CHECK_RC(11U, rclc_executor_add_subscription(&executor, &sub_enable, &msg_enable, on_enable, ON_NEW_DATA));
+  CHECK_RC(13U, rclc_executor_add_subscription(&executor, &sub_fault_reset, &msg_fault_reset, on_fault_reset, ON_NEW_DATA));
   return true;
 }
 
@@ -352,6 +365,7 @@ static uint64_t last_try_us;
 static uint64_t last_ping_us;
 static uint32_t ping_misses;
 static uint32_t publish_error_streak;
+static uint64_t last_publish_ok_us;
 
 static uint64_t clock_us(void)
 {
@@ -361,45 +375,68 @@ static uint64_t clock_us(void)
   return t;
 }
 
+/* A publish on a reliable stream that the agent does not confirm within OAMR_UROS_PUBLISH_TIMEOUT_MS returns an error although the message is in the stream. The message is then kept
+ * (msg_status or msg_aux is not touched until the next fill) and sent again before any newer one, so that the sequence never skips: a consumer may see a repeat, never a gap. */
+static bool status_retry;
+static bool aux_retry;
+
+static bool publish_status_message(void)
+{
+  const rcl_ret_t rc = rcl_publish(&pub_status, &msg_status, NULL);
+
+  if (rc == RCL_RET_OK)
+  {
+    board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
+    publish_error_streak = 0U;
+    last_publish_ok_us = clock_us();
+    return true;
+  }
+  board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
+  board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 100U;
+  board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
+  publish_error_streak++;
+  return false;
+}
+
+static bool publish_aux_message(void)
+{
+  const rcl_ret_t rc = rcl_publish(&pub_aux, &msg_aux, NULL);
+
+  if (rc == RCL_RET_OK)
+  {
+    board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
+    publish_error_streak = 0U;
+    last_publish_ok_us = clock_us();
+    return true;
+  }
+  board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc);
+  board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 101U;
+  board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
+  publish_error_streak++;
+  return false;
+}
+
 static void publish_pending(void)
 {
-  if (board_base_status_pending())
+  if (status_retry)
+  {
+    status_retry = !publish_status_message();
+  }
+  if (!status_retry && board_base_status_pending())
   {
     fill_status_message(board_base_status_msg());
-    const rcl_ret_t rc_pub_status = rcl_publish(&pub_status, &msg_status, NULL);
-
-    if (rc_pub_status == RCL_RET_OK)
-    {
-      board_base_status_published();
-      board_uros_record[BOARD_UROS_REC_STATUS_PUBLISHED]++;
-      publish_error_streak = 0U;
-    }
-    else
-    {
-      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_status);
-      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 100U;
-      board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
-      publish_error_streak++;
-    }
+    board_base_status_published();
+    status_retry = !publish_status_message();
   }
-  if (board_base_aux_pending())
+  if (aux_retry)
+  {
+    aux_retry = !publish_aux_message();
+  }
+  if (!aux_retry && board_base_aux_pending())
   {
     fill_aux_message(board_base_aux_msg());
-    const rcl_ret_t rc_pub_aux = rcl_publish(&pub_aux, &msg_aux, NULL);
-
-    if (rc_pub_aux == RCL_RET_OK)
-    {
-      board_base_aux_published();
-      board_uros_record[BOARD_UROS_REC_AUX_PUBLISHED]++;
-      publish_error_streak = 0U;
-    }
-    else
-    {
-      board_uros_record[BOARD_UROS_REC_LAST_ERROR] = (uint32_t)(-(int32_t)rc_pub_aux);
-      board_uros_record[BOARD_UROS_REC_LAST_STAGE] = 101U;
-      board_uros_record[BOARD_UROS_REC_PUBLISH_ERRORS]++;
-      publish_error_streak++;
-    }
+    board_base_aux_published();
+    aux_retry = !publish_aux_message();
   }
 }
 
@@ -411,6 +448,8 @@ static void lose_agent(void)
   last_try_us = clock_us();
   ping_misses = 0U;
   publish_error_streak = 0U;
+  status_retry = false;
+  aux_retry = false;
 }
 
 void board_uros_init(void)
@@ -449,6 +488,7 @@ void board_uros_poll(void)
           board_uros_record[BOARD_UROS_REC_SESSIONS]++;
           state = BOARD_UROS_STATE_CONNECTED;
           last_ping_us = clock_us();
+          last_publish_ok_us = last_ping_us;
           ping_misses = 0U;
         }
         else
@@ -462,7 +502,7 @@ void board_uros_poll(void)
   case BOARD_UROS_STATE_CONNECTED:
     (void)rclc_executor_spin_some(&executor, 0U);
     publish_pending();
-    if (publish_error_streak >= 20U)
+    if (publish_error_streak > 0U && (clock_us() - last_publish_ok_us) >= (uint64_t)OAMR_UROS_PUBLISH_STALL_MS * UINT64_C(1000))
     {
       lose_agent();
       break;

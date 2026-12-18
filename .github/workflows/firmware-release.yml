@@ -1,0 +1,327 @@
+name: Firmware release (STM32H723)
+
+# The only way an image of the STM32H723 base controller reaches a robot: a Git tag h723-v* builds the Release images from exactly that commit, runs the Renode suite on exactly those
+# files, and publishes the images with SHA256SUMS and the Robot reports as a GitHub release. Nothing here creates a tag or a release by itself: a tag is pushed by the owner.
+#
+# DRY RUN: on a pull request that touches this workflow, tools/release or tools/uros, and on workflow_dispatch with dry_run left on, the whole pipeline runs (build, Renode, the assembly of the
+# set, SHA256SUMS and its check, the notes) and stops before the step that would create the release; the set is kept as the artifact release-set of the run. A release is created only when the
+# trigger is the push of a tag h723-v* (or a manual run on a tag with dry_run off), the tag is X.Y.Z[-suffix], and the commit is on main.
+#
+# The settings of the images are tools/release/settings.args (empty until the owner has measured and ruled: such an image refuses every enable).
+# What the tests prove and do not prove: docs/guides/renode-h723.md; the process: docs/bringup/h723-release-process.md.
+on:
+  push:
+    tags:
+      - "h723-v*"
+  pull_request:
+    paths:
+      - ".github/workflows/firmware-release.yml"
+      - ".github/workflows/firmware-microros-lib.yml"
+      - "tools/release/**"
+      - "tools/uros/**"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, test and assemble, but do not create a release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  ARM_GCC_URL: https://developer.arm.com/-/media/Files/downloads/gnu/13.2.rel1/binrel/arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz
+  ARM_GCC_SHA256: 6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb
+  RENODE_REVISION: e91f8232b77f0b73d8f0804da6d2b231be4af046
+
+jobs:
+  plan:
+    name: Plan (version, publish or dry run)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Version and the rules for a release
+        id: plan
+        run: |
+          set -euo pipefail
+          publish=false
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${{ inputs.dry_run }}" = "false" ]; }; then
+            publish=true
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="h723-v0.0.0-dryrun.$(git rev-parse --short=7 HEAD)"
+          fi
+          problems=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if ! printf '%s' "$version" | grep -Eq '^h723-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              problems="$problems the tag $version is not h723-vX.Y.Z[-suffix];"
+            fi
+            git fetch --quiet origin main
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              problems="$problems the tagged commit is not on main;"
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo "- version: $version"
+            echo "- commit: ${GITHUB_SHA}"
+            echo "- release will be created: $publish"
+            echo "- problems: ${problems:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$publish" = "true" ] && [ -n "$problems" ]; then
+            echo "::error::not a releasable tag:$problems"
+            exit 1
+          fi
+
+  microros-lib:
+    uses: ./.github/workflows/firmware-microros-lib.yml
+
+  image:
+    name: ${{ matrix.name }}
+    needs: [plan, microros-lib]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: release,                 preset: Release,               hse: "",          uart: "",      baud: "",       uros: 0 }
+          - { name: release-x3,              preset: Release-X3,            hse: X3_25MHZ,     uart: "",      baud: "",       uros: 0 }
+          - { name: release-robot,           preset: Release-Robot,         hse: "",          uart: ROBOT,   baud: "",       uros: 0 }
+          - { name: release-robot-921600,    preset: Release-Robot-921600,  hse: "",          uart: ROBOT,   baud: "921600", uros: 0 }
+          - { name: release-robot-uros,      preset: Release-Robot,         hse: "",          uart: ROBOT,   baud: "",       uros: 1 }
+          - { name: release-robot-921600-uros, preset: Release-Robot-921600, hse: "",        uart: ROBOT,   baud: "921600", uros: 1 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 900 -o "${RUNNER_TEMP}/arm-gcc.tar.xz" "${ARM_GCC_URL}"
+          echo "${ARM_GCC_SHA256}  ${RUNNER_TEMP}/arm-gcc.tar.xz" | sha256sum --check
+          mkdir -p "${RUNNER_TEMP}/arm-gcc"
+          tar -xf "${RUNNER_TEMP}/arm-gcc.tar.xz" -C "${RUNNER_TEMP}/arm-gcc" --strip-components=1
+          echo "${RUNNER_TEMP}/arm-gcc/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.uros == 1
+        with:
+          name: libmicroros
+          path: libmicroros
+
+      - name: ROS 2 Jazzy (apt) and the build dependencies of the agent
+        if: matrix.uros == 1
+        run: |
+          set -eo pipefail # no -u: the ROS 2 setup scripts read variables that they do not set
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
+          sudo curl --fail --silent --show-error --location --retry 5 -o /usr/share/keyrings/ros-archive-keyring.gpg https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$UBUNTU_CODENAME") main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base python3-colcon-common-extensions python3-numpy libasio-dev libtinyxml2-dev libssl-dev
+
+      - name: Cache of the ROS side (micro-ROS agent, micro_ros_msgs, openamr_base_msgs)
+        if: matrix.uros == 1
+        id: rosside
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
+
+      - name: Build the micro-ROS agent (from source, at the pinned commit) and the interface package
+        if: matrix.uros == 1 && steps.rosside.outputs.cache-hit != 'true'
+        run: bash tools/uros/build_ros_side.sh "$PWD/ros_ws"
+
+      - name: Save the ROS side in the cache (only after it was built)
+        if: matrix.uros == 1 && steps.rosside.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
+
+      - name: What the ROS side is
+        if: matrix.uros == 1
+        run: |
+          set -eo pipefail
+          {
+            echo "### ROS side of the micro-ROS tests"
+            echo '```'
+            cat ros_ws/install/ROS_SIDE_INPUTS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the image from tools/release/settings.args
+        id: build
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          set -euo pipefail
+          args=()
+          defs=""
+          while IFS= read -r line; do
+            line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
+            [ -z "$line" ] && continue
+            case "$line" in OAMR_BRINGUP_TEST_VALUES=*) echo "::error::OAMR_BRINGUP_TEST_VALUES is not allowed in a release"; exit 1;; esac
+            printf '%s' "$line" | grep -Eq '^OAMR_[A-Z0-9_]+=-?[0-9]+$' || { echo "::error::bad line in settings.args: $line"; exit 1; }
+            args+=("-D$line"); defs="$defs $line"
+          done < ../../../tools/release/settings.args
+          if [ "${{ matrix.uros }}" = "1" ]; then
+            args+=("-DOAMR_MICROROS_LIB_DIR=${GITHUB_WORKSPACE}/libmicroros")
+          fi
+          echo "defs=$defs" >> "$GITHUB_OUTPUT"
+          cmake --preset "${{ matrix.preset }}" -B "build/${{ matrix.name }}" "${args[@]}"
+          cmake --build "build/${{ matrix.name }}"
+          elf="build/${{ matrix.name }}/OpenAMRobot.elf"
+          arm-none-eabi-size "$elf"
+          arm-none-eabi-objcopy -O binary "$elf" "build/${{ matrix.name }}/OpenAMRobot.bin"
+          arm-none-eabi-objcopy -O ihex "$elf" "build/${{ matrix.name }}/OpenAMRobot.hex"
+
+      - name: The files of the image and their hashes
+        run: |
+          set -euo pipefail
+          out="image/${{ matrix.name }}"
+          mkdir -p "$out"
+          for ext in elf bin hex; do
+            cp "boards/stm32/OpenAMRobot/build/${{ matrix.name }}/OpenAMRobot.$ext" "$out/oamr-${{ needs.plan.outputs.version }}-${{ matrix.name }}.$ext"
+          done
+          (cd "$out" && sha256sum * | tee SHA256SUMS.part)
+          {
+            echo "image: ${{ matrix.name }}"
+            echo "preset: ${{ matrix.preset }}"
+            echo "version: ${{ needs.plan.outputs.version }}"
+            echo "commit: ${GITHUB_SHA}"
+            echo "settings: ${{ steps.build.outputs.defs }}"
+            echo "hse: ${{ matrix.hse }}  micro-ROS UART: ${{ matrix.uart }}  baud: ${{ matrix.baud }}  client: ${{ matrix.uros }}"
+            arm-none-eabi-gcc --version | head -1
+            if [ "${{ matrix.uros }}" = "1" ]; then sha256sum libmicroros/libmicroros.a; fi
+          } > "$out/BUILD-INFO.txt"
+          cat "$out/BUILD-INFO.txt"
+
+      - name: Point the tests at this exact ELF
+        run: |
+          set -euo pipefail
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/image/${{ matrix.name }}/oamr-${{ needs.plan.outputs.version }}-${{ matrix.name }}.elf"
+            echo "OAMR_HSE_SOURCE=${{ matrix.hse }}"
+            echo "OAMR_MICROROS_UART=${{ matrix.uart }}"
+            echo "OAMR_MICROROS_UART_BAUD=${{ matrix.baud }}"
+            echo "OAMR_ZLAC_COMM_LOSS_MS="
+            echo "OAMR_ZLAC_REGEN_3_DV="
+            echo "OAMR_ZLAC_REGEN_4_DV="
+            echo "OAMR_BUILD_DEFS=${{ steps.build.outputs.defs }}"
+            echo "OAMR_UROS=${{ matrix.uros }}"
+            echo "OAMR_UROS_DEBUG=0"
+            echo "OAMR_ROS_WS_SETUP=${GITHUB_WORKSPACE}/ros_ws/install/setup.bash"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/image/${{ matrix.name }}/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Renode tests on this ELF
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: image/${{ matrix.name }}/robot
+
+      - name: The Robot output names the ELF that is published
+        if: always()
+        run: |
+          set -euo pipefail
+          want="$(sha256sum "${OAMR_ELF}" | cut -d' ' -f1)"
+          grep -q "$want" "image/${{ matrix.name }}/robot/robot_output.xml"
+          echo "Robot ran ELF $want (${{ matrix.name }})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: image-${{ matrix.name }}
+          path: image/${{ matrix.name }}/
+          if-no-files-found: error
+
+  assemble:
+    name: Assemble the release set${{ needs.plan.outputs.publish == 'true' && ' and publish' || ' (dry run)' }}
+    needs: [plan, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: image-*
+          path: parts
+
+      - name: The set, SHA256SUMS and its check
+        run: |
+          set -euo pipefail
+          v="${{ needs.plan.outputs.version }}"
+          mkdir -p release
+          for d in parts/image-*; do
+            n="${d#parts/image-}"
+            cp "$d"/oamr-"$v"-"$n".elf "$d"/oamr-"$v"-"$n".bin "$d"/oamr-"$v"-"$n".hex release/
+            cp "$d/BUILD-INFO.txt" "release/BUILD-INFO-$n.txt"
+            # The Robot report and log of the run on exactly these files.
+            tar -czf "release/robot-$n.tar.gz" -C "$d/robot" .
+          done
+          (cd release && sha256sum oamr-* BUILD-INFO-* robot-*.tar.gz > SHA256SUMS && sha256sum --check SHA256SUMS)
+          # Every Robot output names the hash of the ELF of the set (the check of the run, repeated on the files that are published).
+          for d in parts/image-*; do
+            n="${d#parts/image-}"
+            want="$(sha256sum "release/oamr-$v-$n.elf" | cut -d' ' -f1)"
+            tar -xzOf "release/robot-$n.tar.gz" ./robot_output.xml | grep -F "$want" > /dev/null
+          done
+          count="$(ls release/*.elf | wc -l)"
+          test "$count" -eq 6
+          {
+            echo "# STM32H723 base controller $v"
+            echo
+            echo "Commit ${GITHUB_SHA}. Images built by .github/workflows/firmware-release.yml with the Arm GNU Toolchain 13.2.rel1 and the settings of tools/release/settings.args at that commit."
+            echo "The Renode suite ran on exactly the ELF of each image (robot-<image>.tar.gz: robot_output.xml, log.html, report.html); SHA256SUMS covers every file."
+            echo
+            echo "Check before flashing:  sha256sum --check SHA256SUMS"
+            echo
+            echo "What this release is not: the settings of tools/release/settings.args decide what the robot may do. An image built with no wheel geometry and the rulings open refuses every enable."
+            echo "Renode is not a robot: docs/guides/renode-h723.md says what the tests prove and what they do not."
+            echo
+            echo "| Image | Use |"
+            echo "|---|---|"
+            echo "| release | NUCLEO-H723ZG bench, USART3 (ST-LINK VCP), no micro-ROS client |"
+            echo "| release-x3 | the same with the 25 MHz crystal X3 |"
+            echo "| release-robot, release-robot-921600 | UART9 to the Jetson, no micro-ROS client |"
+            echo "| release-robot-uros, release-robot-921600-uros | UART9 to the Jetson with the micro-ROS client (115200 and 921600 baud) |"
+          } > release/RELEASE-NOTES.md
+          {
+            echo "### Release set ${v}"
+            echo '```'
+            cat release/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-set
+          path: release/
+          if-no-files-found: error
+
+      - name: Create the release (only for a tag)
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${{ needs.plan.outputs.version }}" --verify-tag --title "STM32H723 base controller ${{ needs.plan.outputs.version }}" --notes-file release/RELEASE-NOTES.md release/*
+
+      - name: "Dry run, nothing is published"
+        if: needs.plan.outputs.publish != 'true'
+        run: |
+          echo "Dry run: the release set is the artifact release-set; no release was created." | tee -a "$GITHUB_STEP_SUMMARY"

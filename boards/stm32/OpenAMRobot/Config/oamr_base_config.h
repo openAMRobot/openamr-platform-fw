@@ -45,11 +45,12 @@
 #endif
 
 /*
- * The micro-ROS session (board_uros.c). The topics are the I8 ones for the two status messages (reliable, transient-local, depth 1). The three subscriptions are
- * PROVISIONAL names: the I8 firmware/host session protocol (challenge-response, epoch) is not implemented; the host side of this step is a counter each:
+ * The micro-ROS session (board_uros.c). The topics are the I8 ones for the two status messages (reliable, transient-local, depth 1). The four subscriptions are
+ * PROVISIONAL names (to be aligned with the C7 contract, openamrobot-interfaces #51): the I8 firmware/host session protocol (challenge-response, epoch) is not implemented; the host side of this step is a counter each:
  *   /cmd_vel                geometry_msgs/Twist   best effort; each message is one command (cmd_seq + 1 in the host struct)
  *   /base/host_heartbeat    std_msgs/UInt32       reliable; the COUNTER is copied into host_hb_seq: a repeated value is no heartbeat
  *   /base/enable_request    std_msgs/UInt32       reliable; the COUNTER is copied into enable_seq: a change is one request, a repeated value is nothing
+ *   /base/fault_reset_request  std_msgs/UInt32    reliable; the COUNTER is copied into fault_reset_seq: a change is one fault reset request (never an enable)
  */
 #define OAMR_UROS_NODE_NAME "base_controller"
 #define OAMR_UROS_TOPIC_STATUS "/base/status"
@@ -57,6 +58,7 @@
 #define OAMR_UROS_TOPIC_CMD_VEL "/cmd_vel"
 #define OAMR_UROS_TOPIC_HOST_HEARTBEAT "/base/host_heartbeat"
 #define OAMR_UROS_TOPIC_ENABLE_REQUEST "/base/enable_request"
+#define OAMR_UROS_TOPIC_FAULT_RESET_REQUEST "/base/fault_reset_request" /* PROVISIONAL name, like the two above: to be aligned with the C7 contract (openamrobot-interfaces #51) */
 
 /* The agent is looked for every second; once connected it is pinged every second and lost after two pings without an answer. Times in ms. */
 #define OAMR_UROS_AGENT_RETRY_MS 1000u
@@ -69,6 +71,8 @@
 /* A publish on a reliable stream returns an error unless the agent has confirmed it within this time (rmw_publish: uxr_run_session_until_confirm_delivery). The wait is a pass of
  * board_loop_service(), so the safety path goes on; a message that is not confirmed in time stays pending and is sent again. */
 #define OAMR_UROS_PUBLISH_TIMEOUT_MS 20
+/* Publishes that fail for this long in a row (ms) end the session, like two pings without an answer: one slow confirmation of a loaded agent is not a lost agent. */
+#define OAMR_UROS_PUBLISH_STALL_MS 5000u
 #define OAMR_UROS_TX_RING_BYTES 2048u
 #define OAMR_UROS_WRITE_TIMEOUT_MS 200u
 

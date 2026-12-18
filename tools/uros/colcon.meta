@@ -42,7 +42,7 @@
             "cmake-args": [
                 "-DRMW_UXRCE_MAX_NODES=1",
                 "-DRMW_UXRCE_MAX_PUBLISHERS=2",
-                "-DRMW_UXRCE_MAX_SUBSCRIPTIONS=3",
+                "-DRMW_UXRCE_MAX_SUBSCRIPTIONS=4",
                 "-DRMW_UXRCE_MAX_SERVICES=1",
                 "-DRMW_UXRCE_MAX_CLIENTS=1",
                 "-DRMW_UXRCE_MAX_HISTORY=4",

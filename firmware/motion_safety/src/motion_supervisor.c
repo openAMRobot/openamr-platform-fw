@@ -64,8 +64,37 @@ const char *oamr_stop_cause_name(oamr_stop_cause_t cause)
         return "bus";
     case OAMR_STOP_ENABLE_FAILED:
         return "enable_failed";
+    case OAMR_STOP_PERMIT_DENIED:
+        return "permit_denied";
+    case OAMR_STOP_BATTERY:
+        return "battery";
     default:
         return "unknown";
+    }
+}
+
+/* The one table of the stop types (docs/hardware/stm32h723/zlac-motion-path.md section 5). */
+oamr_stop_type_t oamr_stop_type(oamr_stop_cause_t cause)
+{
+    switch (cause) {
+    case OAMR_STOP_CMD_VEL_STALE:
+    case OAMR_STOP_HOST_HEARTBEAT:
+    case OAMR_STOP_PERMIT_DENIED:
+    case OAMR_STOP_BATTERY:
+        return OAMR_STOP_TYPE_QUICK_STOP;
+    case OAMR_STOP_Y32:
+    case OAMR_STOP_ZLAC_HEARTBEAT:
+    case OAMR_STOP_DRIVE_FAULT:
+    case OAMR_STOP_READBACK:
+    case OAMR_STOP_FEEDBACK:
+    case OAMR_STOP_BUS:
+    case OAMR_STOP_ENABLE_FAILED:
+        return OAMR_STOP_TYPE_DISABLE_VOLTAGE;
+    case OAMR_STOP_NONE:
+    case OAMR_STOP_BOOT:
+    case OAMR_STOP_COUNT:
+    default:
+        return OAMR_STOP_TYPE_NONE;
     }
 }
 
@@ -84,7 +113,7 @@ void oamr_motion_init(oamr_motion_t *m, const oamr_motion_config_t *cfg, const o
 
 bool oamr_motion_permit(const oamr_motion_t *m)
 {
-    return m != NULL && (m->state == OAMR_MOTION_ENABLED || m->state == OAMR_MOTION_STOPPING);
+    return m != NULL && m->state == OAMR_MOTION_ENABLED; /* in a quick stop the drive brakes at its own deceleration: only zero targets go out */
 }
 
 bool oamr_motion_force_zero_command(const oamr_motion_t *m)
@@ -119,7 +148,7 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
     if (m->ops.send_controlword != NULL && m->ops.send_controlword(m->ops.ctx, cw)) {
         m->last_cw = cw;
         m->controlwords_sent += 1u;
-        if (m->first_frame_us == 0u && m->state == OAMR_MOTION_DISABLING) {
+        if (m->first_frame_us == 0u && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
             m->first_frame_us = now_us;
         }
         return true;
@@ -130,16 +159,26 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 /* Start the disable: the controlword first, the zero targets at once after it. */
 static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_us)
 {
+    const bool was_stopping = (m->state == OAMR_MOTION_STOPPING);
+
     if (m->state == OAMR_MOTION_DISABLING) {
         return;
     }
-    if (m->state != OAMR_MOTION_STOPPING) {
-        m->stop_us = now_us; /* a controlled stop keeps the time its cause was seen */
+    if (!was_stopping) {
+        m->stop_us = now_us; /* a quick stop keeps the time its cause was seen, and the time of its first frame */
         m->cause = cause;
+        m->stop_type = oamr_stop_type(cause);
+        if (m->state == OAMR_MOTION_ENABLING) {
+            m->stop_type = OAMR_STOP_TYPE_DISABLE_VOLTAGE; /* nothing is moving: no quick stop before "operation enabled" */
+        }
+    } else if (oamr_stop_type(cause) == OAMR_STOP_TYPE_DISABLE_VOLTAGE) {
+        m->stop_type = OAMR_STOP_TYPE_DISABLE_VOLTAGE; /* an immediate cause during a quick stop wins */
     }
-    
+    m->qs_pending = false;
     m->state = OAMR_MOTION_DISABLING;
-    m->first_frame_us = 0u;
+    if (!was_stopping) {
+        m->first_frame_us = 0u;
+    }
     m->disable_attempts = 0u;
     m->disable_pending = true;
     m->step = 0u;
@@ -157,6 +196,9 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
 static void count_stop(oamr_motion_t *m, oamr_stop_cause_t cause)
 {
     m->cause = cause;
+    if (cause == OAMR_STOP_DRIVE_FAULT) {
+        m->fault_latched = true; /* only a fault reset request clears it, never an enable */
+    }
     m->stops[(unsigned)cause < (unsigned)OAMR_STOP_COUNT ? (unsigned)cause : 0u] += 1u;
 }
 
@@ -184,6 +226,24 @@ static oamr_stop_cause_t immediate_cause(const oamr_motion_t *m, const oamr_moti
     }
     if (m->pending != OAMR_STOP_NONE) {
         return m->pending;
+    }
+    return OAMR_STOP_NONE;
+}
+
+/* The causes that stop an enabled drive with a quick stop (oamr_stop_type), in the order of priority; OAMR_STOP_NONE when there is none. */
+static oamr_stop_cause_t controlled_cause(const oamr_motion_inputs_t *in)
+{
+    if (!in->host_alive) {
+        return OAMR_STOP_HOST_HEARTBEAT;
+    }
+    if (!in->cmd_fresh) {
+        return OAMR_STOP_CMD_VEL_STALE;
+    }
+    if (in->permit_denied) {
+        return OAMR_STOP_PERMIT_DENIED;
+    }
+    if (in->battery_inhibit) {
+        return OAMR_STOP_BATTERY;
     }
     return OAMR_STOP_NONE;
 }
@@ -228,6 +288,15 @@ static uint32_t reject_reasons(const oamr_motion_t *m, const oamr_motion_inputs_
     if (!in->bus_ok) {
         r |= OAMR_REJECT_BUS;
     }
+    if (m->fault_latched || m->fr_pending) {
+        r |= OAMR_REJECT_FAULT_LATCHED;
+    }
+    if (in->battery_inhibit) {
+        r |= OAMR_REJECT_BATTERY;
+    }
+    if (in->permit_denied) {
+        r |= OAMR_REJECT_PERMIT;
+    }
     return r;
 }
 
@@ -259,6 +328,114 @@ static void tick_enabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     if (in->now_us - m->step_us >= m->cfg.enable_step_timeout_us) {
         count_stop(m, OAMR_STOP_ENABLE_FAILED);
         go_disable(m, OAMR_STOP_ENABLE_FAILED, in->now_us);
+    }
+}
+
+/* The first frame of a quick stop: the controlword and, at once, the zero targets. */
+static void begin_quick_stop(oamr_motion_t *m, uint64_t now_us)
+{
+    m->qs_pending = true;
+    m->qs_attempts = 0u;
+    if (send_cw(m, OAMR_CW_QUICK_STOP, now_us)) {
+        m->qs_pending = false;
+        m->qs_sent_us = now_us;
+        m->qs_attempts = 1u;
+        m->quick_stops_sent += 1u;
+    }
+    if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
+        m->first_frame_us = now_us;
+    }
+}
+
+static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    oamr_cia402_t st = OAMR_CIA402_UNKNOWN;
+
+    if (in->statusword_valid) {
+        st = oamr_cia402_decode(in->statusword);
+    }
+    /* The command that did not go out, or that the drive did not follow (no "quick stop active" yet), is sent again. */
+    if (m->qs_pending || (st == OAMR_CIA402_OPERATION_ENABLED && in->now_us - m->qs_sent_us >= m->cfg.disable_retry_us)) {
+        const bool again = !m->qs_pending;
+
+        if (send_cw(m, OAMR_CW_QUICK_STOP, in->now_us)) {
+            if (again) {
+                m->quick_stops_repeated += 1u;
+            } else {
+                m->quick_stops_sent += 1u;
+            }
+            m->qs_pending = false;
+            m->qs_sent_us = in->now_us;
+            m->qs_attempts += 1u;
+        }
+        if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
+            m->first_frame_us = in->now_us;
+        }
+    }
+    if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
+        m->state = OAMR_MOTION_DISABLED; /* the drive finished the quick stop by itself (its option code 605Ah) */
+        return;
+    }
+    if ((in->wheels_stopped && !m->qs_pending) || in->now_us - m->stop_us >= m->cfg.ramp_max_us) {
+        go_disable(m, m->cause, in->now_us); /* transition 12: quick stop active to switch on disabled */
+    }
+}
+
+/* A fault reset request (a change of fault_reset_seq) in DISABLED. It never enables and never takes the place of an enable request. */
+static void fault_reset_request(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    uint32_t r = 0u;
+    oamr_cia402_t st = OAMR_CIA402_UNKNOWN;
+
+    m->fault_reset_requests += 1u;
+    if (m->fr_pending) {
+        m->fault_resets_ignored += 1u;
+        return;
+    }
+    if (!in->bus_ok) {
+        r |= OAMR_REJECT_BUS;
+    }
+    if (!in->zlac_hb_alive) {
+        r |= OAMR_REJECT_ZLAC_HEARTBEAT;
+    }
+    if (!in->statusword_valid) {
+        r |= OAMR_REJECT_DRIVE_STATE;
+    } else {
+        st = oamr_cia402_decode(in->statusword);
+    }
+    if (r != 0u) {
+        m->last_fault_reset_reject = r;
+        m->fault_resets_refused += 1u;
+        return;
+    }
+    if (st == OAMR_CIA402_FAULT) {
+        if (send_cw(m, OAMR_CW_FAULT_RESET, in->now_us)) {
+            m->fr_pending = true;
+            m->fr_us = in->now_us;
+        } else {
+            m->last_fault_reset_reject = OAMR_REJECT_BUS; /* the controller did not take the frame: ask again */
+            m->fault_resets_refused += 1u;
+        }
+    } else if (st == OAMR_CIA402_SWITCH_ON_DISABLED && m->fault_latched) {
+        m->fault_latched = false; /* the drive recovered by itself (a power cycle): the latch is the supervisor's own memory */
+        m->fault_resets_done += 1u;
+    } else {
+        m->fault_resets_ignored += 1u; /* nothing to reset in this state */
+    }
+}
+
+static void fault_reset_progress(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    if (!m->fr_pending) {
+        return;
+    }
+    if (in->statusword_valid && oamr_cia402_decode(in->statusword) == OAMR_CIA402_SWITCH_ON_DISABLED) {
+        m->fr_pending = false;
+        m->fault_latched = false;
+        m->fault_resets_done += 1u;
+    } else if (in->now_us - m->fr_us >= m->cfg.enable_step_timeout_us) {
+        m->fr_pending = false;
+        m->fault_resets_failed += 1u; /* the fault stays latched */
     }
 }
 
@@ -297,6 +474,13 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     switch (m->state) {
     case OAMR_MOTION_DISABLED:
         m->pending = OAMR_STOP_NONE;
+        if (in->statusword_valid && oamr_cia402_decode(in->statusword) == OAMR_CIA402_FAULT) {
+            m->fault_latched = true; /* the drive faulted by itself while disabled */
+        }
+        if (in->fault_reset_edge) {
+            fault_reset_request(m, in);
+        }
+        fault_reset_progress(m, in);
         if (in->enable_edge) {
             const uint32_t r = reject_reasons(m, in);
             m->last_reject = r;
@@ -314,6 +498,10 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         }
         return;
     case OAMR_MOTION_DISABLING:
+        if (in->fault_reset_edge) {
+            m->fault_reset_requests += 1u;
+            m->fault_resets_ignored += 1u;
+        }
         if (in->enable_edge) {
             m->last_reject = OAMR_REJECT_STOP_UNCONFIRMED;
             m->enables_rejected += 1u;
@@ -332,6 +520,10 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         m->enables_ignored += 1u;
         m->last_reject = OAMR_REJECT_NOT_DISABLED;
     }
+    if (in->fault_reset_edge) {
+        m->fault_reset_requests += 1u;
+        m->fault_resets_ignored += 1u; /* only a disabled supervisor takes a fault reset */
+    }
     cause = immediate_cause(m, in);
     if (cause == OAMR_STOP_NONE && m->state == OAMR_MOTION_ENABLED && in->statusword_valid &&
         oamr_cia402_decode(in->statusword) != OAMR_CIA402_OPERATION_ENABLED) {
@@ -344,26 +536,29 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         return;
     }
     if (m->state == OAMR_MOTION_ENABLING) {
-        if (!in->host_alive || !in->cmd_fresh) {
-            const oamr_stop_cause_t c = !in->host_alive ? OAMR_STOP_HOST_HEARTBEAT : OAMR_STOP_CMD_VEL_STALE;
+        const oamr_stop_cause_t c = controlled_cause(in);
+
+        if (c != OAMR_STOP_NONE) {
             count_stop(m, c);
-            go_disable(m, c, in->now_us); /* nothing moves yet: no ramp */
+            go_disable(m, c, in->now_us); /* nothing moves yet: no quick stop */
             return;
         }
         tick_enabling(m, in);
         return;
     }
     if (m->state == OAMR_MOTION_ENABLED) {
-        if (!in->host_alive || !in->cmd_fresh) {
-            const oamr_stop_cause_t c = !in->host_alive ? OAMR_STOP_HOST_HEARTBEAT : OAMR_STOP_CMD_VEL_STALE;
+        const oamr_stop_cause_t c = controlled_cause(in);
+
+        if (c != OAMR_STOP_NONE) {
             count_stop(m, c);
             m->state = OAMR_MOTION_STOPPING;
             m->stop_us = in->now_us;
+            m->stop_type = oamr_stop_type(c);
+            m->first_frame_us = 0u;
+            begin_quick_stop(m, in->now_us); /* the first frame: the quick-stop controlword (transition 11) */
         }
         return;
     }
-    /* STOPPING: the ramp to zero; a cause above has already sent the state to DISABLING. */
-    if (in->wheels_stopped || in->now_us - m->stop_us >= m->cfg.ramp_max_us) {
-        go_disable(m, m->cause, in->now_us);
-    }
+    /* STOPPING: the drive brakes at its own quick-stop deceleration; a cause above has already sent the state to DISABLING. */
+    tick_stopping(m, in);
 }

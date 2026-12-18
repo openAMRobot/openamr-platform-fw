@@ -722,7 +722,7 @@ static void test_the_frame_guard(void) {
 #undef CLS
 }
 
-static void test_the_controlword_sender_sends_four_values_only(void) {
+static void test_the_controlword_sender_sends_six_values_only(void) {
   oamr_co_frame_t f;
   uint16_t cw;
   uint16_t allowed = 0u;
@@ -730,14 +730,19 @@ static void test_the_controlword_sender_sends_four_values_only(void) {
   for (cw = 0u; cw < 0x1000u; ++cw) {
     if (board_drive_controlword_allowed(cw)) {
       allowed++;
-      CHECK(cw == 0x0000u || cw == 0x0006u || cw == 0x0007u || cw == 0x000Fu);
+      CHECK(cw == 0x0000u || cw == 0x0002u || cw == 0x0006u || cw == 0x0007u || cw == 0x000Fu || cw == 0x0080u);
     }
   }
-  CHECK(allowed == 4u);
-  CHECK(!board_drive_controlword_allowed(0x0080u)); /* fault reset */
-  CHECK(!board_drive_controlword_allowed(0x0002u)); /* quick stop */
+  /* Owner, 18 Dec: the quick stop (controlled causes) and the fault reset (its own request) joined the four values of the enable and the disable. */
+  CHECK(allowed == 6u);
+  CHECK(board_drive_controlword_allowed(0x0080u)); /* fault reset */
+  CHECK(board_drive_controlword_allowed(0x0002u)); /* quick stop */
+  CHECK(!board_drive_controlword_allowed(0x0001u) && !board_drive_controlword_allowed(0x0003u) && !board_drive_controlword_allowed(0x000Eu));
+  CHECK(!board_drive_controlword_allowed(0x0100u) && !board_drive_controlword_allowed(0x0081u) && !board_drive_controlword_allowed(0x008Fu));
   CHECK(!board_drive_controlword_allowed(0xFFFFu));
-  CHECK(!board_drive_controlword_frame(&f, NODE, 0x0080u));
+  CHECK(board_drive_controlword_frame(&f, NODE, 0x0080u) && f.data[4] == 0x80u && f.data[5] == 0x00u);
+  CHECK(board_drive_controlword_frame(&f, NODE, 0x0002u) && f.data[4] == 0x02u);
+  CHECK(!board_drive_controlword_frame(&f, NODE, 0x0001u));
   CHECK(!board_drive_controlword_frame(NULL, NODE, 0x0006u));
   CHECK(board_drive_controlword_frame(&f, NODE, 0x000Fu));
   CHECK(f.id == 0x600u + NODE && f.dlc == 8u && !f.extended);
@@ -798,7 +803,7 @@ int main(void) {
   RUN(test_a_lost_reply_is_recovered_by_a_retry);
   RUN(test_three_lost_replies_are_a_fault);
   RUN(test_the_frame_guard);
-  RUN(test_the_controlword_sender_sends_four_values_only);
+  RUN(test_the_controlword_sender_sends_six_values_only);
   RUN(test_the_parameters_are_the_named_ones);
   return TEST_END();
 }

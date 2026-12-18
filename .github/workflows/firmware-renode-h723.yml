@@ -1,7 +1,7 @@
 name: Firmware STM32H723 Renode boot tests
 
 # Builds the Release ELF of the STM32H723 base controller (both clock sources) with the Arm GNU Toolchain
-# 13.2.rel1 tarball, runs the Robot boot tests (tests/renode/robot) on that exact ELF in Renode 1.17.1 with
+# 13.2.rel1 tarball, runs the Robot tests (tests/renode/robot: the boot suite and the BMS and FW-6 suite) on that exact ELF in Renode 1.17.1 with
 # antmicro's renode-test-action, and uploads the Robot report and log, the ELF and its SHA-256. The firmware
 # has no Renode-specific code or flag: the ELF that Renode runs is the ELF that is flashed.
 # What the tests prove and what they do not: docs/guides/renode-h723.md.
@@ -93,11 +93,14 @@ jobs:
 
       # This image also takes non-default ZLAC settings (the CMake cache variables of Config/oamr_drive_config.h), so that the
       # boot-record test proves that a build setting reaches the image: 2000h 200 ms, regen thresholds 300 and 295 (0.1 V).
-      # The numbers are test values inside the allowed ranges, not recommendations.
-      - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud, non-default ZLAC settings)
+      # It takes non-default BMS and FW-6 settings too (Config/oamr_bms_config.h): board number 2, a 500 ms poll period, 4 stale
+      # periods, an FW-6 threshold of 23000 mV, a recovery band of 600 mV and the Life-counter rule switched on (it is off by default). The numbers are test values inside the allowed
+      # ranges, not recommendations.
+      - name: Build Release-Robot-921600 (micro-ROS on UART9 at 921600 baud, non-default ZLAC, BMS and FW-6 settings)
         working-directory: boards/stm32/OpenAMRobot
         run: |
-          cmake --preset Release-Robot-921600 -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295
+          cmake --preset Release-Robot-921600 -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295 \
+            -DOAMR_BMS_BOARD_NUMBER=2 -DOAMR_BMS_POLL_PERIOD_MS=500 -DOAMR_BMS_STALE_PERIODS=4 -DOAMR_FW6_LOW_BATTERY_MV=23000 -DOAMR_FW6_HYSTERESIS_MV=600 -DOAMR_BMS_REQUIRE_LIFE_PROGRESS=1
           cmake --build --preset Release-Robot-921600
           arm-none-eabi-size build/Release-Robot-921600/OpenAMRobot.elf
 
@@ -155,7 +158,7 @@ jobs:
         uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
         with:
           renode-revision: ${{ env.RENODE_REVISION }}
-          tests-to-run: tests/renode/robot/oamr_boot.robot
+          tests-to-run: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
           artifacts-path: renode-artifacts/default/robot
 
       - name: The Robot output names the ELF that was built (Release)
@@ -182,7 +185,7 @@ jobs:
         uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
         with:
           renode-revision: ${{ env.RENODE_REVISION }}
-          tests-to-run: tests/renode/robot/oamr_boot.robot
+          tests-to-run: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
           artifacts-path: renode-artifacts/x3/robot
 
       - name: The Robot output names the ELF that was built (Release-X3)
@@ -209,7 +212,7 @@ jobs:
         uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
         with:
           renode-revision: ${{ env.RENODE_REVISION }}
-          tests-to-run: tests/renode/robot/oamr_boot.robot
+          tests-to-run: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
           artifacts-path: renode-artifacts/robot/robot
 
       - name: The Robot output names the ELF that was built (Release-Robot)
@@ -230,7 +233,7 @@ jobs:
             echo "OAMR_ZLAC_COMM_LOSS_MS=200"
             echo "OAMR_ZLAC_REGEN_3_DV=300"
             echo "OAMR_ZLAC_REGEN_4_DV=295"
-            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1 OAMR_DEPLOY_PROFILE=1"
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1 OAMR_BMS_BOARD_NUMBER=2 OAMR_BMS_POLL_PERIOD_MS=500 OAMR_BMS_STALE_PERIODS=4 OAMR_FW6_LOW_BATTERY_MV=23000 OAMR_FW6_HYSTERESIS_MV=600 OAMR_BMS_REQUIRE_LIFE_PROGRESS=1 OAMR_DEPLOY_PROFILE=1"
             echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/robot921600/board"
           } >> "$GITHUB_ENV"
 
@@ -239,7 +242,7 @@ jobs:
         uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
         with:
           renode-revision: ${{ env.RENODE_REVISION }}
-          tests-to-run: tests/renode/robot/oamr_boot.robot
+          tests-to-run: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
           artifacts-path: renode-artifacts/robot921600/robot
 
       - name: The Robot output names the ELF that was built (Release-Robot-921600)

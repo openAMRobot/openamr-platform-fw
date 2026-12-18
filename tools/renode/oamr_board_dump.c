@@ -5,11 +5,14 @@
  * built and run by tools/renode/gen_board_vars.py; not part of the firmware image.
  */
 #include "oamr_board_config.h"
+#include "board_bms.h"
+#include "oamr_bms_config.h"
 #include "oamr_board_pins.h"
 #include "oamr_base_config.h"
 #include "oamr_drive_config.h"
 #include "oamr_lift_config.h"
 
+#include <stddef.h>
 #include <stdio.h>
 
 int main(void)
@@ -70,6 +73,29 @@ int main(void)
     (void)printf("base_stopped_rpm_x100=%lu\n", (unsigned long)OAMR_BASE_STOPPED_RPM_X100_VALUE);
     (void)printf("base_stopped_hold_ms=%lu\n", (unsigned long)OAMR_BASE_STOPPED_HOLD_MS_VALUE);
     (void)printf("uros_tx_ring_bytes=%lu\n", (unsigned long)OAMR_UROS_TX_RING_BYTES);
+    (void)printf("bms_board_number=%lu\n", (unsigned long)OAMR_BMS_BOARD_NUMBER);
+    (void)printf("bms_poll_period_ms=%lu\n", (unsigned long)OAMR_BMS_POLL_PERIOD_MS);
+    (void)printf("bms_stale_periods=%lu\n", (unsigned long)OAMR_BMS_STALE_PERIODS);
+    (void)printf("bms_require_life=%lu\n", (unsigned long)OAMR_BMS_REQUIRE_LIFE_PROGRESS);
+    (void)printf("bms_pack_max_dv=%lu\n", (unsigned long)OAMR_BMS_PACK_MAX_DV);
+    (void)printf("bms_filter_id=%lu\n", (unsigned long)OAMR_CAN2_FILTER_ID);
+    (void)printf("bms_filter_mask=%lu\n", (unsigned long)OAMR_CAN2_FILTER_MASK);
+    (void)printf("fw6_low_battery_mv=%lu\n", (unsigned long)OAMR_FW6_LOW_BATTERY_MV);
+    (void)printf("fw6_hysteresis_mv=%lu\n", (unsigned long)OAMR_FW6_HYSTERESIS_MV);
+    (void)printf("fw6_disagree_mv=%lu\n", (unsigned long)OAMR_FW6_DISAGREE_MV);
+    (void)printf("fw6_disagree_hysteresis_mv=%lu\n", (unsigned long)OAMR_FW6_DISAGREE_HYSTERESIS_MV);
+    (void)printf("bms_record_size=%lu\n", (unsigned long)sizeof(board_bms_record_t));
+    {
+        const char *separator = "";
+
+        (void)printf("bms_record=");
+#define OAMR_X_BMS(name) \
+    (void)printf("%s%s:%lu", separator, #name, (unsigned long)offsetof(board_bms_record_t, name)); \
+    separator = ",";
+        BOARD_BMS_RECORD_FIELDS(OAMR_X_BMS)
+#undef OAMR_X_BMS
+        (void)printf("\n");
+    }
     (void)printf("hse_hz=%lu\n", (unsigned long)OAMR_HSE_HZ);
     (void)printf("hse_bypass=%lu\n", (unsigned long)OAMR_HSE_BYPASS);
     (void)printf("pll1=%lu,%lu,%lu,%lu,%lu,%lu\n", (unsigned long)OAMR_PLL1_DIVM, (unsigned long)OAMR_PLL1_DIVN,

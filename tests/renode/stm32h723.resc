@@ -27,12 +27,14 @@ include $repo/tests/renode/models/OamrCanBusMonitor.cs
 include $repo/tests/renode/models/OamrZlacModel.cs
 include $repo/tests/renode/models/OamrCtl017Model.cs
 include $repo/tests/renode/models/OamrArmFeeder.cs
+include $repo/tests/renode/models/OamrDalyModel.cs
 
 mach create "oamr-h723"
 machine LoadPlatformDescription $board
 
 # The three CAN buses of the board, each on a hub with a monitor that counts every frame any node sends
-# (FDCAN1 ZLAC8015D, FDCAN2 Daly BMS, FDCAN3 CTL-017 lift node). Only the ZLAC8015D has a device model so far (tests/renode/models/OamrZlacModel.cs).
+# (FDCAN1 ZLAC8015D, FDCAN2 Daly BMS, FDCAN3 CTL-017 lift node). The ZLAC8015D (tests/renode/models/OamrZlacModel.cs) and the Daly BMS
+# (tests/renode/models/OamrDalyModel.cs) have device models; the lift node has none.
 emulation CreateCANHub "can1hub"
 emulation CreateCANHub "can2hub"
 emulation CreateCANHub "can3hub"
@@ -44,11 +46,13 @@ emulation CreateOamrCanBusMonitor "can2mon" can2hub
 emulation CreateOamrCanBusMonitor "can3mon" can3hub
 
 # The ZLAC8015D of CAN1: a model of the drive's CANopen node (tests/renode/models/OamrZlacModel.cs), declared in the board
-# platform. FDCAN2 has no device on it. The CTL-017 lift node of CAN3 (tests/renode/models/OamrCtl017Model.cs, the contract of
-# openamr-upperbody-fw docs/ctl017_permit_contract.md) is declared in the board platform and attached here; the ArmStatus feeder
+# platform. The Daly BMS of CAN2 (tests/renode/models/OamrDalyModel.cs, board number of the firmware's header) answers only when it is
+# queried. The CTL-017 lift node of CAN3 (tests/renode/models/OamrCtl017Model.cs, the contract of openamr-upperbody-fw
+# docs/ctl017_permit_contract.md) is declared in the board platform and attached here; the ArmStatus feeder
 # (tests/renode/models/OamrArmFeeder.cs) is declared there as well and writes the ArmStatus host interface of the firmware once a test
 # starts it.
 connector Connect sysbus.zlac can1hub
+connector Connect sysbus.daly can2hub
 connector Connect sysbus.ctl017 can3hub
 
 sysbus LoadELF $elf

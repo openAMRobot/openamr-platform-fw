@@ -36,8 +36,9 @@ the controller (the Debug image has a test for it). The client never calls `boar
 | `/cmd_vel` | `geometry_msgs/Twist` | subscribed | best effort | the host's rate | each message is one command: payload, then `cmd_seq` + 1 in the host struct |
 | `/base/host_heartbeat` | `std_msgs/UInt32` | subscribed | reliable | the host's rate | **the counter** is copied into `host_hb_seq`: a value that does not change is no heartbeat |
 | `/base/enable_request` | `std_msgs/UInt32` | subscribed | reliable | on a request | **the counter** is copied into `enable_seq`: a change is one request, the same value again (at 2 Hz) is nothing |
+| `/base/fault_reset_request` | `std_msgs/UInt32` | subscribed | reliable | on a request | (18 Dec) **the counter** is copied into `fault_reset_seq`: a change is one request to reset a latched drive fault; an enable request never resets a fault and this request never enables |
 
-The names of the last two are **provisional**: the I8 firmware/host session protocol (challenge-response, epoch) is not implemented here, and the contract says its wire details live in I8.
+The names of the last three (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`) are **PROVISIONAL**, to be aligned with the C7 contract (openamrobot-interfaces #51): the I8 firmware/host session protocol (challenge-response, epoch) is not implemented here, and the contract says its wire details live in I8.
 Freshness is the local receipt time (the firmware's 64-bit clock when the message is taken from the executor); a ROS or header timestamp is never used, and `header.stamp` of the published
 messages is not set.
 
@@ -68,7 +69,7 @@ not stopped. **The proposal's messages have no field for it** ("base-stopped evi
 
 Stable from the step 2.4 push; a change needs a note in the commit message:
 
-- the host struct `board_host_if` (`oamr_host_if_t`, 20 bytes: `linear_mps`, `angular_rps`, `cmd_seq`, `host_hb_seq`, `enable_seq`) and its rules ([zlac-motion-path.md](zlac-motion-path.md) section 2);
+- the host struct `board_host_if` (`oamr_host_if_t`, 24 bytes: `linear_mps`, `angular_rps`, `cmd_seq`, `host_hb_seq`, `enable_seq` at 16, and since 18 Dec `fault_reset_seq` at 20) and its rules ([zlac-motion-path.md](zlac-motion-path.md) section 2);
 - the observations `oamr_base_obs_t` (`board_motion_obs()`): supervisor state and stop cause (`oamr_motion_state_t`, `oamr_stop_cause_t`), drive state, wheel speeds, Y32, host liveness; and `board_motion_record`
   and `board_drive_record` (symbols, word indexes in the headers);
 - the loop: `board_loop_pass()`, `board_loop_service()` (the pass without the client; the only place that refreshes the watchdog), the checks `OAMR_LOOP_CHECK_CLOCK`, `_INPUTS`, `_SENSE`
@@ -86,34 +87,34 @@ image links it only when CMake is given `OAMR_MICROROS_LIB_DIR`, and without it 
 ## 6. What the tests do and do not prove
 
 They run the firmware as it is flashed (the same ELF) in Renode with a **real** micro-ROS agent (Jazzy, built from source at the commit the platform pins) on a pseudo-terminal of the UART and a ROS 2 node that subscribes the two status topics
-with the publisher's QoS and publishes the three inputs: the session is created, the topics arrive at their rates with the sequence counting by one and no gap longer than the stale limits, a /cmd_vel
+with the publisher's QoS and publishes the four inputs: the session is created, the topics arrive at their rates with the sequence counting by one and no gap longer than the stale limits, a /cmd_vel
 over ROS gives the velocity frames on CAN1, a killed and restarted agent is found again, and (Debug image) a hang of the main loop resets the controller. Renode has no bit timing, no real UART errors and
 no electrical layer; the agent runs in real time against virtual time (the test paces them); the host side is the test node, not the Jetson, and nothing proves that a Jetson with its UART header
-reaches the controller. The first power-up checklist has the items for that (33, 34 and 35).
+reaches the controller. The first power-up checklist has the items for that (41, 42 and 43).
 
 ## 7. Link load and the baud rate
 
 Measured in CI by the test "The Link Load Is Measured" (ten seconds of virtual time, both topics at their rates, /cmd_vel and the heartbeat at 20 Hz, the enable counter at 2 Hz, the agent confirming
-every reliable message), job 154714046695 of 4360238:
+every reliable message), jobs 154714046695 (4360238) and 154762152209 (1a95d3b), the two runs give the ranges:
 
 | Build baud | The controller sends | The controller receives | Of the line (10 bits a byte) |
 |---|---|---|---|
-| 115200 | 3424 B/s | 2571 B/s | **29.7 %** and 22.3 % |
-| 921600 | 3428 B/s | 2577 B/s | 3.7 % and 2.8 % |
+| 115200 | 3424 to 3852 B/s | 2571 to 4422 B/s | **29.7 to 33.4 %** and 22.3 to 38.4 % |
+| 921600 | 3428 to 3867 B/s | 2577 to 4503 B/s | 3.7 to 4.2 % and 2.8 to 4.9 % |
 
-Rates seen by the probe on the same runs: /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (longest gap 201 ms) at 115200; 10.0007 Hz (101 ms) and 5.0005 Hz (201 ms) at 921600;
+Rates seen by the probe in the run of 4360238: /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (longest gap 201 ms) at 115200; 10.0007 Hz (101 ms) and 5.0005 Hz (201 ms) at 921600;
 no skipped sequence number, no byte refused by the transmit ring, no write timeout. About 3.4 kB/s out is the 15 messages a second (about 230 bytes each, with the framing and the reliable-stream
 traffic) plus the heartbeats of the stream.
 
-**Decision for Evans (TODO(Evans)):** 115200 carries today's content with 70 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
+**Decided 18 Dec (owner): 115200 is the default and 921600 stays a build option until it has been tested on the real UART of the Jetson (first power-up item 41).** 115200 carries today's content with 60 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
 (up to 16 faults, 16 subsystems and 8 constraints in one message: not measured, a few hundred bytes more), a second subscribed topic or an error rate on a real cable would use that margin; 921600 gives a factor 8 and costs nothing
-in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 33). The baud rate stays a build setting
+in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 41). The baud rate stays a build setting
 (`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600, and both pass the same tests.
 
 ## 8. Open points
 
-0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is sent again with the same sequence number (a consumer sees a repeat, never a skip).
-1. The names and types of the three subscribed topics and the I8 session protocol (the proposal says its wire details live in I8).
+0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is kept and sent again before any newer one, with the same sequence number (a consumer may see a repeat, never a skip). The session ends after two pings without an answer or after 5 s of failed publishes (`OAMR_UROS_PUBLISH_STALL_MS`).
+1. The names and types of the three subscribed topics (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`, all provisional, C7 #51) and the I8 session protocol (the proposal says its wire details live in I8).
 2. The fields that PR #38 does not have: base_stopped, and the Y32 state in the aux message; a decision on a field or a separate topic for the base-stopped evidence (Decisions 1 and 8 of the proposal).
 3. The RNG for the boot identity; the reset-cause mapping (decision 6); the stale limits are the consumer's and are not enforced here.
 4. The micro-ROS agent for the robot runs on the Jetson (platform-manifest pins the source of micro_ros_agent at 7c932329); CI builds the agent from source at that same commit (tools/uros/build_ros_side.sh; the Debian package ros-jazzy-micro-ros-agent does not exist) together with micro_ros_msgs and openamr_base_msgs, and caches the result.

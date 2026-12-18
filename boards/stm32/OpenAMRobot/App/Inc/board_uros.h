@@ -51,6 +51,7 @@ typedef enum {
   BOARD_UROS_REC_LAST_ERROR = 18,       /* the last rcl return code that was not OK, negated 0 */
   BOARD_UROS_REC_LAST_STAGE = 19,       /* the stage of the creation that failed last (0 none) */
   BOARD_UROS_REC_DESTROY_ERRORS = 20,   /* entity teardowns in which a call failed */
+  BOARD_UROS_REC_FAULT_RESET_RX = 21,   /* messages received on the fault reset request topic (provisional name) */
   BOARD_UROS_REC_WORDS = 32
 } board_uros_rec_index_t;
 

@@ -23,18 +23,32 @@ extern "C" {
  *     lost, a bus failure, an enable that the drive did not follow) the supervisor is DISABLED with its cause, and only a NEW enable request,
  *     with every condition true at that time, enables again. Y32 returning to closed, a held counter, the drive recovering: none of them does.
  *
- * Stop responses (the table is in docs/hardware/stm32h723/zlac-drive-path.md):
- *   IMMEDIATE  Y32 open or unknown, ZLAC heartbeat lost, drive fault, read-back failure, feedback lost, bus failure, drive left operation enabled:
- *              the FIRST frame of the stop sequence is the controlword "disable voltage" (6040h = 0x0000, SDO download) sent in the pass in which the
- *              cause is seen; the zero-velocity RPDO follows at once; the controlword is repeated until the statusword confirms.
- *   CONTROLLED /cmd_vel stale, host heartbeat lost: the targets ramp to zero at the deceleration limit (the drive-control rate limiter, fed a zero
- *              command), then the same disable.
+ * Stop types (owner, 18 Dec; ONE table, oamr_stop_type() and docs/hardware/stm32h723/zlac-motion-path.md section 5):
+ *   QUICK STOP       the controlled causes: /cmd_vel stale, host heartbeat lost, a permit denied to the supervisor (permit_denied), the low-battery rule FW-6
+ *                    (battery_inhibit). The first frame is the CiA 402 controlword "quick stop" (6040h = 0x0002, transition 11 of the state machine,
+ *                    CiA 402 / IEC 61800-7-201); the zero-velocity RPDO follows at once; the drive brakes at its own quick-stop deceleration (6085h,
+ *                    option code 605Ah: drive settings, TODO(Evans) until read on the real drive). The supervisor then waits for the standstill
+ *                    (wheels_stopped: the shared base_stopped rule) or for the drive to leave quick stop by itself, or for ramp_max_us, and sends
+ *                    "disable voltage" (transition 12); the drive ends in "switch on disabled".
+ *   DISABLE VOLTAGE  Y32 open or unknown, ZLAC heartbeat lost (power loss), drive fault, read-back failure; and, not named by the owner, feedback lost, bus
+ *                    failure, an enable that the drive did not follow (a controlled stop needs the bus and the feedback): the FIRST frame is the controlword
+ *                    "disable voltage" (6040h = 0x0000, transition 9 or 10), sent in the pass in which the cause is seen; the zero-velocity RPDO follows at
+ *                    once; the controlword is repeated until the statusword confirms.
+ * A cause seen while the drive is not yet operation enabled (the enable sequence) is always disable voltage: nothing is moving and quick stop is a
+ * transition of "operation enabled" only. An immediate cause during a quick stop wins and sends disable voltage.
+ *
+ * Fault reset (owner, 18 Dec): an enable request NEVER resets a drive fault. A drive fault latches (fault_latched) and the enable is refused with
+ * OAMR_REJECT_FAULT_LATCHED. The fault reset is a separate, deliberate request (fault_reset_edge: a change of fault_reset_seq of the host interface):
+ * in DISABLED, with the bus and the drive's heartbeat alive, it sends the controlword 0x0080 (bit 7, transition 15: "fault" to "switch on disabled") when
+ * the statusword shows the fault state, and clears the latch when the drive shows "switch on disabled". It enables nothing; a fresh enable request follows.
  */
 
 #define OAMR_CW_DISABLE_VOLTAGE 0x0000u
+#define OAMR_CW_QUICK_STOP 0x0002u
 #define OAMR_CW_SHUTDOWN 0x0006u
 #define OAMR_CW_SWITCH_ON 0x0007u
 #define OAMR_CW_ENABLE_OPERATION 0x000Fu
+#define OAMR_CW_FAULT_RESET 0x0080u
 
 /* CiA 402 state from the statusword (CiA 402 table of state patterns, masks 0x4F and 0x6F). */
 typedef enum {
@@ -71,8 +85,19 @@ typedef enum {
     OAMR_STOP_FEEDBACK = 8,
     OAMR_STOP_BUS = 9,
     OAMR_STOP_ENABLE_FAILED = 10, /* the drive did not follow the enable sequence in time, or left it */
-    OAMR_STOP_COUNT = 11
+    OAMR_STOP_PERMIT_DENIED = 11, /* a permit input of the supervisor (permit_denied) went false while enabled */
+    OAMR_STOP_BATTERY = 12,       /* the low-battery rule FW-6 asks for an inhibit (battery_inhibit) */
+    OAMR_STOP_COUNT = 13
 } oamr_stop_cause_t;
+
+typedef enum {
+    OAMR_STOP_TYPE_NONE = 0,
+    OAMR_STOP_TYPE_QUICK_STOP = 1,
+    OAMR_STOP_TYPE_DISABLE_VOLTAGE = 2
+} oamr_stop_type_t;
+
+/* The one table: the stop type of each cause (see the header comment). NONE for OAMR_STOP_NONE and OAMR_STOP_BOOT. */
+oamr_stop_type_t oamr_stop_type(oamr_stop_cause_t cause);
 
 typedef enum {
     OAMR_Y32_STATE_UNKNOWN = 0,
@@ -94,6 +119,9 @@ typedef enum {
 #define OAMR_REJECT_BUS 0x0400u
 #define OAMR_REJECT_STOP_UNCONFIRMED 0x0800u /* the last disable is not confirmed by the drive */
 #define OAMR_REJECT_NOT_DISABLED 0x1000u     /* already enabled or enabling or stopping (the request is ignored) */
+#define OAMR_REJECT_FAULT_LATCHED 0x2000u    /* a drive fault is latched (or its reset is running): only a fault reset request clears it */
+#define OAMR_REJECT_BATTERY 0x4000u          /* the low-battery rule FW-6 inhibits motion (battery_inhibit) */
+#define OAMR_REJECT_PERMIT 0x8000u           /* a permit input of the supervisor is denied (permit_denied) */
 
 typedef struct {
     uint64_t enable_step_timeout_us; /* after each controlword: the drive has this long to show the next state */
@@ -115,6 +143,9 @@ typedef struct {
     bool host_alive;
     bool cmd_fresh;
     bool enable_edge;        /* one request this pass (consumed by the call) */
+    bool fault_reset_edge;   /* one fault reset request this pass (a change of fault_reset_seq), consumed by the call; never enables */
+    bool permit_denied;      /* a permit input of the supervisor is denied (the lift permit of Phase 3 will use it): refuses an enable, stops an enabled drive */
+    bool battery_inhibit;    /* board_bms_motion_inhibit(): FW-6 and the state of the battery; true until the battery is known */
     bool readback_match;     /* the drive path's read-back: every object read and equal */
     bool rulings_approved;
     bool zlac_hb_alive;
@@ -125,7 +156,7 @@ typedef struct {
     bool bus_ok;             /* not bus-off, no start failure, no transmit failure */
     bool config_ok;          /* geometry, limits, odometry, counts per revolution valid */
     bool drive_configured;   /* the boot configuration is finished (the drive has been started) */
-    bool wheels_stopped;     /* the targets sent have reached zero (the ramp of a controlled stop is done) */
+    bool wheels_stopped;     /* standstill from the drive's feedback: the shared base_stopped rule (both wheels below the threshold for the hold time) */
 } oamr_motion_inputs_t;
 
 typedef struct {
@@ -140,6 +171,14 @@ typedef struct {
     uint64_t stop_us;             /* when the cause was seen */
     uint64_t first_frame_us;      /* the first frame of the stop sequence that the controller accepted, 0 = none yet */
     uint64_t enabled_us;
+    bool qs_pending;              /* the quick-stop controlword was not accepted yet */
+    uint64_t qs_sent_us;
+    uint32_t qs_attempts;
+    bool fault_latched;           /* a drive fault: only a fault reset request clears it */
+    bool fr_pending;              /* the fault reset controlword is out and the drive has not shown "switch on disabled" */
+    uint64_t fr_us;
+    uint32_t last_fault_reset_reject;
+    oamr_stop_type_t stop_type;   /* the type of the last stop */
     bool disable_pending;         /* the disable controlword was not accepted yet */
     uint64_t disable_sent_us;
     uint32_t disable_attempts;
@@ -153,6 +192,13 @@ typedef struct {
     uint32_t disables_unconfirmed;  /* disable controlwords repeated because the drive had not confirmed */
     uint32_t cw_acks;
     uint32_t cw_aborts;
+    uint32_t quick_stops_sent;
+    uint32_t quick_stops_repeated;
+    uint32_t fault_reset_requests;
+    uint32_t fault_resets_done;
+    uint32_t fault_resets_refused;
+    uint32_t fault_resets_ignored;
+    uint32_t fault_resets_failed;
 } oamr_motion_t;
 
 void oamr_motion_init(oamr_motion_t *m, const oamr_motion_config_t *cfg, const oamr_motion_ops_t *ops);
@@ -169,7 +215,7 @@ void oamr_motion_on_controlword_response(oamr_motion_t *m, bool ok);
 /* The permit of the drive-control hook: targets other than zero may be passed. */
 bool oamr_motion_permit(const oamr_motion_t *m);
 
-/* The controlled stop is running: the command is zero (the drive-control rate limiter ramps the targets down). */
+/* The quick stop is running: the command is zero (the drive brakes at its own deceleration; the permit is already withdrawn, only zero targets go out). */
 bool oamr_motion_force_zero_command(const oamr_motion_t *m);
 
 const char *oamr_stop_cause_name(oamr_stop_cause_t cause);

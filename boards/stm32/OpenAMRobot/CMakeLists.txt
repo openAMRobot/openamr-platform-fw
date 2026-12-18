@@ -134,6 +134,18 @@ endif()
 add_compile_definitions(OAMR_FIRMWARE_VERSION_BUILD="${OAMR_GIT_SHA}")
 oamr_optional_setting(OAMR_BRINGUP_TEST_VALUES "1: settings without a recorded value take TEST values (bench and Renode only; default 0)")
 
+# Settings of the Daly BMS on FDCAN2 and of FW-6 (Config/oamr_bms_config.h, step 2.3): empty = the default of the header, otherwise the value is
+# passed to the compiler as NAME_BUILD and range-checked there (#error) as well. The FW-6 threshold is 22400 mV (22.4 V) or higher.
+oamr_optional_setting(OAMR_BMS_BOARD_NUMBER "Board number of the Daly BMS, 1 to 127 (default 1)")
+oamr_optional_setting(OAMR_BMS_POLL_PERIOD_MS "Period of the BMS query in ms, 100 to 10000 (default 1000; the sheet shows 2000)")
+oamr_optional_setting(OAMR_BMS_STALE_PERIODS "Poll periods without a sign of life before the BMS is stale, 1 to 10 (default 3)")
+oamr_optional_setting(OAMR_FW6_LOW_BATTERY_MV "FW-6 low-battery threshold in mV, 22400 or higher (default 22400)")
+oamr_optional_setting(OAMR_FW6_HYSTERESIS_MV "FW-6 recovery band in mV above the threshold, 0 to 5000 (default 500)")
+oamr_optional_setting(OAMR_BMS_REQUIRE_LIFE_PROGRESS "1: a Life counter that does not roll is no sign of life (default 0: rule off until checked on the real Daly)")
+if(NOT "${OAMR_FW6_LOW_BATTERY_MV}" STREQUAL "" AND OAMR_FW6_LOW_BATTERY_MV LESS 22400)
+    message(FATAL_ERROR "OAMR_FW6_LOW_BATTERY_MV must be 22400 (22.4 V) or higher, not ${OAMR_FW6_LOW_BATTERY_MV}")
+endif()
+
 # The lift permit, the CTL-017 link on FDCAN3 and the base motion interlock (lane H, Phase 3): the named settings of Config/oamr_lift_config.h. Empty =
 # the default of the header; a value is passed to the compiler as NAME_BUILD and range-checked there (#error). Defaults and reasons are in the header
 # and in docs/safety/h723-lift-permit.md.
@@ -194,8 +206,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/board_base_status.c
     App/Src/board_boot.c
+    App/Src/board_bms.c
     App/Src/board_can.c
     App/Src/board_can3.c
+    App/Src/board_can2.c
     App/Src/board_clock.c
     App/Src/board_debug.c
     App/Src/board_drive.c
@@ -213,6 +227,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_average.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/battery_fw6.c
+    ${OAMR_REPO_ROOT}/firmware/bms_daly/src/bms_daly.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
@@ -250,7 +266,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_can.c App/Src/board_can3.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
+    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_can3.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
     App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_lift.c App/Src/board_loop.c App/Src/board_motion.c
     App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
@@ -263,6 +279,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/common/include
     ${OAMR_REPO_ROOT}/firmware/timebase/include
     ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
+    ${OAMR_REPO_ROOT}/firmware/bms_daly/include
     ${OAMR_REPO_ROOT}/firmware/safety_io/include
     ${OAMR_REPO_ROOT}/firmware/transport/include
     ${OAMR_REPO_ROOT}/firmware/canopen/include

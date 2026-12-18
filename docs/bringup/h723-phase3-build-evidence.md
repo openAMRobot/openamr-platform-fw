@@ -112,7 +112,7 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 | `tests/renode/robot/oamr_boot.robot` | the feeder started in `Create Board`; the two checks that FDCAN3 is silent now say that it carries only the lift link's frames (and no lift command); a tolerance of the 4 transmit FIFO elements in the frame count | the interlock needs fresh arms for the base to move; FDCAN3 is started |
 | `tests/renode/models/OamrCanBusMonitor.cs`, `stm32h723.resc`, `tools/renode/gen_board_vars.py`, `oamr_board_dump.c`, `test_gen_board_vars.py` | the per-identifier count, the node and the feeder declared and attached, the lift numbers | |
 | `.github/workflows/firmware-renode-h723.yml` | OAMR_DEPLOY_PROFILE in the build definitions; the lift suite on the Release image and on a Bench-NoArms image; the bench refusal step | |
-| docs | the Renode guide, the CubeMX checklist (section 8), the first power-up checklist (rows 36 to 38) | |
+| docs | the Renode guide, the CubeMX checklist (section 9), the first power-up checklist (rows 48 to 50) | |
 
 ## CI (PR #99, head 791adc9: the last commit with a change of firmware or test; the head of this document adds a merge of phase 2 documents and CI changes)
 
@@ -130,4 +130,4 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 
 ## What is not proven
 
-The model of CTL-017 is made from the contract documents, not from CTL-017's code or a measurement. Renode has no CAN bit timing, arbitration or error counters, so the real period, the withdrawal latency on the bus and the bus load are first power-up items (rows 36 to 38 of the checklist). The wheel feedback is a model of the drive; the ArmStatus schema is a placeholder; the thresholds are decisions or TODO(Evans) settings, not validated values. The boot identity of the permit frame is the low 16 bits of the boot_id of step 2.4, which repeats by chance (design document, section 7). No safety integrity claim is made: the hardwired stop chain does not depend on any of this.
+The model of CTL-017 is made from the contract documents, not from CTL-017's code or a measurement. Renode has no CAN bit timing, arbitration or error counters, so the real period, the withdrawal latency on the bus and the bus load are first power-up items (rows 48 to 50 of the checklist). The wheel feedback is a model of the drive; the ArmStatus schema is a placeholder; the thresholds are decisions or TODO(Evans) settings, not validated values. The boot identity of the permit frame is the low 16 bits of the boot_id of step 2.4, which repeats by chance (design document, section 7). No safety integrity claim is made: the hardwired stop chain does not depend on any of this.

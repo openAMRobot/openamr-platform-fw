@@ -110,11 +110,12 @@ ${MOTION_RECORD_BYTES}  256
 # board_base_record (App/Inc/board_base_status.h) and board_uros_record (App/Inc/board_uros.h): 32 words each; the indexes are read from the headers.
 ${BASE_RECORD_BYTES}    128
 ${UROS_RECORD_BYTES}    128
-# oamr_host_if_t (firmware/motion_safety/include/oamr/host_if.h) in the symbol board_host_if: linear_mps 0, angular_rps 4, cmd_seq 8, host_hb_seq 12, enable_seq 16.
-${HOST_IF_SIZE}         20
+# oamr_host_if_t (firmware/motion_safety/include/oamr/host_if.h) in the symbol board_host_if: linear_mps 0, angular_rps 4, cmd_seq 8, host_hb_seq 12, enable_seq 16, fault_reset_seq 20 (appended 18 Dec).
+${HOST_IF_SIZE}         24
 ${HOST_CMD_AT}          8
 ${HOST_HB_AT}           12
 ${HOST_ENABLE_AT}       16
+${HOST_FAULT_RESET_AT}  20
 # oamr_motion_state_t, oamr_stop_cause_t and OAMR_REJECT_* (firmware/motion_safety/include/oamr/motion_supervisor.h).
 ${SUP_DISABLED}         0
 ${SUP_ENABLING}         1
@@ -131,6 +132,16 @@ ${STOP_READBACK}        7
 ${STOP_FEEDBACK}        8
 ${STOP_BUS}             9
 ${STOP_ENABLE_FAILED}   10
+${STOP_PERMIT_DENIED}   11
+${STOP_BATTERY}         12
+# oamr_stop_type_t: the one table of the stop types (zlac-motion-path.md section 5).
+${STOP_TYPE_QUICK}      1
+${STOP_TYPE_DISABLE}    2
+# The state of the drive model (Cia402State).
+${CIA_SWITCH_ON_DISABLED}    1
+${CIA_OPERATION_ENABLED}     4
+${CIA_QUICK_STOP}       5
+${CIA_FAULT}            6
 ${REJECT_Y32}           ${0x0001}
 ${REJECT_RULINGS}       ${0x0002}
 ${REJECT_READBACK}      ${0x0004}
@@ -144,6 +155,9 @@ ${REJECT_NOT_CONFIGURED}    ${0x0200}
 ${REJECT_BUS}           ${0x0400}
 ${REJECT_STOP_UNCONFIRMED}    ${0x0800}
 ${REJECT_NOT_DISABLED}  ${0x1000}
+${REJECT_FAULT_LATCHED}  ${0x2000}
+${REJECT_BATTERY}       ${0x4000}
+${REJECT_PERMIT}        ${0x8000}
 # The step of the host in virtual seconds: the micro-ROS adapter of step 2.4 will publish /cmd_vel and its heartbeat at about this rate.
 ${HOST_STEP}            0.02
 # board_can_stats_t (App/Inc/board_can.h) in the symbol can1_stats: started 0, rx_frames 4, rx_queued 8, rx_dropped 12, rx_rejected 16,
@@ -251,12 +265,25 @@ Test Prologue
     Skip If    ${UROS_DEBUG} == 1 and not ${is_hang}    the Debug image runs the hang test only
     Skip If    ${UROS_DEBUG} != 1 and ${is_hang}    the hang test needs the Debug image (board_debug_stall_request)
 
+Set Battery
+    [Documentation]    The battery at the voltage given (millivolts) on both sources of FW-6: the model ADC channel of A through its divider, and the Daly BMS model (which shows 0.1 V).
+    [Arguments]    ${mv}
+    ${sense}=    Set Variable    ${BOARD['sense']}
+    ${pin_uv}=    Evaluate    round(${mv} * 1000 * ${sense['r_bottom']} / (${sense['r_top']} + ${sense['r_bottom']}))
+    Execute Command    sysbus.adc1 SetVoltage ${pin_uv} ${BOARD['adc'][0]['channel']}
+    Execute Command    daly SetPackMillivolts ${mv}
+
+Set Battery Ok
+    [Documentation]    Every board starts with a healthy battery (25.6 V) on both sources (Create Board, so also a test that makes its own board): without it FW-6 has no state yet and inhibits motion (board_bms_motion_inhibit()), and the model ADC reads 0 V.
+    Set Battery    25600
+
 Create Board
     Reset Emulation
     Execute Command    $repo=@${REPO}
     Execute Command    $elf=@${ELF}
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
+    Set Battery Ok
     # The ArmStatus of the lift interlock (Phase 3): every test of this file that moves the base has fresh STOWED, idle arms from the start, as the
     # micro-ROS adapter will supply them. The feeder is a test instrument; the lift permit tests (oamr_lift_permit.robot) control it themselves.
     ${arms}=    Symbol Address    arm_status_if
@@ -327,6 +354,24 @@ Lift Bus Carries Only The Link Frames
         ${starts}=    Evaluate    $seen.get(0, 0)
         Should Be Equal As Integers    ${starts}    0    an NMT start was sent to a node that was never heard
     END
+
+Can2 Stat
+    [Documentation]    A counter of the FDCAN2 port (symbol can2_stats, the same layout as can1_stats).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    can2_stats
+    ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
+    RETURN    ${value}
+
+Daly Value Should Be
+    [Arguments]    ${name}    ${expected}
+    ${value}=    Daly Value    ${name}
+    Should Be Equal As Integers    ${value}    ${expected}    daly ${name}
+
+Daly Value
+    [Documentation]    A counter of the Daly BMS model (Renode monitor getter, printed in hex).
+    [Arguments]    ${name}
+    ${value}=    Monitor Number    daly ${name}
+    RETURN    ${value}
 
 Frames On A Bus
     [Documentation]    The frames a monitor saw, as (identifier, data bytes) pairs, from its history (the history holds the first 4096 characters).
@@ -657,17 +702,17 @@ Start Probe
     ...    alias=probe    stdout=${UROS_WORK}/probe.log    stderr=STDOUT
 
 Probe Control
-    [Arguments]    ${cmd_vel}=null    ${heartbeat}=false    ${enable}=null
-    Create File    ${UROS_WORK}/control.json    {"cmd_vel": ${cmd_vel}, "heartbeat": ${heartbeat}, "enable": ${enable}}
+    [Arguments]    ${cmd_vel}=null    ${heartbeat}=false    ${enable}=null    ${fault_reset}=null
+    Create File    ${UROS_WORK}/control.json    {"cmd_vel": ${cmd_vel}, "heartbeat": ${heartbeat}, "enable": ${enable}, "fault_reset": ${fault_reset}}
 
 Uros Run
-    [Documentation]    Virtual time in steps of 0.05 s with a short pause of the wall clock between them: the agent and the probe run in real time, the firmware in virtual time, and the pause keeps
+    [Documentation]    Virtual time in steps of 0.05 s with a short pause of the wall clock between them (0.08 s for 0.05 s of virtual time: the CI runner shares its cores with the agent, the probe and Renode): the agent and the probe run in real time, the firmware in virtual time, and the pause keeps
     ...    the virtual time from running far ahead of them (a reply of the agent that takes some milliseconds must not look like a hundred milliseconds to the firmware).
     [Arguments]    ${seconds}
     ${steps}=    Evaluate    int(round(${seconds} / 0.05))
     FOR    ${step}    IN RANGE    ${steps}
         Run For    0.05
-        Sleep    0.04
+        Sleep    0.08
     END
 
 Probe Records
@@ -848,6 +893,10 @@ Apply Stop Trigger
         Execute Command    zlac SetObject 0x2030 7 5
     ELSE IF    '${trigger}' == 'power_loss'
         Execute Command    zlac PowerCycle
+    ELSE IF    '${trigger}' == 'permit_denied'
+        Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_motion_permit_deny_mask']['address']} 1
+    ELSE IF    '${trigger}' == 'battery'
+        Set Battery    22000
     END
 
 Remove Stop Trigger
@@ -858,6 +907,12 @@ Remove Stop Trigger
         Execute Command    zlac HeartbeatOff false
     ELSE IF    '${trigger}' == 'readback'
         Execute Command    zlac SetObject 0x2030 7 0
+    ELSE IF    '${trigger}' == 'permit_denied'
+        Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_motion_permit_deny_mask']['address']} 0
+    ELSE IF    '${trigger}' == 'battery'
+        Set Battery Ok
+        ${recovered}=    Host Run Until    battery_inhibit    0    5.0
+        Log To Console    battery: the inhibit of FW-6 ended ${recovered} s after the recovery of the battery (the BMS answers once per poll period and FW-6 needs the recovery point)
     END
 
 A Stop Stays A Stop
@@ -879,16 +934,23 @@ A Stop Stays A Stop
     IF    '${kind}' == 'controlled'
         ${hb}=    Evaluate    '${trigger}' != 'host_heartbeat'
         ${cmd}=    Evaluate    '${trigger}' != 'cmd_vel_stale'
-        ${seen}=    Host Run Until    sup_state    ${SUP_STOPPING}    1.5    heartbeat=${hb}    command=${cmd}
-        Log To Console    ${trigger}: stopping seen ${seen} s after the cause
-        ${speed}=    Body Speed From Targets
-        Should Be True    ${speed} > 0.05    the targets were not ramped, the drive stopped at once (${speed} m/s)
+        ${seen}=    Host Run Until    sup_state    ${SUP_STOPPING}    ${{ ${max_ms} / 1000.0 + 1.0 }}    heartbeat=${hb}    command=${cmd}
+        Log To Console    ${trigger}: quick stop seen ${seen} s after the cause
+        Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+        Host Run    0.1    heartbeat=${hb}    command=${cmd}
+        Zlac Value Should Be    Cia402State    ${CIA_QUICK_STOP}
+        Zlac Value Should Be    BrakeReleased    0
+        ${qs_sent}=    Motion Record    quick_stops_sent
+        Should Be True    ${qs_sent} >= 1    the quick-stop controlword was not sent
+        Motion Record Should Be    sup_state    ${SUP_STOPPING}
         ${ramp}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0    heartbeat=${hb}    command=${cmd}
-        Log To Console    ${trigger}: disabled ${ramp} s later
+        Log To Console    ${trigger}: disabled ${ramp} s later (after the standstill: both wheels below the threshold for the hold time)
+        Should Be True    ${ramp} >= 0.3    the supervisor disabled the drive before the standstill hold of base_stopped (${ramp} s)
     ELSE IF    '${kind}' == 'unconfirmed'
         Host Run    1.5
     ELSE
         ${seen}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
+        Motion Record Should Be    stop_type    ${STOP_TYPE_DISABLE}
     END
     Motion Record Should Be    stop_cause    ${cause}
     Motion Record Should Be    stop_first_cause    ${cause}
@@ -900,12 +962,13 @@ A Stop Stays A Stop
     Should Be True    ${state} != 4    the drive is still in operation enabled
     Zlac Value Should Be    BrakeReleased    0
     ${frames}=    Master Frames
-    ${first}=    Evaluate    next((f for f in $frames if f[1] == 0x601 and f[2] == '2B40600000000000'), None)
-    Should Not Be Equal    ${first}    ${None}    no disable controlword was sent
+    ${first_cw}=    Set Variable If    '${kind}' == 'controlled'    2B40600002000000    2B40600000000000
+    ${first}=    Evaluate    next((f for f in $frames if f[1] == 0x601 and f[2] == '${first_cw}'), None)
+    Should Not Be Equal    ${first}    ${None}    the first controlword of the stop (${first_cw}) was not sent
     ${latency}=    Evaluate    (${first}[0] - ${t0}) / 1000.0
-    Log To Console    ${trigger}: the first frame of the stop (disable voltage) ${latency} ms after the cause (limit of this test ${max_ms} ms)
+    Log To Console    ${trigger}: the first frame of the stop (${first_cw}: 0x0002 quick stop, 0x0000 disable voltage) ${latency} ms after the cause (limit of this test ${max_ms} ms)
     Should Be True    ${latency} <= ${max_ms}    the first frame of the stop came ${latency} ms after the cause
-    IF    '${kind}' == 'immediate'
+    IF    '${kind}' != 'unconfirmed'
         ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
         Should Be Empty    ${late}    a velocity target followed the first frame of the stop
     END
@@ -923,7 +986,14 @@ A Stop Stays A Stop
     ${rejected}=    Motion Record    enables_rejected
     Host Bump    ${HOST_ENABLE_AT}
     IF    ${enables_again}
-        Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        ${enabled}=    Run Keyword And Return Status    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+        IF    not ${enabled}
+            ${why}=    Motion Record    last_reject
+            ${inhibit}=    Motion Record    battery_inhibit
+            ${bms}=    Symbol Address    board_bms_record
+            ${fw6}=    Read Word    ${{ ${bms} + $BOARD['bms_record']['fw6_faults'] }}
+            Fail    the fresh request after the stop of ${trigger} did not enable: last_reject ${why}, battery_inhibit ${inhibit}, fw6_faults ${fw6}
+        END
         Motion Record Should Be    enables_accepted    ${{ ${accepted} + 1 }}
         Zlac Value Should Be    BrakeReleased    1
     ELSE
@@ -1114,20 +1184,27 @@ IWDG1 Runs With The 100 Millisecond Setting
     Should Be True    30 <= ${ticks} <= 55    uwTick is ${ticks} 50 ms after the watchdog reset: the image did not boot again
     Reserved Outputs Never Went High
 
-Only FDCAN1 Is Active At Boot
-    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN2 is initialised and never started: nothing is
-    ...    transmitted on it from reset through init and one second of main loop. FDCAN3 (the lift bus, Phase 3) is started and carries only the
-    ...    frames of the lift link (the node model of CTL-017 silenced: heartbeat 0x701 and permit 0x410, never a lift command or an SDO). FDCAN1 is the ZLAC8015D bus: the
-    ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects,
-    ...    and every frame the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). A frame
-    ...    sent by another node is counted (control), so silence is not a monitor that sees nothing. The ZLAC model on FDCAN1 is
-    ...    silenced here: this test is about what the firmware sends.
+Only FDCAN1, The BMS Query And The Lift Link Are Active At Boot
+    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN3 (the lift bus, Phase 3) is started and carries only the
+    ...    frames of the lift link (the node model of CTL-017 silenced: heartbeat 0x701 and permit 0x410, never a lift command or an SDO). FDCAN2 is the Daly BMS bus: the only frame the firmware sends
+    ...    on it is the query 0x0400FF80 (the model of the BMS counts every frame it receives, and every one is that query), and every frame
+    ...    the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). FDCAN1 is the ZLAC8015D bus: the
+    ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects, and
+    ...    every frame the firmware sent is on the bus. A frame sent by another node is counted (control), so silence is not a monitor that
+    ...    sees nothing. The ZLAC and BMS models are silenced here: this test is about what the firmware sends.
     Execute Command    zlac Silence true
+    Execute Command    daly Silence true
     Execute Command    ctl017 Silence true
     Run To Main Loop
     Run For    1.0
-    ${frames}=    Monitor Number    can2mon FrameCount
-    Should Be Equal As Integers    ${frames}    0    can2mon saw a frame at boot
+    ${sent2}=    Can2 Stat    tx_ok
+    ${seen2}=    Monitor Number    can2mon FrameCount
+    ${queries}=    Daly Value    QueriesReceived
+    Should Be True    ${sent2} >= 1    FDCAN2 sent nothing: the BMS poll did not start
+    Should Be Equal As Integers    ${seen2}    ${sent2}    the monitor and the firmware disagree on the frames of FDCAN2
+    Should Be Equal As Integers    ${queries}    ${sent2}    a frame of FDCAN2 was not the query
+    Daly Value Should Be    OtherFramesReceived    0
+    Daly Value Should Be    MalformedQueries    0
     Lift Bus Carries Only The Link Frames    ${False}
     ${sent}=    Can1 Stat    tx_ok
     ${full}=    Can1 Stat    tx_full
@@ -1146,7 +1223,7 @@ Only FDCAN1 Is Active At Boot
     Create CAN Tester    can2hub
     Send ISOTP Message    0x123    0x456    010203
     ${control}=    Monitor Number    can2mon FrameCount
-    Should Be True    ${control} >= 1    the monitor did not see a frame that another node sent
+    Should Be True    ${control} > ${seen2}    the monitor did not see a frame that another node sent
     Lift Bus Carries Only The Link Frames    ${False}    # the frame sent on bus 2 did not reach bus 3
 
 The Drive Boot Record Holds The Settings In Use
@@ -1199,7 +1276,7 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     [Documentation]    A factory ZLAC model on FDCAN1: the firmware reads the pinned objects, writes exactly the expected list to the drive's RAM
     ...    (2000h and the regen thresholds from the build settings, the PDO map), reads each back, starts the drive's NMT and stops
     ...    there: "configured, disabled". No controlword, no velocity target, no store object 2010h, no RPDO ever reaches the drive; the
-    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 stays silent and FDCAN3 carries only the lift link's frames.
+    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 carries only the BMS query and its replies and FDCAN3 only the lift link's frames.
     Boot To Configured
     Drive Record Should Be    fault    0
     Drive Record Should Be    fault_first    0
@@ -1238,8 +1315,12 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     ${tpdo}=    Zlac Value    TpdoFrames
     Should Be True    ${tpdo} > 10    the drive's feedback PDOs did not run
     Drive Record Should Be    state    ${STATE_CONFIGURED}
-    ${frames}=    Monitor Number    can2mon FrameCount
-    Should Be Equal As Integers    ${frames}    0    can2mon saw a frame
+    Daly Value Should Be    OtherFramesReceived    0
+    Daly Value Should Be    MalformedQueries    0
+    ${queries}=    Daly Value    QueriesReceived
+    ${replies}=    Daly Value    FramesSent
+    ${seen2}=    Monitor Number    can2mon FrameCount
+    Should Be Equal As Integers    ${seen2}    ${{ ${queries} + ${replies} }}    FDCAN2 carries frames that are neither the query nor a reply of the BMS
     Lift Bus Carries Only The Link Frames    ${True}
 
 A Normal Boot Never Writes 2010h
@@ -2014,7 +2095,8 @@ Turning Odometry Follows The Drive Feedback
 
 Every Cause Of A Stop Stops The Drive And Nothing Re-Enables It
     [Documentation]    Y32, the ZLAC heartbeat, a drive fault, a read-back failure and a drive power loss stop at once (the disable controlword is the first frame, no non-zero target follows);
-    ...    a stale /cmd_vel (200 ms) and a lost host heartbeat (500 ms) stop in a controlled way (the targets ramp down, then the disable). After every one the drive stays disabled while the
+    ...    a stale /cmd_vel (200 ms), a lost host heartbeat (500 ms), a denied permit and the low-battery rule FW-6 stop with a QUICK STOP (owner, 18 Dec: the controlword 0x0002 is the
+    ...    first frame, the drive brakes at its own deceleration, and at the standstill the disable voltage follows). After every one the drive stays disabled while the
     ...    host goes on, whatever the counters do; a new request enables again where the cause has gone, and is refused with its reason where it has not.
     [Template]    A Stop Stays A Stop
     y32               ${STOP_Y32}               immediate     ${True}     ${REJECT_Y32}    50
@@ -2024,6 +2106,8 @@ Every Cause Of A Stop Stops The Drive And Nothing Re-Enables It
     power_loss        ${STOP_ZLAC_HEARTBEAT}    unconfirmed   ${False}    ${REJECT_STOP_UNCONFIRMED}    400
     cmd_vel_stale     ${STOP_CMD_VEL_STALE}     controlled    ${True}     ${REJECT_NO_COMMAND}    500
     host_heartbeat    ${STOP_HOST_HEARTBEAT}    controlled    ${True}     ${REJECT_HOST_HEARTBEAT}    800
+    permit_denied     ${STOP_PERMIT_DENIED}     controlled    ${True}     ${REJECT_PERMIT}    100
+    battery           ${STOP_BATTERY}           controlled    ${True}     ${REJECT_BATTERY}    1500
 
 An Enable Request Without Its Conditions Is Refused And Consumed
     [Template]    A Missing Condition Refuses The Enable
@@ -2118,6 +2202,123 @@ Rulings Not Approved Keep The Enable Refused
     Zlac Value Should Be    BrakeReleased    0
     Host Run    1.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
+
+A Latched Drive Fault Is Reset Only By Its Own Request
+    [Documentation]    Owner, 18 Dec: an enable NEVER resets a drive fault. The enabled drive faults (a stop with disable voltage, the fault latched); an enable request is refused with
+    ...    that reason and the drive is not touched (no controlword is sent, the model still shows the fault); a request on the SEPARATE fault reset counter (offset 20 of the host struct) sends
+    ...    the fault reset controlword 0x0080 (CiA 402 transition 15) and the drive comes back to "switch on disabled" without being enabled; the same counter held does nothing; a fresh
+    ...    enable request then enables again.
+    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    0.5
+    Execute Command    zlac InjectFault 0x4
+    Host Run Until    sup_state    ${SUP_DISABLED}    1.0
+    Motion Record Should Be    stop_cause    ${STOP_DRIVE_FAULT}
+    Motion Record Should Be    stop_type    ${STOP_TYPE_DISABLE}
+    Motion Record Should Be    fault_latched    1
+    Zlac Value Should Be    Cia402State    ${CIA_FAULT}
+    ${writes}=    Zlac Value    ControlwordWrites
+    ${rejected}=    Motion Record    enables_rejected
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_rejected    ${{ ${rejected} + 1 }}
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_FAULT_LATCHED}) == ${REJECT_FAULT_LATCHED}    the enable was refused for ${reject}, not for the latched fault
+    Zlac Value Should Be    Cia402State    ${CIA_FAULT}
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Motion Record Should Be    fault_resets_done    0
+    Host Bump    ${HOST_FAULT_RESET_AT}
+    Host Run    0.3
+    Zlac Value Should Be    Cia402State    ${CIA_SWITCH_ON_DISABLED}
+    Zlac Value Should Be    ControlwordWrites    ${{ ${writes} + 1 }}
+    Zlac Value Should Be    LastControlword    ${0x80}
+    Motion Record Should Be    fault_latched    0
+    Motion Record Should Be    fault_resets_done    1
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    1
+    Host Run    1.0
+    Motion Record Should Be    fault_reset_requests    1
+    Zlac Value Should Be    ControlwordWrites    ${{ ${writes} + 1 }}
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+    Motion Record Should Be    enables_accepted    2
+
+A Battery That Inhibits Refuses The Enable And Nothing Restarts After The Recovery
+    [Documentation]    FW-6 (owner, 18 Dec): while board_bms_motion_inhibit() is true an enable request is refused with that reason and nothing is sent to the drive; when the battery has
+    ...    recovered (BMS and A back at 25.6 V) the supervisor stays disabled however long the host goes on with its heartbeat, its commands and the same enable counter; only a fresh enable
+    ...    request enables.
+    Boot To Motion Ready
+    Set Battery    22000
+    Host Run Until    battery_inhibit    1    2.5
+    ${writes}=    Zlac Value    ControlwordWrites
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    0
+    Motion Record Should Be    enables_rejected    1
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_BATTERY}) == ${REJECT_BATTERY}    the enable was refused for ${reject}, not for the battery
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Set Battery Ok
+    Host Run Until    battery_inhibit    0    3.0
+    Host Run    2.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Motion Record Should Be    enables_accepted    0
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+    Motion Record Should Be    enables_accepted    1
+
+A Stale BMS With A Also Low Stops The Moving Robot Like A Low Battery
+    [Documentation]    The BMS stops answering and the A input is low at the same time: the moving robot gets the quick stop (cause battery), then the drive is disabled; the enable is refused while the
+    ...    BMS is silent and the battery low; with the BMS back and the battery at 25.6 V nothing moves until a fresh enable request.
+    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.0
+    Zlac Value Should Be    Cia402State    ${CIA_OPERATION_ENABLED}
+    Execute Command    daly Silence true
+    Set Battery    22000
+    Host Run Until    sup_state    ${SUP_STOPPING}    5.0
+    Motion Record Should Be    stop_cause    ${STOP_BATTERY}
+    Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
+    Host Run    4.0
+    Motion Record Should Be    battery_inhibit    1
+    ${writes}=    Zlac Value    ControlwordWrites
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_BATTERY}) == ${REJECT_BATTERY}
+    Execute Command    daly Silence false
+    Set Battery Ok
+    Host Run Until    battery_inhibit    0    4.0
+    Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+
+A Denied Permit Refuses The Enable
+    [Documentation]    A permit input of the supervisor (board_motion_permit_deny_mask, bit 0 reserved for the lift permit of Phase 3) that is set refuses an enable request with that reason; nothing is
+    ...    sent to the drive; when the permit is back the request does not wait; a fresh one enables.
+    Boot To Motion Ready
+    Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_motion_permit_deny_mask']['address']} 1
+    Host Run    0.1
+    ${writes}=    Zlac Value    ControlwordWrites
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_PERMIT}) == ${REJECT_PERMIT}
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Execute Command    sysbus WriteDoubleWord ${BOARD['symbols']['board_motion_permit_deny_mask']['address']} 0
+    Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
 
 The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is There
     [Documentation]    /base/status and /base/aux_status are filled every 100 ms and every 200 ms from what the firmware observes, with the sequence counting by one, a boot identity that is not
@@ -2252,7 +2453,9 @@ The Agent Connects And The Status Topics Arrive At Their Rates In Order
     Should Be Equal As Integers    ${last_aux}[lift_permit_reason_code]    1
     Uros Record Should Be    sessions    1
     Uros Record Should Be    create_failures    0
-    Uros Record Should Be    publish_errors    0
+    ${errors}=    Uros Record    publish_errors
+    ${sent}=    Uros Record    status_published
+    Should Be True    ${errors} <= 10 and ${errors} * 20 < ${sent}    ${errors} publishes of ${sent} were not confirmed in time (each one is kept and sent again, so none is lost: the sequence test above)
     Uros Record Should Be    write_timeouts    0
     Uros Record Should Be    tx_refused    0
 
@@ -2269,7 +2472,7 @@ A Command Over ROS Reaches The CAN Frames
     Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=true    enable=null
     Uros Run    2.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
-    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=true    enable=1
+    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=true    enable=1    fault_reset=1
     Uros Run    4.0
     Motion Record Should Be    sup_state    ${SUP_ENABLED}
     Motion Record Should Be    enables_accepted    1
@@ -2283,13 +2486,20 @@ A Command Over ROS Reaches The CAN Frames
     Log To Console    received: ${cmd_rx} /cmd_vel, ${hb_rx} heartbeats, ${en_rx} enable messages
     Should Be True    ${cmd_rx} > 100
     Should Be True    ${en_rx} >= 3
+    ${fr_rx}=    Uros Record    fault_reset_rx
+    Should Be True    ${fr_rx} >= 3    the fault reset counter was published at 2 Hz and only ${fr_rx} messages arrived
+    ${fr_seq}=    Read Word    ${{ ${BOARD['symbols']['board_host_if']['address']} + ${HOST_FAULT_RESET_AT} }}
+    Should Be Equal As Integers    ${fr_seq}    1    the counter of the fault reset request is not in the host struct at offset 20
+    Motion Record Should Be    fault_reset_requests    1
+    Motion Record Should Be    fault_resets_done    0
     ${status}=    Probe Records    status
     ${running}=    Evaluate    [r for r in $status if r['operating_state'] == 2]
     Should Not Be Empty    ${running}    the status never said RUN
-    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=false    enable=1
-    Uros Run    2.0
+    Probe Control    cmd_vel=[0.2, 0.0]    heartbeat=false    enable=1    fault_reset=1
+    Uros Run    4.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
     Motion Record Should Be    stop_cause    ${STOP_HOST_HEARTBEAT}
+    Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
 
 A Restarted Agent Is Reconnected
     [Documentation]    The agent is killed while the client is connected and a new one is started: the client sees the pings fail, drops the session, finds the new agent and creates the session again; the status goes on

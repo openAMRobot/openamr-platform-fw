@@ -2,6 +2,7 @@
 #include "board_loop.h"
 
 #include "board_base_status.h"
+#include "board_bms.h"
 #include "board_clock.h"
 #include "board_debug.h"
 #include "board_drive.h"
@@ -34,6 +35,7 @@ void board_loop_init(void)
   }
   board_lift_init(); /* after board_base_status_init(): the permit frame carries the low 16 bits of its boot_id */
   board_uros_init();
+  board_bms_init(); /* FDCAN2: the Daly BMS and FW-6 (step 2.3) */
   last_epoch = board_clock_epoch();
 }
 
@@ -77,8 +79,9 @@ void board_loop_service(void)
       sense_taken = true;
     }
     sense_ok = board_sense_fresh(now_us);
-    board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record; not a loop-gate check */
-    board_base_status_poll(now_us); /* /base/status and /base/aux_status content; not a loop-gate check */
+    board_bms_poll(now_us);   /* CAN2: the BMS replies, the query, FW-6 (before the drive path: the motion supervisor takes board_bms_motion_inhibit() in the same pass); not a loop-gate check */
+    board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record, the motion supervisor; not a loop-gate check */
+    board_base_status_poll(now_us); /* /base/status and /base/aux_status content, the shared base_stopped rule; not a loop-gate check */
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
