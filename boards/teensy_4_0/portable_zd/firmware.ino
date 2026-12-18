@@ -32,6 +32,8 @@
 #include "ota.h"
 #include "teensy_zd_board.h"
 #include "teensy_zd_command.h"
+#include "teensy_zd_budget.h"
+#include <uxr/client/profile/transport/custom/custom_transport.h>
 
 #ifndef NODE_NAME
 #define NODE_NAME "linorobot_base_node"
@@ -157,6 +159,16 @@ static uint32_t next_control_us;
 static bool publish_due;
 static uint32_t last_publish_ms;
 static uint32_t entities_ready;
+static oamr_tlm_queue_t tlm;
+static uint32_t last_ping_ms;
+static uint32_t ping_misses;
+
+/* Telemetry in publication order; costs are worst-case bounds (T3). */
+enum { TLM_ODOM, TLM_IMU, TLM_MAG, TLM_LEFT, TLM_RIGHT, TLM_PWM, TLM_COUNT };
+static const uint32_t tlm_cost_us[TLM_COUNT] = {
+    OAMR_COST_RELIABLE_2FRAG_US, OAMR_COST_RELIABLE_US, OAMR_COST_RELIABLE_US,
+    OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US,
+};
 
 enum {
     ENTITY_SUPPORT = 1u << 0,
@@ -229,6 +241,66 @@ void enableCallback(const void *msgin)
     teensy_zd_set_enabled(m != NULL && m->data);
 }
 
+#ifndef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
+/* Serial transport with whole-call deadlines (T3). The library version calls
+ * Stream::readBytes(), whose timeout restarts for every byte, and a blocking
+ * write that can wait 120 ms for a stalled host. Here a read returns what has
+ * arrived, or nothing once the caller's timeout has elapsed since entry; a
+ * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. Partial transfers
+ * are handled by the XRCE framing layer. */
+static bool oamr_transport_open(struct uxrCustomTransport *transport)
+{
+    (void)transport;
+    return true;
+}
+
+static bool oamr_transport_close(struct uxrCustomTransport *transport)
+{
+    (void)transport;
+    return true;
+}
+
+static size_t oamr_transport_write(struct uxrCustomTransport *transport, const uint8_t *buf,
+                                   size_t len, uint8_t *errcode)
+{
+    Stream *stream = (Stream *)transport->args;
+    const uint32_t start_us = micros();
+    size_t sent = 0;
+    (void)errcode;
+    while (sent < len) {
+        int room = stream->availableForWrite();
+        if (room > 0) {
+            size_t chunk = len - sent;
+            if (chunk > (size_t)room) chunk = (size_t)room;
+            size_t n = stream->write(buf + sent, chunk);
+            sent += n;
+            if (n != 0u) continue;
+        }
+        if ((uint32_t)(micros() - start_us) >= OAMR_UROS_WRITE_DEADLINE_US) break;
+    }
+    return sent;
+}
+
+static size_t oamr_transport_read(struct uxrCustomTransport *transport, uint8_t *buf, size_t len,
+                                  int timeout, uint8_t *errcode)
+{
+    Stream *stream = (Stream *)transport->args;
+    const uint32_t start_us = micros();
+    const uint32_t limit_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
+    size_t got = 0;
+    (void)errcode;
+    for (;;) {
+        while (got < len && stream->available() > 0) {
+            int c = stream->read();
+            if (c < 0) break;
+            buf[got++] = (uint8_t)c;
+        }
+        if (got != 0u || (uint32_t)(micros() - start_us) >= limit_us) break;
+    }
+    return got;
+}
+#endif
+
 /* micro-ROS reads the board clock through clock_gettime() (micro_ros_platformio's
  * micros() implementation); the firmware must not override or call it. Stamps
  * are the agent epoch once the session is synchronised, otherwise zero. */
@@ -256,7 +328,8 @@ static struct timespec sampleTime(uint64_t age_us)
     return tp;
 }
 
-static void publishData(void)
+/* Reads the sensors and fills one telemetry cycle; published by telemetryStep(). */
+static void prepareTelemetry(void)
 {
     oamr_zd_debug_t debug;
     oamr_zd_odom_t odom;
@@ -274,10 +347,6 @@ static void publishData(void)
     imu_msg.header.stamp.nanosec = stamp.tv_nsec;
     mag_msg.header.stamp.sec = stamp.tv_sec;
     mag_msg.header.stamp.nanosec = stamp.tv_nsec;
-    RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL));
-#ifndef USE_FAKE_MAG
-    RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL));
-#endif
 
     (void)memset(&odom_msg, 0, sizeof(odom_msg));
     odom_msg.header.stamp.sec = odom_stamp.tv_sec;
@@ -294,8 +363,6 @@ static void publishData(void)
     odom_msg.pose.pose.orientation.w = cos(odom.yaw_rad * 0.5);
     odom_msg.twist.twist.linear.x = odom.linear_mps;
     odom_msg.twist.twist.angular.z = odom.angular_rps;
-    /* Only a new valid sample is published; a cached pose is never restamped. */
-    if (odom_fresh) RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL));
 
     debug_left_msg.x = debug.wheel[0].target_rpm;
     debug_left_msg.y = debug.wheel[0].measured_rpm;
@@ -306,9 +373,32 @@ static void publishData(void)
     debug_pwm_msg.x = debug.pwm[0];
     debug_pwm_msg.y = debug.pwm[1];
     debug_pwm_msg.z = teensy_zd_outputs_enabled() ? 1.0 : 0.0;
-    RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL));
-    RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL));
-    RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL));
+    {
+        /* Only a new valid sample is published; a cached pose is never restamped. */
+        uint32_t mask = (1u << TLM_IMU) | (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
+#ifndef USE_FAKE_MAG
+        mask |= 1u << TLM_MAG;
+#endif
+        if (odom_fresh) mask |= 1u << TLM_ODOM;
+        oamr_tlm_load(&tlm, mask);
+    }
+}
+
+/* Publishes at most one pending message, only if its worst-case bound ends
+ * before the next control tick. */
+static void telemetryStep(void)
+{
+    switch (oamr_tlm_next(&tlm, micros(), next_control_us, tlm_cost_us, TLM_COUNT)) {
+    case TLM_ODOM: RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL)); break;
+    case TLM_IMU: RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL)); break;
+#ifndef USE_FAKE_MAG
+    case TLM_MAG: RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL)); break;
+#endif
+    case TLM_LEFT: RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL)); break;
+    case TLM_RIGHT: RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL)); break;
+    case TLM_PWM: RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL)); break;
+    default: break;
+    }
 }
 
 static bool createEntities(void)
@@ -357,6 +447,20 @@ static bool createEntities(void)
         encCalCallback, ON_NEW_DATA));
     ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &enable_subscriber, &enable_msg,
         enableCallback, ON_NEW_DATA));
+    /* Bound each reliable publication's delivery-confirmation wait (default
+     * 1 s). QoS and topics are unchanged; an unconfirmed sample is counted in
+     * publish_errors and the reliable stream keeps retransmitting it. */
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&odom_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&imu_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+#ifndef USE_FAKE_MAG
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&mag_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+#endif
+    oamr_tlm_load(&tlm, 0u);
+    last_ping_ms = millis();
+    ping_misses = 0u;
     rc = rmw_uros_sync_session(1000);
     if (rc != RCL_RET_OK || !rmw_uros_epoch_synchronized()) {
         teensy_zd_host_link(false);
@@ -456,7 +560,8 @@ void setup(void)
     rmw_uros_set_custom_transport(false, (void *)&locator, platformio_transport_open,
         platformio_transport_close, platformio_transport_write, platformio_transport_read);
 #else
-    set_microros_serial_transports(Serial);
+    rmw_uros_set_custom_transport(true, (void *)static_cast<Stream *>(&Serial), oamr_transport_open,
+        oamr_transport_close, oamr_transport_write, oamr_transport_read);
 #endif
     TRACE_DONE(8, "set_microros_serial_transports");
     TRACE_START(9, "end_of_setup");
@@ -528,19 +633,30 @@ void loop(void)
         else teensy_zd_host_link(true);
         break;
     case AGENT_CONNECTED:
+        /* Each blocking step runs only if its bound ends before the next
+         * control tick; otherwise it waits for a later pass (T3). */
 #ifndef USE_STAY_CONNECTED
-        EXECUTE_EVERY_N_MS(200,
-            state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_CONNECTED : AGENT_DISCONNECTED;
-            if (state == AGENT_CONNECTED) teensy_zd_host_activity(););
+        if ((uint32_t)(millis() - last_ping_ms) > 200u &&
+            oamr_budget_allows(micros(), next_control_us, OAMR_COST_PING_US)) {
+            bool ping_ok = RMW_RET_OK == rmw_uros_ping_agent(OAMR_UROS_PING_TIMEOUT_MS, 1);
+            last_ping_ms = millis();
+            if (ping_ok) teensy_zd_host_activity();
+            if (oamr_ping_lost(&ping_misses, ping_ok)) state = AGENT_DISCONNECTED;
+        }
 #endif
-        if (state == AGENT_CONNECTED) {
+        if (state == AGENT_CONNECTED &&
+            oamr_budget_allows(micros(), next_control_us, OAMR_COST_SPIN_US)) {
             rcl_ret_t spin_rc = rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
             if (spin_rc != RCL_RET_OK && spin_rc != RCL_RET_TIMEOUT) {
                 state = AGENT_DISCONNECTED;
                 teensy_zd_host_link(false);
-            } else if (publish_due) {
-                publish_due = false;
-                publishData();
+            } else {
+                if (publish_due &&
+                    oamr_budget_allows(micros(), next_control_us, OAMR_COST_SENSOR_READ_US)) {
+                    publish_due = false;
+                    prepareTelemetry();
+                }
+                telemetryStep();
             }
         }
         break;

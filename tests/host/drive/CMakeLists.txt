@@ -136,6 +136,16 @@ foreach(v A B)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+# Foreground I/O budget and telemetry deferral of the Teensy sketch (T3).
+add_executable(test_teensy_budget ../teensy/test_teensy_budget.c)
+target_include_directories(test_teensy_budget PRIVATE
+    ../common ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_teensy_budget PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wconversion -Wpedantic)
+endif()
+add_test(NAME test_teensy_budget COMMAND test_teensy_budget)
+
 # Option B no-output trace for review (prints the adapter log; not a test).
 add_executable(zd_no_output_trace zd_no_output_trace.c)
 target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)
