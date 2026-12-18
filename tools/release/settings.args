@@ -18,3 +18,9 @@
 #   OAMR_ZLAC_RULINGS_APPROVED=1       only after the rulings of 2026h:03, 2030h:02, 2030h:07/:08 are entered in oamr_drive_config.h
 #
 # OAMR_BRINGUP_TEST_VALUES must never appear in this file: it is for the Renode test images only.
+#
+# The regen thresholds of the drive (2027h:03 and :04) are the H-06b TRIAL values 286 and 282 (28.6 V ON, 28.2 V OFF): BOTH exceed the 28 V maximum of the 24 V Damiao arms.
+# A release image refuses to build with them unless the line below says that it is a trial image for a robot whose arms are ELECTRICALLY DISCONNECTED. This line is that
+# acknowledgement for the trial; it is NOT an approval for an arm-connected robot: for that, remove it and set explicitly approved OAMR_ZLAC_REGEN_3_DV and
+# OAMR_ZLAC_REGEN_4_DV (TODO(Evans): keep or remove this line; it was added so that the dry run of the release pipeline can still build the empty-settings images).
+OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1

@@ -120,6 +120,8 @@ oamr_optional_setting(OAMR_CONTROL_PERIOD_MS "Period of the drive-control tick i
 oamr_optional_setting(OAMR_ENABLE_STEP_TIMEOUT_MS "Time the drive has per step of the enable sequence, ms (default 200, TODO(Evans))")
 oamr_optional_setting(OAMR_RAMP_MAX_MS "Longest controlled stop before the drive is disabled, ms (default 500, TODO(Evans))")
 oamr_optional_setting(OAMR_DISABLE_RETRY_MS "The disable controlword is repeated after this many ms (default 100, TODO(Evans))")
+oamr_optional_setting(OAMR_RELEASE_IMAGE "1 for a tagged release image (set by the release workflow): the build then refuses the H-06b trial regen thresholds unless acknowledged (default 0)")
+oamr_optional_setting(OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED "1: this release image is a trial image with the regen thresholds 286/282, for a robot whose 24 V arms are DISCONNECTED (default 0)")
 oamr_optional_setting(OAMR_ZLAC_RULINGS_APPROVED "1 only after the owner has ruled on 2026h:03, 2030h:02, 2030h:07 and 2030h:08 (default 0: the enable is refused)")
 # Step 2.4: base_stopped (provisional), see Config/oamr_base_config.h.
 oamr_optional_setting(OAMR_BASE_STOPPED_RPM_X100 "base_stopped: both wheels below this speed, hundredths of a r/min (default 100)")

@@ -85,6 +85,20 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", defines=["not a define"])
 
+    def test_a_release_image_refuses_the_trial_regen_defaults_unless_acknowledged(self):
+        # Owner, 18 Dec (E28): 286/282 (28.6 V / 28.2 V) are H-06b TRIAL values that exceed the 28 V maximum of the 24 V arms.
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_RELEASE_IMAGE=1"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_RELEASE_IMAGE=2"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            g.build_and_run_dump(REPO, "", defines=["OAMR_RELEASE_IMAGE=1", "OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=2"])
+        # The acknowledgement of the trial (arms disconnected), explicit settings, and a build that is not a release image are accepted.
+        g.build_and_run_dump(REPO, "", defines=["OAMR_RELEASE_IMAGE=1", "OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1"])
+        g.build_and_run_dump(REPO, "", zlac_regen_3="300", zlac_regen_4="295", defines=["OAMR_RELEASE_IMAGE=1"])
+        g.build_and_run_dump(REPO, "", defines=["OAMR_RELEASE_IMAGE=1", "OAMR_BRINGUP_TEST_VALUES=1"])
+        g.build_and_run_dump(REPO, "")
+
     def test_bms_settings_follow_the_build(self):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
         self.assertEqual((b["bms_board_number"], b["bms_poll_period_ms"], b["bms_stale_periods"], b["bms_require_life"]), (1, 1000, 3, 0))  # the Life-counter rule is OFF by default (owner, 18 Dec)
