@@ -35,8 +35,8 @@ typedef struct {
 extern teensy_zd_board_t teensy_zd;
 
 /* First call in setup(), before any USB wait or trace output: configures the
- * six motor pins inactive. Also called by teensy_zd_board_setup(); repeating
- * it is harmless. */
+ * six motor pins inactive and installs the fault-context motor kill. Also
+ * called by teensy_zd_board_setup(); repeating it is harmless. */
 void teensy_zd_board_safe_start(void);
 
 /* Call before IMU, micro-ROS or other potentially blocking initialisation.

@@ -232,6 +232,81 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
+#ifndef OAMR_TEENSY_HOST_TEST
+/* Fault-context motor kill (T1). The Teensy 1.60 core points HardFault,
+ * MemManage, BusFault and UsageFault (vectors 3..6 of _VectorsRam, the RAM
+ * table SCB_VTOR uses) at unused_interrupt_vector, which masks interrupts and
+ * waits ~8 s for USB before reset; the 1 ms safety PIT cannot run meanwhile.
+ * oamr_fault_entry runs first, kills the six motor pins, then tail-jumps to the
+ * saved core handler with SP and LR (EXC_RETURN) unchanged, so CrashReport
+ * still records the original stacked frame.
+ *
+ * The kill uses only stores to fixed GPIO/IOMUXC addresses (always clocked on
+ * the RT1062): no stack, heap, Arduino call, interrupt or FlexPWM register (CI
+ * disassembles it and fails on any push/sp/branch-with-link). For each pin:
+ * GPIOn_DR_CLEAR = bit (output latch low), GPIOn_GDIR |= bit (output), then
+ * SW_MUX_CTL_PAD = ALT5|SION (pad owned by GPIO). Direction pins already are
+ * GPIO, so the first store drives them low; the PWM pads are detached from
+ * FlexPWM and driven low whatever the PWM counter does. */
+#define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
+#define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
+#define OAMR_PIN_LOW(n) (OAMR_PIN(n, PORTCLEAR) = OAMR_PIN(n, BITMASK))
+#define OAMR_PIN_OUT(n) (OAMR_PIN(n, DDRREG) |= OAMR_PIN(n, BITMASK))
+#define OAMR_PIN_GPIO(n) (OAMR_PIN(n, CONFIG) = 5u | 0x10u)
+
+extern "C" {
+void (*oamr_fault_chain[7])(void);
+void oamr_fault_entry(void);
+__attribute__((used, noinline)) void oamr_fault_motor_kill(void);
+}
+
+void oamr_fault_motor_kill(void)
+{
+    OAMR_PIN_LOW(MOTOR1_IN_A); OAMR_PIN_LOW(MOTOR1_IN_B);
+    OAMR_PIN_LOW(MOTOR2_IN_A); OAMR_PIN_LOW(MOTOR2_IN_B);
+    OAMR_PIN_LOW(MOTOR1_PWM); OAMR_PIN_LOW(MOTOR2_PWM);
+    OAMR_PIN_OUT(MOTOR1_IN_A); OAMR_PIN_OUT(MOTOR1_IN_B);
+    OAMR_PIN_OUT(MOTOR2_IN_A); OAMR_PIN_OUT(MOTOR2_IN_B);
+    OAMR_PIN_OUT(MOTOR1_PWM); OAMR_PIN_OUT(MOTOR2_PWM);
+    OAMR_PIN_GPIO(MOTOR1_IN_A); OAMR_PIN_GPIO(MOTOR1_IN_B);
+    OAMR_PIN_GPIO(MOTOR2_IN_A); OAMR_PIN_GPIO(MOTOR2_IN_B);
+    OAMR_PIN_GPIO(MOTOR1_PWM); OAMR_PIN_GPIO(MOTOR2_PWM);
+    asm volatile("dsb" ::: "memory");
+}
+
+/* r4 holds EXC_RETURN across the leaf call: the core handler is naked and
+ * never reads the faulting r4. r0-r3/r12 are already in the hardware frame. */
+__attribute__((naked, used)) void oamr_fault_entry(void)
+{
+    asm volatile(
+        "mov r4, lr\n"
+        "movw r0, #:lower16:oamr_fault_motor_kill\n"
+        "movt r0, #:upper16:oamr_fault_motor_kill\n"
+        "blx r0\n"
+        "mov lr, r4\n"
+        "mrs r0, ipsr\n"
+        "and r0, r0, #0xff\n"
+        "movw r1, #:lower16:oamr_fault_chain\n"
+        "movt r1, #:upper16:oamr_fault_chain\n"
+        "ldr r0, [r1, r0, lsl #2]\n"
+        "bx r0\n");
+}
+
+static void fault_kill_install(void)
+{
+    uint8_t v;
+    for (v = 3u; v <= 6u; ++v) {
+        if (_VectorsRam[v] == oamr_fault_entry) continue;
+        oamr_fault_chain[v] = _VectorsRam[v];
+        asm volatile("dsb" ::: "memory");
+        _VectorsRam[v] = oamr_fault_entry;
+    }
+    asm volatile("dsb\nisb" ::: "memory");
+}
+#else
+static void fault_kill_install(void) {}
+#endif
+
 void teensy_zd_board_safe_start(void)
 {
     uint8_t w;
@@ -246,6 +321,7 @@ void teensy_zd_board_safe_start(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
+    fault_kill_install();
 }
 
 void teensy_zd_board_setup(void)

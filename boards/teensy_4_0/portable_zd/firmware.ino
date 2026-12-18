@@ -401,7 +401,7 @@ static void destroyEntities(void)
 
 void setup(void)
 {
-    /* Motor pins inactive before any USB wait or trace output. */
+    /* Motor pins inactive and the fault kill installed before any USB wait. */
     teensy_zd_board_safe_start();
     pinMode(LED_PIN, OUTPUT);
     TRACE_BANNER();
