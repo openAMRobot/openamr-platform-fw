@@ -253,6 +253,50 @@ static void test_the_pacer_survives_a_long_gap_a_wrap_and_a_clock_that_goes_back
   CHECK(!oamr_base_pacer_due(NULL, 0u, &seq));
 }
 
+static void test_the_first_sample_at_time_zero_starts_the_hold(void) {
+  oamr_base_stopped_t s;
+
+  oamr_base_stopped_init(&s, 1.0f, 500u * MS);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN); /* boot */
+  CHECK(!oamr_base_stopped_update(&s, 0u, true, 0.0f, 0.0f)); /* the first valid sample at now_us == 0 starts the hold, it does not satisfy it */
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_NO);
+  CHECK(!oamr_base_stopped_update(&s, 1u, true, 0.0f, 0.0f));
+  CHECK(!oamr_base_stopped_update(&s, 499u * MS, true, 0.0f, 0.0f));
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_NO);
+  CHECK(oamr_base_stopped_update(&s, 500u * MS, true, 0.0f, 0.0f)); /* exactly the hold since the start at zero */
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_YES);
+  /* A start at 1 us (the old sentinel) gives the same answer one microsecond later. */
+  oamr_base_stopped_init(&s, 1.0f, 500u * MS);
+  CHECK(!oamr_base_stopped_update(&s, 1u, true, 0.0f, 0.0f));
+  CHECK(!oamr_base_stopped_update(&s, 500u * MS, true, 0.0f, 0.0f));
+  CHECK(oamr_base_stopped_update(&s, 500u * MS + 1u, true, 0.0f, 0.0f));
+}
+
+static void test_the_three_states_of_the_stopped_rule(void) {
+  oamr_base_stopped_t s;
+
+  oamr_base_stopped_init(&s, 1.0f, 500u * MS);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN);                  /* boot */
+  (void)oamr_base_stopped_update(&s, 1000u * MS, false, 0.0f, 0.0f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN);                  /* invalid or stale feedback */
+  (void)oamr_base_stopped_update(&s, 1010u * MS, true, 5.0f, 0.0f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_NO);                       /* valid but moving */
+  (void)oamr_base_stopped_update(&s, 1020u * MS, true, 0.0f, -0.5f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_NO);                       /* still qualifying */
+  (void)oamr_base_stopped_update(&s, 1520u * MS, true, 0.0f, -0.5f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_YES);                      /* both absolute speeds below the threshold for the hold */
+  (void)oamr_base_stopped_update(&s, 1530u * MS, true, -1.0f, 0.0f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_NO);                       /* the absolute value, and not strictly below */
+  (void)oamr_base_stopped_update(&s, 1540u * MS, true, 0.0f, 0.0f);
+  (void)oamr_base_stopped_update(&s, 1560u * MS, false, 0.0f, 0.0f);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN && !s.stopped);    /* the feedback is lost during the hold: the hold starts again */
+  (void)oamr_base_stopped_update(&s, 1570u * MS, true, 0.0f, 0.0f);
+  CHECK(!oamr_base_stopped_update(&s, 2060u * MS, true, 0.0f, 0.0f));    /* 490 ms since the new start */
+  CHECK(oamr_base_stopped_update(&s, 2070u * MS, true, 0.0f, 0.0f));
+  (void)oamr_base_stopped_update(&s, 10u * MS, true, 0.0f, 0.0f);        /* the clock went back */
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN);
+}
+
 static void test_stopped_needs_both_wheels_below_the_threshold_for_the_whole_time(void) {
   oamr_base_stopped_t s;
 
@@ -268,6 +312,7 @@ static void test_stopped_needs_both_wheels_below_the_threshold_for_the_whole_tim
   CHECK(!oamr_base_stopped_update(&s, 3300u * MS, true, 0.0f, 0.0f));
   CHECK(!oamr_base_stopped_update(&s, 100u * MS, true, 0.0f, 0.0f)); /* the clock went back */
   CHECK(!oamr_base_stopped_update(NULL, 0u, true, 0.0f, 0.0f));
+  CHECK(oamr_base_stopped_obs(NULL) == OAMR_OBS_UNKNOWN);
 }
 
 static void test_the_boot_identity_is_a_hash_at_power_up_and_one_more_at_a_warm_reset(void) {
@@ -312,6 +357,8 @@ int main(void) {
   RUN(test_the_aux_status_has_the_lift_permit_as_unknown_placeholders);
   RUN(test_the_pacer_gives_10_hz_and_5_hz_with_a_sequence_that_counts_by_one);
   RUN(test_the_pacer_survives_a_long_gap_a_wrap_and_a_clock_that_goes_back);
+  RUN(test_the_first_sample_at_time_zero_starts_the_hold);
+  RUN(test_the_three_states_of_the_stopped_rule);
   RUN(test_stopped_needs_both_wheels_below_the_threshold_for_the_whole_time);
   RUN(test_the_boot_identity_is_a_hash_at_power_up_and_one_more_at_a_warm_reset);
   return TEST_END();
