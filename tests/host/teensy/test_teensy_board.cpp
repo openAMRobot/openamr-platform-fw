@@ -10,6 +10,7 @@
 #include "test_harness.h"
 uint32_t test_micros;
 int test_interrupt_depth;
+uint32_t test_hw_count;
 int32_t test_encoder_values[2];
 test_timer_callback_t test_timer_callback;
 bool test_timer_available;
@@ -42,12 +43,15 @@ void digitalWrite(uint8_t pin, int value)
 void pinMode(uint8_t, int) {}
 static void advance(unsigned ms)
 {
-    for (unsigned i = 0; i < ms; ++i) { test_micros += 1000u; test_timer_callback(); }
+    for (unsigned i = 0; i < ms; ++i) {
+        test_micros += 1000u; test_hw_count += 24000u; test_timer_callback();
+    }
 }
 static void setup(bool timer = true)
 {
     std::memset(pwm, 0, sizeof(pwm)); std::memset(gpio, 0, sizeof(gpio));
     test_micros = 1000u; test_interrupt_depth = 0;
+    test_hw_count = 0xFFFFFFFFu - 30u * 24000u; /* every test crosses the 32-bit wrap */
     test_encoder_values[0] = test_encoder_values[1] = 0;
     test_timer_callback = nullptr; test_timer_available = timer; test_timer_starts = 0;
     inject_on_forward = false; rearm_injections = 0u;
@@ -214,8 +218,154 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+static bool all_neutral(void)
+{
+    return pwm[1] == 0 && pwm[5] == 0 && gpio[20] == LOW && gpio[21] == LOW &&
+           gpio[6] == LOW && gpio[8] == LOW;
+}
+static int32_t debug_counts(uint8_t w)
+{
+    oamr_zd_debug_t d;
+    teensy_zd_debug(&d);
+    return d.wheel[w].counts;
+}
+static void hand_turn(int ticks)
+{
+    for (int i = 0; i < ticks; ++i) {
+        test_encoder_values[0] += 7; test_encoder_values[1] -= 5; tick();
+    }
+}
+static void safe_start_neutralises_pins(void)
+{
+    for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
+    teensy_zd_board_safe_start();
+    CHECK(all_neutral());
+}
+#ifndef OAMR_TEENSY_SETUP_TRACE
+/* T5: elapsed time is the free-running counter, not one period per callback. */
+static void coalesced_callbacks_expire_on_first_callback(void)
+{
+    drive();
+    test_hw_count += 25u * 24000u; /* 25 PIT periods masked: one pending flag */
+    test_timer_callback();
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK((teensy_zd.safety_cutoff_mask & 4u) != 0u);        /* loop deadline */
+    CHECK((teensy_zd.safety_cutoff_mask & (1u << 6)) != 0u); /* service gap */
+    CHECK(teensy_zd.safety_max_gap_us >= 25000u);
+}
+static void one_missed_period_latches_service_gap(void)
+{
+    drive();
+    test_hw_count += 2u * 24000u;
+    test_timer_callback();
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 6));
+}
+static void late_but_serviced_callback_is_not_a_gap(void)
+{
+    drive();
+    test_hw_count += 1999u * 24u; test_timer_callback(); /* 1.999 ms: jitter */
+    CHECK(teensy_zd_outputs_enabled());
+    teensy_zd_board_tick(); teensy_zd_host_activity();
+    test_hw_count += 1u * 24u; test_timer_callback();
+    CHECK(teensy_zd_outputs_enabled());
+}
+static void stopped_counter_latches(void)
+{
+    drive();
+    test_timer_callback(); /* callback delivered, counter did not move */
+    CHECK(!teensy_zd_outputs_enabled());
+    CHECK((teensy_zd.safety_cutoff_mask & (1u << 7)) != 0u);
+}
+static void main_and_isr_share_the_counter(void)
+{
+    drive();
+    const uint64_t isr_now = teensy_zd.safety_now_us;
+    test_hw_count += 700u * 24u; /* 0.7 ms after the last callback */
+    command();
+    CHECK(teensy_zd.safety_cmd_us == isr_now + 700u);
+    advance(1u);
+    CHECK(teensy_zd.safety_now_us == isr_now + 1700u);
+    CHECK(teensy_zd_outputs_enabled());
+}
+/* T4: encoders are sampled while a cutoff latch is set; outputs stay neutral. */
+static void encoders_sampled_while_latched(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    CHECK(teensy_zd.safety_main_latched != 0u && teensy_zd.safety_isr_latched != 0u);
+    const int32_t c0 = debug_counts(0), c1 = debug_counts(1);
+    command();
+    hand_turn(10);
+    CHECK(debug_counts(0) == c0 + 70 && debug_counts(1) == c1 - 50);
+    CHECK(teensy_zd.safety_main_latched != 0u); CHECK(!teensy_zd_outputs_enabled());
+    CHECK(all_neutral()); CHECK(teensy_zd.app.backend.out.state == OAMR_ZD_OUT_READY);
+    /* Deliberate recovery is unchanged after passive sampling. */
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+/* T4: an odometry sample is handed out once; a cached pose is never restamped. */
+static void odometry_is_taken_once_per_fresh_sample(void)
+{
+    oamr_zd_odom_t o;
+    uint64_t age = 1u;
+    drive(); advance(21u); teensy_zd_board_tick();
+    hand_turn(3);
+    CHECK(teensy_zd_odom_take(&o, &age)); CHECK(o.valid); CHECK(age == 0u);
+    CHECK(!teensy_zd_odom_take(&o, &age)); CHECK(!o.valid);
+    CHECK(o.linear_mps == 0.0f && o.angular_rps == 0.0f);
+    /* Sampling stops (no tick): time passes, nothing new is published. */
+    advance(30u);
+    CHECK(!teensy_zd_odom_take(&o, &age)); CHECK(!o.valid);
+    hand_turn(1);
+    CHECK(teensy_zd_odom_take(&o, &age)); CHECK(o.valid);
+    /* A valid but old sample is not fresh either. */
+    hand_turn(1); advance(41u);
+    CHECK(!teensy_zd_odom_take(&o, &age));
+}
+#else
+/* T9: trace images (A, and B with the late PIT) never enable or actuate. */
+static void trace_build_never_actuates(void)
+{
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    CHECK(test_timer_starts == 0u);
+    teensy_zd_board_start_safety();
+    CHECK(teensy_zd.safety_running != 0u);
+#endif
+    CHECK(test_timer_starts == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    CHECK(all_neutral());
+    for (int round = 0; round < 3; ++round) {
+        teensy_zd_host_link(true);
+        teensy_zd_set_enabled(true);
+        CHECK((teensy_zd.safety_cutoff_mask & (1u << 5)) != 0u);
+        for (int i = 0; i < 30; ++i) {
+            command(0.1); tick(); teensy_zd_host_activity();
+            CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+            CHECK(!oamr_zd_output_provider_armed(&teensy_zd.provider));
+        }
+    }
+    /* Even a direct adapter write is refused and leaves the pins neutral. */
+    CHECK(!teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 512u, 1024u, teensy_zd.safety_now_us));
+    CHECK(all_neutral());
+    /* Hand-turn counts remain visible in the diagnostic image. */
+    const int32_t c0 = debug_counts(0);
+    hand_turn(4);
+    CHECK(debug_counts(0) == c0 + 28);
+}
+#endif
 int main(void)
 {
+    RUN(safe_start_neutralises_pins);
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    RUN(trace_build_never_actuates);
+    return TEST_END();
+#else
+    RUN(coalesced_callbacks_expire_on_first_callback);
+    RUN(one_missed_period_latches_service_gap); RUN(late_but_serviced_callback_is_not_a_gap);
+    RUN(stopped_counter_latches); RUN(main_and_isr_share_the_counter);
+    RUN(encoders_sampled_while_latched); RUN(odometry_is_taken_once_per_fresh_sample);
     RUN(boot_and_configuration); RUN(no_timer_never_initialises_outputs);
     RUN(blocked_main_loop_cuts_output); RUN(command_timeout_boundary_with_live_loop);
     RUN(cutoff_latch_and_deliberate_recovery);
@@ -223,4 +373,5 @@ int main(void)
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
     return TEST_END();
+#endif
 }

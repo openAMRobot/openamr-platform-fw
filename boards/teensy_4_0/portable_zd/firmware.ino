@@ -32,6 +32,8 @@
 #include "ota.h"
 #include "teensy_zd_board.h"
 #include "teensy_zd_command.h"
+#include "teensy_zd_budget.h"
+#include <uxr/client/profile/transport/custom/custom_transport.h>
 
 #ifndef NODE_NAME
 #define NODE_NAME "linorobot_base_node"
@@ -45,6 +47,85 @@
   if (init == -1) { init = uxr_millis(); } \
   if (uxr_millis() - init > MS) { X; init = uxr_millis(); } \
 } while (0)
+
+/* PlatformIO inserts its generated prototypes before the first function. With the
+ * trace block below that is inside the block, which is inactive in a normal build. */
+void flashLED(int n_times);
+
+#ifdef OAMR_TEENSY_SETUP_TRACE
+/* Bench debug build only (bench test 17 Dec): prints setup progress on USB serial
+ * and blinks the LED. Never for motion; not for merge. Absent by default, so the
+ * normal build contains none of this. Pass OAMR_TRACE_REV as a bare token.
+ * The board adapter refuses enable and holds neutral in this build. */
+#include <CrashReport.h>
+#define OAMR_STR_(x) #x
+#define OAMR_STR(x) OAMR_STR_(x)
+#ifndef OAMR_TRACE_REV
+#define OAMR_TRACE_REV unknown
+#endif
+#ifdef OAMR_TEENSY_LATE_PIT
+#define OAMR_TRACE_VARIANT "B"
+#else
+#define OAMR_TRACE_VARIANT "A"
+#endif
+static bool trace_quiet;
+
+static void trace_step(unsigned n, const char *name, const char *what)
+{
+    Serial.print("S");
+    Serial.print(n);
+    Serial.print(" ");
+    Serial.print(name);
+    Serial.print(" ");
+    Serial.print(what);
+    Serial.print(" ");
+    Serial.println((unsigned long)millis());
+    Serial.flush();
+}
+
+static bool trace_result(unsigned n, const char *name, bool ok)
+{
+    Serial.print("S");
+    Serial.print(n);
+    Serial.print(" ");
+    Serial.print(name);
+    Serial.print(ok ? " result OK " : " result FAIL ");
+    Serial.println((unsigned long)millis());
+    Serial.flush();
+    return ok;
+}
+
+static void trace_blink(unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        digitalWrite(LED_PIN, HIGH);
+        delay(50);
+        digitalWrite(LED_PIN, LOW);
+        delay(50);
+    }
+}
+
+static void trace_banner(void)
+{
+    while (!Serial && millis() < 3000) {}
+    Serial.print("OAMR setup trace rev ");
+    Serial.print(OAMR_STR(OAMR_TRACE_REV));
+    Serial.print(" variant ");
+    Serial.println(OAMR_TRACE_VARIANT);
+    if (CrashReport) Serial.print(CrashReport);
+    Serial.flush();
+}
+
+#define TRACE_BANNER() trace_banner()
+#define TRACE_START(n, name) trace_step((n), (name), "start")
+#define TRACE_DONE(n, name) do { trace_step((n), (name), "done"); trace_blink((n)); } while (0)
+#define TRACE_OK(n, name, expr) trace_result((n), (name), (expr))
+#else
+#define TRACE_BANNER() do {} while (0)
+#define TRACE_START(n, name) do {} while (0)
+#define TRACE_DONE(n, name) do {} while (0)
+#define TRACE_OK(n, name, expr) (expr)
+#endif
 
 static rcl_publisher_t odom_publisher;
 static rcl_publisher_t imu_publisher;
@@ -60,25 +141,6 @@ static rclc_executor_t executor;
 static rclc_support_t support;
 static rcl_allocator_t allocator;
 static rcl_node_t node;
-
-extern "C" int clock_gettime(clockid_t clock_id, struct timespec *tp)
-{
-    int64_t ns;
-    (void)clock_id;
-    if (tp == NULL) return -1;
-    ns = rmw_uros_epoch_nanos();
-    tp->tv_sec = (time_t)(ns / 1000000000LL);
-    tp->tv_nsec = (long)(ns % 1000000000LL);
-    return 0;
-}
-
-extern "C" int clock_settime(clockid_t clock_id, const struct timespec *tp)
-{
-    /* Agent session synchronization owns the micro-ROS epoch. */
-    (void)clock_id;
-    (void)tp;
-    return 0;
-}
 
 static nav_msgs__msg__Odometry odom_msg;
 static sensor_msgs__msg__Imu imu_msg;
@@ -97,6 +159,16 @@ static uint32_t next_control_us;
 static bool publish_due;
 static uint32_t last_publish_ms;
 static uint32_t entities_ready;
+static oamr_tlm_queue_t tlm;
+static uint32_t last_ping_ms;
+static uint32_t ping_misses;
+
+/* Telemetry in publication order; costs are worst-case bounds (T3). */
+enum { TLM_ODOM, TLM_IMU, TLM_MAG, TLM_LEFT, TLM_RIGHT, TLM_PWM, TLM_COUNT };
+static const uint32_t tlm_cost_us[TLM_COUNT] = {
+    OAMR_COST_RELIABLE_2FRAG_US, OAMR_COST_RELIABLE_US, OAMR_COST_RELIABLE_US,
+    OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US,
+};
 
 enum {
     ENTITY_SUPPORT = 1u << 0,
@@ -169,20 +241,105 @@ void enableCallback(const void *msgin)
     teensy_zd_set_enabled(m != NULL && m->data);
 }
 
+#ifndef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
+/* Serial transport with whole-call deadlines (T3). The library version calls
+ * Stream::readBytes(), whose timeout restarts for every byte, and a blocking
+ * write that can wait 120 ms for a stalled host. Here a read returns what has
+ * arrived, or nothing once the caller's timeout has elapsed since entry; a
+ * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. Partial transfers
+ * are handled by the XRCE framing layer. */
+static bool oamr_transport_open(struct uxrCustomTransport *transport)
+{
+    (void)transport;
+    return true;
+}
+
+static bool oamr_transport_close(struct uxrCustomTransport *transport)
+{
+    (void)transport;
+    return true;
+}
+
+static size_t oamr_transport_write(struct uxrCustomTransport *transport, const uint8_t *buf,
+                                   size_t len, uint8_t *errcode)
+{
+    Stream *stream = (Stream *)transport->args;
+    const uint32_t start_us = micros();
+    size_t sent = 0;
+    (void)errcode;
+    while (sent < len) {
+        int room = stream->availableForWrite();
+        if (room > 0) {
+            size_t chunk = len - sent;
+            if (chunk > (size_t)room) chunk = (size_t)room;
+            size_t n = stream->write(buf + sent, chunk);
+            sent += n;
+            if (n != 0u) continue;
+        }
+        if ((uint32_t)(micros() - start_us) >= OAMR_UROS_WRITE_DEADLINE_US) break;
+    }
+    return sent;
+}
+
+static size_t oamr_transport_read(struct uxrCustomTransport *transport, uint8_t *buf, size_t len,
+                                  int timeout, uint8_t *errcode)
+{
+    Stream *stream = (Stream *)transport->args;
+    const uint32_t start_us = micros();
+    const uint32_t limit_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
+    size_t got = 0;
+    (void)errcode;
+    for (;;) {
+        while (got < len && stream->available() > 0) {
+            int c = stream->read();
+            if (c < 0) break;
+            buf[got++] = (uint8_t)c;
+        }
+        if (got != 0u || (uint32_t)(micros() - start_us) >= limit_us) break;
+    }
+    return got;
+}
+#endif
+
+/* micro-ROS reads the board clock through clock_gettime() (micro_ros_platformio's
+ * micros() implementation); the firmware must not override or call it. Stamps
+ * are the agent epoch once the session is synchronised, otherwise zero. */
 static struct timespec getTime(void)
 {
     struct timespec tp = {0};
-    clock_gettime(CLOCK_REALTIME, &tp);
+    if (rmw_uros_epoch_synchronized()) {
+        int64_t ns = rmw_uros_epoch_nanos();
+        tp.tv_sec = (time_t)(ns / 1000000000LL);
+        tp.tv_nsec = (long)(ns % 1000000000LL);
+    }
     return tp;
 }
 
-static void publishData(void)
+/* Epoch stamp of a board sample taken age_us ago (zero when unsynchronised). */
+static struct timespec sampleTime(uint64_t age_us)
+{
+    struct timespec tp = {0};
+    if (rmw_uros_epoch_synchronized()) {
+        int64_t ns = rmw_uros_epoch_nanos() - (int64_t)age_us * 1000LL;
+        if (ns < 0) ns = 0;
+        tp.tv_sec = (time_t)(ns / 1000000000LL);
+        tp.tv_nsec = (long)(ns % 1000000000LL);
+    }
+    return tp;
+}
+
+/* Reads the sensors and fills one telemetry cycle; published by telemetryStep(). */
+static void prepareTelemetry(void)
 {
     oamr_zd_debug_t debug;
     oamr_zd_odom_t odom;
+    uint64_t odom_age_us = 0u;
     struct timespec stamp = getTime();
+    struct timespec odom_stamp;
+    bool odom_fresh;
     oamr_zd_app_debug(&teensy_zd.app, &debug);
-    oamr_zd_app_odom(&teensy_zd.app, &odom);
+    odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
+    odom_stamp = sampleTime(odom_age_us);
 
     imu_msg = imu.getData();
     mag_msg = mag.getData();
@@ -190,14 +347,10 @@ static void publishData(void)
     imu_msg.header.stamp.nanosec = stamp.tv_nsec;
     mag_msg.header.stamp.sec = stamp.tv_sec;
     mag_msg.header.stamp.nanosec = stamp.tv_nsec;
-    RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL));
-#ifndef USE_FAKE_MAG
-    RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL));
-#endif
 
     (void)memset(&odom_msg, 0, sizeof(odom_msg));
-    odom_msg.header.stamp.sec = stamp.tv_sec;
-    odom_msg.header.stamp.nanosec = stamp.tv_nsec;
+    odom_msg.header.stamp.sec = odom_stamp.tv_sec;
+    odom_msg.header.stamp.nanosec = odom_stamp.tv_nsec;
     odom_msg.header.frame_id.data = (char *)"odom";
     odom_msg.header.frame_id.size = strlen("odom");
     odom_msg.header.frame_id.capacity = odom_msg.header.frame_id.size + 1;
@@ -210,7 +363,6 @@ static void publishData(void)
     odom_msg.pose.pose.orientation.w = cos(odom.yaw_rad * 0.5);
     odom_msg.twist.twist.linear.x = odom.linear_mps;
     odom_msg.twist.twist.angular.z = odom.angular_rps;
-    if (odom.valid) RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL));
 
     debug_left_msg.x = debug.wheel[0].target_rpm;
     debug_left_msg.y = debug.wheel[0].measured_rpm;
@@ -221,9 +373,32 @@ static void publishData(void)
     debug_pwm_msg.x = debug.pwm[0];
     debug_pwm_msg.y = debug.pwm[1];
     debug_pwm_msg.z = teensy_zd_outputs_enabled() ? 1.0 : 0.0;
-    RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL));
-    RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL));
-    RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL));
+    {
+        /* Only a new valid sample is published; a cached pose is never restamped. */
+        uint32_t mask = (1u << TLM_IMU) | (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
+#ifndef USE_FAKE_MAG
+        mask |= 1u << TLM_MAG;
+#endif
+        if (odom_fresh) mask |= 1u << TLM_ODOM;
+        oamr_tlm_load(&tlm, mask);
+    }
+}
+
+/* Publishes at most one pending message, only if its worst-case bound ends
+ * before the next control tick. */
+static void telemetryStep(void)
+{
+    switch (oamr_tlm_next(&tlm, micros(), next_control_us, tlm_cost_us, TLM_COUNT)) {
+    case TLM_ODOM: RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL)); break;
+    case TLM_IMU: RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL)); break;
+#ifndef USE_FAKE_MAG
+    case TLM_MAG: RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL)); break;
+#endif
+    case TLM_LEFT: RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL)); break;
+    case TLM_RIGHT: RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL)); break;
+    case TLM_PWM: RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL)); break;
+    default: break;
+    }
 }
 
 static bool createEntities(void)
@@ -272,6 +447,20 @@ static bool createEntities(void)
         encCalCallback, ON_NEW_DATA));
     ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &enable_subscriber, &enable_msg,
         enableCallback, ON_NEW_DATA));
+    /* Bound each reliable publication's delivery-confirmation wait (default
+     * 1 s). QoS and topics are unchanged; an unconfirmed sample is counted in
+     * publish_errors and the reliable stream keeps retransmitting it. */
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&odom_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&imu_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+#ifndef USE_FAKE_MAG
+    ENTITY_STEP(0u, rmw_uros_set_publisher_session_timeout(
+        rcl_publisher_get_rmw_handle(&mag_publisher), OAMR_UROS_PUBLISH_TIMEOUT_MS));
+#endif
+    oamr_tlm_load(&tlm, 0u);
+    last_ping_ms = millis();
+    ping_misses = 0u;
     rc = rmw_uros_sync_session(1000);
     if (rc != RCL_RET_OK || !rmw_uros_epoch_synchronized()) {
         teensy_zd_host_link(false);
@@ -316,31 +505,54 @@ static void destroyEntities(void)
 
 void setup(void)
 {
+    /* Motor pins inactive and the fault kill installed before any USB wait. */
+    teensy_zd_board_safe_start();
     pinMode(LED_PIN, OUTPUT);
+    TRACE_BANNER();
     /* Motor outputs are made inactive before any IMU, transport or agent work. */
+    TRACE_START(1, "teensy_zd_board_setup");
     teensy_zd_board_setup();
+    TRACE_DONE(1, "teensy_zd_board_setup");
+    TRACE_START(2, "Serial.begin");
     Serial.begin(BAUDRATE);
 #ifdef ESP32
     Serial.setRxBufferSize(1024);
 #endif
+    TRACE_DONE(2, "Serial.begin");
+    TRACE_START(3, "Wire.begin/BOARD_INIT");
 #ifdef BOARD_INIT
     BOARD_INIT
 #else
     Wire.begin();
 #endif
+    TRACE_DONE(3, "Wire.begin/BOARD_INIT");
+    TRACE_START(4, "initWifis/initOta");
     initWifis();
     initOta();
-    if (!imu.init()) {
+    TRACE_DONE(4, "initWifis/initOta");
+    TRACE_START(5, "imu.init");
+    if (!TRACE_OK(5, "imu.init", imu.init())) {
         Serial.println("IMU init failed");
         syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
         while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
     }
-    if (!mag.init()) {
+    TRACE_DONE(5, "imu.init");
+    TRACE_START(6, "mag.init");
+    if (!TRACE_OK(6, "mag.init", mag.init())) {
         Serial.println("MAG init failed");
         syslog(LOG_INFO, "%s MAG init failed %lu", __FUNCTION__, millis());
         while (true) { flashLED(4); runWifis(); runOta(); teensy_zd_board_tick(); }
     }
+    TRACE_DONE(6, "mag.init");
+    TRACE_START(7, "initLidar");
     initLidar();
+    TRACE_DONE(7, "initLidar");
+    TRACE_START(8, "set_microros_serial_transports");
+#ifdef OAMR_TEENSY_LATE_PIT
+    /* DEBUG ONLY, never for motion: the 1 kHz safety timer starts here instead of
+     * in teensy_zd_board_setup(). Until now outputs are neutral and latched. */
+    teensy_zd_board_start_safety();
+#endif
 #ifdef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
     static struct micro_ros_agent_locator locator;
     locator.address = AGENT_IP;
@@ -348,13 +560,20 @@ void setup(void)
     rmw_uros_set_custom_transport(false, (void *)&locator, platformio_transport_open,
         platformio_transport_close, platformio_transport_write, platformio_transport_read);
 #else
-    set_microros_serial_transports(Serial);
+    rmw_uros_set_custom_transport(true, (void *)static_cast<Stream *>(&Serial), oamr_transport_open,
+        oamr_transport_close, oamr_transport_write, oamr_transport_read);
 #endif
+    TRACE_DONE(8, "set_microros_serial_transports");
+    TRACE_START(9, "end_of_setup");
 #ifdef BOARD_INIT_LATE
     BOARD_INIT_LATE
 #endif
     next_control_us = micros();
     syslog(LOG_INFO, "%s Ready %lu", __FUNCTION__, millis());
+    TRACE_DONE(9, "end_of_setup");
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    next_control_us = micros(); /* the blinks above must not look like a late control tick */
+#endif
 }
 
 void loop(void)
@@ -378,10 +597,34 @@ void loop(void)
         publish_due = true;
     }
 
+#ifdef OAMR_TEENSY_SETUP_TRACE
+    /* Print only while WAITING_AGENT; once it is left, never again (clean XRCE stream). */
+    static bool loop_traced;
+    static uint32_t last_ping_print_ms;
+    if (state != WAITING_AGENT) trace_quiet = true;
+    if (!trace_quiet && !loop_traced) {
+        loop_traced = true;
+        Serial.println("L1 loop entered");
+    }
+#endif
     switch (state) {
     case WAITING_AGENT:
+#ifdef OAMR_TEENSY_SETUP_TRACE
+        EXECUTE_EVERY_N_MS(500,
+            int ping_rc = (int)rmw_uros_ping_agent(100, 1);
+            state = (RMW_RET_OK == ping_rc) ? AGENT_AVAILABLE : WAITING_AGENT;
+            if (state == WAITING_AGENT && !trace_quiet &&
+                (uint32_t)(millis() - last_ping_print_ms) >= 2000u) {
+                last_ping_print_ms = millis();
+                Serial.print("L2 ping rc ");
+                Serial.print(ping_rc);
+                Serial.print(" ");
+                Serial.println((unsigned long)millis());
+            });
+#else
         EXECUTE_EVERY_N_MS(500,
             state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_AVAILABLE : WAITING_AGENT;);
+#endif
         break;
     case AGENT_AVAILABLE:
         syslog(LOG_INFO, "%s agent available %lu", __FUNCTION__, millis());
@@ -390,19 +633,30 @@ void loop(void)
         else teensy_zd_host_link(true);
         break;
     case AGENT_CONNECTED:
+        /* Each blocking step runs only if its bound ends before the next
+         * control tick; otherwise it waits for a later pass (T3). */
 #ifndef USE_STAY_CONNECTED
-        EXECUTE_EVERY_N_MS(200,
-            state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1)) ? AGENT_CONNECTED : AGENT_DISCONNECTED;
-            if (state == AGENT_CONNECTED) teensy_zd_host_activity(););
+        if ((uint32_t)(millis() - last_ping_ms) > 200u &&
+            oamr_budget_allows(micros(), next_control_us, OAMR_COST_PING_US)) {
+            bool ping_ok = RMW_RET_OK == rmw_uros_ping_agent(OAMR_UROS_PING_TIMEOUT_MS, 1);
+            last_ping_ms = millis();
+            if (ping_ok) teensy_zd_host_activity();
+            if (oamr_ping_lost(&ping_misses, ping_ok)) state = AGENT_DISCONNECTED;
+        }
 #endif
-        if (state == AGENT_CONNECTED) {
+        if (state == AGENT_CONNECTED &&
+            oamr_budget_allows(micros(), next_control_us, OAMR_COST_SPIN_US)) {
             rcl_ret_t spin_rc = rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
             if (spin_rc != RCL_RET_OK && spin_rc != RCL_RET_TIMEOUT) {
                 state = AGENT_DISCONNECTED;
                 teensy_zd_host_link(false);
-            } else if (publish_due) {
-                publish_due = false;
-                publishData();
+            } else {
+                if (publish_due &&
+                    oamr_budget_allows(micros(), next_control_us, OAMR_COST_SENSOR_READ_US)) {
+                    publish_due = false;
+                    prepareTelemetry();
+                }
+                telemetryStep();
             }
         }
         break;

@@ -14,6 +14,7 @@ typedef struct {
     oamr_zd_output_provider_t provider;
     uint32_t boot_disabled;
     uint32_t publish_errors;
+    uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
     volatile uint64_t safety_now_us;
     volatile uint64_t safety_cmd_us;
@@ -21,6 +22,9 @@ typedef struct {
     volatile uint64_t safety_tick_us;
     volatile uint32_t safety_cutoffs;
     volatile uint32_t safety_cutoff_mask;
+    volatile uint32_t safety_hw_last; /* free-running counter at the last callback */
+    volatile uint32_t safety_hw_rem;  /* sub-microsecond counter remainder */
+    volatile uint32_t safety_max_gap_us;
     volatile uint8_t safety_running;
     volatile uint8_t safety_isr_latched;
     uint8_t safety_main_latched;
@@ -33,9 +37,20 @@ typedef struct {
 
 extern teensy_zd_board_t teensy_zd;
 
+/* First call in setup(), before any USB wait or trace output: configures the
+ * six motor pins inactive and installs the fault-context motor kill. Also
+ * called by teensy_zd_board_setup(); repeating it is harmless. */
+void teensy_zd_board_safe_start(void);
+
 /* Call before IMU, micro-ROS or other potentially blocking initialisation.
  * Constructs the real PWM/GPIO adapter and confirms both wheels disabled. */
 void teensy_zd_board_setup(void);
+
+#ifdef OAMR_TEENSY_LATE_PIT
+/* DEBUG ONLY, never for motion: starts the 1 kHz safety timer that
+ * teensy_zd_board_setup() otherwise starts. Call once at the end of setup(). */
+void teensy_zd_board_start_safety(void);
+#endif
 
 /* Normal 50 Hz control call from the main loop. An independent 1 ms PIT ISR
  * cuts physical outputs if this loop, a command or the host misses its deadline. */
@@ -52,6 +67,10 @@ bool teensy_zd_outputs_enabled(void);
 uint32_t teensy_zd_inhibit(void);
 void teensy_zd_debug(oamr_zd_debug_t *debug);
 void teensy_zd_odom(oamr_zd_odom_t *odom);
+/* True once per new valid odometry sample no older than two control periods;
+ * *age_us is its age on the board clock. Otherwise odom is marked invalid with
+ * zero velocity and must not be published (no restamping of cached poses). */
+bool teensy_zd_odom_take(oamr_zd_odom_t *odom, uint64_t *age_us);
 
 #ifdef __cplusplus
 }
