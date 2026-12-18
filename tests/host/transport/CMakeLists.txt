@@ -26,6 +26,7 @@ set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 # Portable byte transport pieces: pure C11, no HAL, no register access.
 add_library(oamr_transport STATIC
     ${REPO_ROOT}/firmware/transport/src/byte_ring.c
+    ${REPO_ROOT}/firmware/transport/src/fdcan_rx.c
     ${REPO_ROOT}/firmware/transport/src/uart_rx.c
 )
 target_include_directories(oamr_transport PUBLIC ${REPO_ROOT}/firmware/transport/include)
@@ -47,3 +48,4 @@ endfunction()
 
 oamr_add_transport_test(test_byte_ring)
 oamr_add_transport_test(test_uart_rx)
+oamr_add_transport_test(test_fdcan_rx)

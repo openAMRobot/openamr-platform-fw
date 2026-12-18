@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_can.h"
+#include "board_fdcan_rx.h"
 
 #include "board_can2.h"
 #include "board_clock.h"
@@ -59,8 +60,7 @@ bool board_can1_start(void)
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 {
-  FDCAN_RxHeaderTypeDef header;
-  uint8_t data[8];
+  oamr_fdcan_rx_frame_t element;
   uint64_t now_us = 0U;
 
   if (hfdcan == &hfdcan2)
@@ -77,16 +77,23 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
     return;
   }
   (void)board_clock_now_us(&now_us); /* interrupt-safe: the update runs with interrupts masked */
-  while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U)
+  for (;;)
   {
     uint32_t next;
+    const board_fdcan_rx_result_t result = board_fdcan_rx_fifo0_pop(hfdcan, &element);
 
-    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &header, data) != HAL_OK)
+    if (result == BOARD_FDCAN_RX_EMPTY)
     {
       break;
     }
     can1_stats.rx_frames++;
-    if (header.IdType != FDCAN_STANDARD_ID || header.RxFrameType != FDCAN_DATA_FRAME || header.DataLength > 8U)
+    if (result == BOARD_FDCAN_RX_REJECTED)
+    {
+      can1_stats.rx_malformed++; /* checked and acknowledged before any copy (finding H6) */
+      can1_stats.rx_rejected++;
+      continue;
+    }
+    if (element.extended || element.remote)
     {
       can1_stats.rx_rejected++;
       continue;
@@ -98,9 +105,9 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
       continue;
     }
     (void)memset(&rxq[rx_head].frame, 0, sizeof(rxq[rx_head].frame));
-    rxq[rx_head].frame.id = header.Identifier;
-    rxq[rx_head].frame.dlc = (uint8_t)header.DataLength;
-    (void)memcpy(rxq[rx_head].frame.data, data, header.DataLength);
+    rxq[rx_head].frame.id = element.id;
+    rxq[rx_head].frame.dlc = element.dlc;
+    (void)memcpy(rxq[rx_head].frame.data, element.data, element.dlc);
     rxq[rx_head].rx_us = now_us;
     __DMB();
     rx_head = next;
