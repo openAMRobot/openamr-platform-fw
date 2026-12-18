@@ -94,18 +94,18 @@ reaches the controller. The first power-up checklist has the items for that (33,
 ## 7. Link load and the baud rate
 
 Measured in CI by the test "The Link Load Is Measured" (ten seconds of virtual time, both topics at their rates, /cmd_vel and the heartbeat at 20 Hz, the enable counter at 2 Hz, the agent confirming
-every reliable message), job 154714046695 of 4360238:
+every reliable message), jobs 154714046695 (4360238) and 154762152209 (1a95d3b), the two runs give the ranges:
 
 | Build baud | The controller sends | The controller receives | Of the line (10 bits a byte) |
 |---|---|---|---|
-| 115200 | 3424 B/s | 2571 B/s | **29.7 %** and 22.3 % |
-| 921600 | 3428 B/s | 2577 B/s | 3.7 % and 2.8 % |
+| 115200 | 3424 to 3852 B/s | 2571 to 4422 B/s | **29.7 to 33.4 %** and 22.3 to 38.4 % |
+| 921600 | 3428 to 3867 B/s | 2577 to 4503 B/s | 3.7 to 4.2 % and 2.8 to 4.9 % |
 
-Rates seen by the probe on the same runs: /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (longest gap 201 ms) at 115200; 10.0007 Hz (101 ms) and 5.0005 Hz (201 ms) at 921600;
+Rates seen by the probe in the run of 4360238: /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (longest gap 201 ms) at 115200; 10.0007 Hz (101 ms) and 5.0005 Hz (201 ms) at 921600;
 no skipped sequence number, no byte refused by the transmit ring, no write timeout. About 3.4 kB/s out is the 15 messages a second (about 230 bytes each, with the framing and the reliable-stream
 traffic) plus the heartbeats of the stream.
 
-**Decision for Evans (TODO(Evans)):** 115200 carries today's content with 70 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
+**Decision for Evans (TODO(Evans)):** 115200 carries today's content with 60 % of the line free in each direction, so it is enough for the first power-up and is the default. A longer fault list
 (up to 16 faults, 16 subsystems and 8 constraints in one message: not measured, a few hundred bytes more), a second subscribed topic or an error rate on a real cable would use that margin; 921600 gives a factor 8 and costs nothing
 in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 33). The baud rate stays a build setting
 (`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600, and both pass the same tests.

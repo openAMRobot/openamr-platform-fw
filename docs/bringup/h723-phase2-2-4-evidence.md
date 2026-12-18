@@ -27,7 +27,10 @@ node are real, the UART header of the Jetson, the cable and the electrical layer
 | `c481b19`, `0e67c05` | the agent started from its workspace; python3-numpy; the probe on the system Python |
 | `6a65ada` | **the cause of the dropped sessions**: a reliable publish needs a delivery wait (below) |
 | `4360238` | the entity creation waits up to 1000 ms; the probe's queue is deeper than the publisher's |
-| this commit | the numbers and the document |
+| `10177a0` | documents (the first version of this one); its CI run is red once, see finding 5 |
+| `bc76641`, `7540606` | a message that the agent did not confirm in time is kept and sent again before any newer one; the test counts unconfirmed publishes (4 of 130) instead of forbidding them |
+| `1a95d3b` | the session ends after 3 s of failed publishes or two missed pings, not after twenty failed publishes (a busy runner ended one) |
+| the documents commit | the numbers of `1a95d3b` |
 
 ## Findings that the first CI runs gave
 
@@ -37,10 +40,14 @@ node are real, the UART header of the Jetson, the cable and the electrical layer
    (`OAMR_UROS_PUBLISH_TIMEOUT_MS`). The wait is a run of the transport's read, which runs the main-loop service (Y32, supervisor, watchdog), so the safety path is not delayed by it.
 2. The probe subscribed with the contract's depth of 1 and lost a message that its executor had not taken before the next arrived (a gap of one in the sequence). The probe's queue is 100 deep; the publisher keeps depth 1.
 3. One creation of the entities on the 921600 image failed at the /cmd_vel subscription after 200 ms (the agent was slow under load): the creation timeout is 1000 ms (the agent is pinged first, so a missing agent costs 40 ms).
-4. The CI scaffolding took more runs than the firmware (no Debian agent package, `set -u` in ROS 2 setup scripts, the agent started without its workspace, numpy not seen by the runner's Python, a malformed
+4. A publish that is not confirmed in 20 ms is not a lost message: the rosidl message is kept and sent again before any newer one (a repeat of a sequence number is possible, a skip is not). The run of `10177a0` (a
+   documents-only commit) had one skip (12, 14) on the 921600 image before this retry existed, and the run of `7540606` ended one session on a busy runner because twenty failed publishes in a row (0.4 s) were
+   taken as a lost agent; that rule is now 3 s without a success (`OAMR_UROS_PUBLISH_STALL_MS`) or two missed pings. These are the only flaky results seen; the final run is green, but it is one run: the 20 ms and 3 s
+   values are the first to look at if a micro-ROS test goes red without a change of the firmware.
+5. The CI scaffolding took more runs than the firmware (no Debian agent package, `set -u` in ROS 2 setup scripts, the agent started without its workspace, numpy not seen by the runner's Python, a malformed
    dump keyword). Each is a commit above; none changed the status content or the safety path.
 
-## Results at `4360238`
+## Results at `1a95d3b`
 
 Host tests (gcc 13.3.0, ASan and UBSan): common 1 of 1, drive 15 of 15, transport 2 of 2, base_io 15 of 15, motion 2 of 2, base_status 1 of 1 (11 tests, 123 checks). Cross-builds with arm-none-eabi-gcc 13.2.1 (text, data, bss,
 without the library, local and CI): Release 61112/96/51520, Release-X3 61120/96/51520, Release-Robot 61112/96/51520, Release-Robot-921600 61184/96/51520 (bss includes the 32 KB heap reserve and the 2 KB TX ring);
@@ -51,15 +58,17 @@ Robot suite, CI job `renode-boot` (six images, the whole of PART B and the four 
 
 | Test (tag uros) | What it checks | Result |
 |---|---|---|
-| The Agent Connects And The Status Topics Arrive At Their Rates In Order | one session; /base/status 10.0002 Hz (longest gap 101 ms) and /base/aux_status 4.9999 Hz (201 ms) at 115200, 10.0007 Hz and 5.0005 Hz at 921600; boot_id the controller's; no skipped sequence number; the lift permit UNKNOWN | pass on both |
+| The Agent Connects And The Status Topics Arrive At Their Rates In Order | one session; /base/status 10.0012 Hz (longest gap 101 ms) and /base/aux_status 5.0005 Hz (201 ms) at 115200, 9.9999 Hz and 5.0001 Hz at 921600; boot_id the controller's; no skipped sequence number; the lift permit UNKNOWN | pass on both |
 | A Command Over ROS Reaches The CAN Frames | the heartbeat, /cmd_vel and the enable counter fill the host struct; the supervisor enables; the velocity targets at the drive model are those of the twist; the same enable counter again is not a new request | pass on both |
 | A Restarted Agent Is Reconnected | the agent is killed (the client notices) and a new one is found; the sequence goes on counting by one | pass on both |
-| The Link Load Is Measured | 29.7 % of the line sent and 22.3 % received at 115200 (3424 and 2571 B/s); 3.7 % and 2.8 % at 921600; no refused byte, no write timeout | pass on both |
+| The Link Load Is Measured | 33.4 % of the line sent and 38.4 % received at 115200 (3852 and 4422 B/s; the run of `4360238` gave 29.7 % and 22.3 %: the figure moves with the retries and the agent's timing); 4.2 % and 4.9 % at 921600; no refused byte, no write timeout | pass on both |
 | A Hang Of The Main Loop Resets The Controller Into The Safe State | Debug image only (`board_debug_stall_request`): the watchdog resets the controller about 100 ms after the last refresh (uwTick restarts), the reserved outputs never go high, the supervisor is disabled and the drive's brake never released after the reset, and the client connects again | pass |
 
-ELF files that Renode ran in the micro-ROS job (SHA-256): Release-Robot-Uros `eb9e0746e73f9bf15693ee1233630e719ed84f6332202c58e1aea545387ea516`, Release-Robot-921600-Uros
-`d1a64d731349041acf94cc101b6c80a0bc8d5a2f2f4be7afbe41b9a4acf35620`, Debug-Robot-Uros `3e80fb2654c59740326cb33f2888a0971216713a21d9808a9c8546d8b759f223`. The six images of `renode-boot` are listed in its
-step summary ("ELF SHA-256").
+ELF files that Renode ran at `1a95d3b` (SHA-256): Release-Robot-Uros `405b5af89016da2d53ba6ce781b356372c3447dccba715091200520819c0e162`, Release-Robot-921600-Uros
+`e82b76a68f480b3e8712b3c2a1ee01fe45485b7b0572e77abdaf548446ff6e6d`, Debug-Robot-Uros `003041aa4683f1d0a3d037df896170e7cbb233204d727412cd3b37b99240f098`; and of the six images of `renode-boot`:
+Release-Defaults `e981dab1af018cd229618172b313f8d5648fde39a17119e98006bfd73135d9b7`, Release-Rulings-Open `8219f328face9bb26bba9bd02505b28ab4ecc71c188038d81ddaad9251ee41d5`, Release-Robot-921600
+`25d293bdfb506f1d537af2258b0e2a4e27d777e725f48d8693568569fb8b6ccb`, Release `b0cf62bd468698068e26e25250b8a8980593eaf7894c42790b72945d6452939b`, Release-X3 `ff3e8c9f1004a7da0f4a1ebdd115d8dd70f6d7d221702c71ea4a9ebf9f5cadaf`,
+Release-Robot `4bd036af421431de135579ad1215c44510206d9aa73940abb1882d5972164fc3`. Test counts of the two jobs: renode-boot 316 OK, 56 skipped (the tests that do not apply to an image); renode-uros 9 OK, 177 skipped.
 
 ## Core diff against the step 2.1 base (64b5848)
 
@@ -68,15 +77,15 @@ directories.**
 
 ## CI (PR #97)
 
-| Job | Run |
+| Job (all at `1a95d3b`, all green) | Run |
 |---|---|
-| libmicroros (cache hit or build, artifact `libmicroros`) | [4360238](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863760/job/154711221234) |
-| Renode micro-ROS tests (real agent, ROS 2 Jazzy) | [green, 3 images](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863760/job/154714046695) |
-| Renode boot tests (six images) | [green, six images](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863760/job/154711220560) |
-| STM32H723 Release / Debug | [Release](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863369/job/154711220243) / [Debug](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863369/job/154711220848) |
-| Host module tests | [green](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50168863547/job/154711221506) |
+| libmicroros (cache hit or build, artifact `libmicroros`) | [job](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416565/job/154761981009) |
+| Renode micro-ROS tests (real agent, ROS 2 Jazzy), three images | [job](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416565/job/154762152209) |
+| Renode boot tests, six images | [job](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416565/job/154761980341) |
+| STM32H723 Release / Debug | [Release](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416472/job/154761979864) / [Debug](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416472/job/154761979574) |
+| Host module tests | [job](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50183416520/job/154761979860) |
 
-Red jobs on the way (each commit above has its job): `1e134ba` libmicroros (`set -u`), `9601f24` and `137cb96` to `531ab86` the micro-ROS job (the findings above).
+Red jobs on the way (each commit above has its job): `1e134ba` libmicroros (`set -u`); the micro-ROS job of `9601f24`, `137cb96`, `2537cca`, `b8d20e0`, `f20baae`, `c481b19`, `0e67c05` (the scaffolding), `531ab86`, `6a65ada` (the publish), `10177a0`, `bc76641`, `7540606` (the findings above). The six-image job was red only for `0e67c05` (a suite setup error of the dump keyword).
 
 ## What is not proven
 
