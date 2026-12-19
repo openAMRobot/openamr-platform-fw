@@ -109,7 +109,7 @@ that CubeMX writes itself once the settings in section 1 are in the .ioc; compar
 |---|---|
 | Includes | `board_boot.h`, `board_clock.h`, `board_debug.h`, `board_loop.h`, `board_watchdog.h`, `oamr_board_config.h` |
 | 1 (start of `main`) | `board_boot_capture_reset_cause()`, `board_boot_safe_outputs()` |
-| Init (after `HAL_Init`) | `board_watchdog_freeze_in_debug()`, `board_watchdog_start_boot()` (else `Error_Handler`), `board_debug_mark_init_start()` |
+| Init (after `HAL_Init`) | `board_watchdog_configure_debug_halt()`, `board_watchdog_start_boot()` (else `Error_Handler`), `board_debug_mark_init_start()` |
 | 2 | the pin-map exceptions (`HAL_GPIO_DeInit` of PA0, PC12, PF7, PE1, and PE1 as output), `board_clock_init()`, `board_loop_init()`, `board_debug_mark_init_end()`, `board_watchdog_switch_to_run()` (else `Error_Handler`) |
 | 3 (main loop) | `board_loop_pass();` |
 | ETH_Init 0 | `if (OAMR_ETH_ENABLE == 0U) { return; }` |

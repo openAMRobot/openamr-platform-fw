@@ -62,6 +62,9 @@ jobs:
       - name: Early boot path has no stack use and no RAM write before ACTVOSRDY (disassembly)
         run: python3 ../../../tools/ci/check_early_boot.py --header Config/oamr_early_boot.h build/${{ matrix.preset }}/OpenAMRobot.elf
 
+      - name: IWDG1 debug-halt policy (Debug freezes, Release unfreezes) in the image
+        run: python3 ../../../tools/ci/check_iwdg_freeze.py --preset ${{ matrix.preset }} build/${{ matrix.preset }}/OpenAMRobot.elf
+
       - name: STM32 memory policy (descriptors, stack, SRAM split)
         run: |
           python3 ../../../tools/ci/check_stm32_memory.py --profile memory-init \

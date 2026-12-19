@@ -162,8 +162,10 @@ _Static_assert(OAMR_TIM13_PERIOD == (UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - 1
  * watchdog (USER CODE IWDG1_Init 0). Window mode is off (the reset value of
  * IWDG_WINR is 0xFFF and the code never writes it).
  *
- * The watchdog is frozen while a debugger halts the core
- * (DBGMCU_APB4FZ1.IWDG1, set before it starts). The option bytes must leave
+ * The watchdog is frozen while a debugger halts the core ONLY in a Debug build
+ * (DBGMCU_APB4FZ1.IWDG1, set before it starts); a Release build clears that bit
+ * explicitly, so a halted core is reset (independent firmware audit, 19 Dec
+ * spot-check, option B). The option bytes must leave
  * the IWDG in software mode (IWDG1_HW = 0, the factory default), so that it
  * starts only where this code starts it; a bench item checks that.
  *

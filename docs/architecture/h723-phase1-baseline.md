@@ -153,8 +153,11 @@ timeout can be lengthened without a prescaler change.
 
 The run worst case: the loop must refresh within 95.2 ms (fastest LSI), so the main-loop stall
 budget is 45 ms. It is raised only if the bench shows that micro-ROS or the serial link legitimately
-blocks the loop longer than that. The counter is frozen while a debugger halts the core
-(`DBGMCU_APB4FZ1.IWDG1`, bit 18, RM0468 page 3233, set before the start). The option bytes stay in
+blocks the loop longer than that. The counter is frozen while a debugger halts the core **in a Debug
+build only** (`DBGMCU_APB4FZ1.IWDG1`, bit 18, RM0468 page 3233, set before the start). A Release build
+clears the bit explicitly (`__HAL_DBGMCU_UnFreeze_IWDG1`; the register survives a system reset), so a halted
+core is reset like a hung one (independent firmware audit, 19 Dec spot-check, option B;
+`board_watchdog_configure_debug_halt()`; checked in the image by `tools/ci/check_iwdg_freeze.py`). The option bytes stay in
 software mode (`IWDG1_HW` = 0, the factory default): a bench item checks it.
 
 **The switch (RM0468 Rev 3 section 50.3.3 and IWDG_SR, section 50.4.4).** Start: write 0xCCCC (the

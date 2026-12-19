@@ -361,7 +361,7 @@ static void test_watchdog_matches_header_and_init(void)
     /* The generated call stays in the sequence (the .ioc holds the run values); it returns at once because the
      * board code has already started the watchdog, see test_watchdog_starts_after_hal_init. */
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
-    CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
+    CHECK(strstr(main_text, "board_watchdog_configure_debug_halt();") != NULL);
     /* The generated IWDG call stays last in the sequence, after ADC1. */
     CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
     {
@@ -391,7 +391,7 @@ static void test_watchdog_starts_after_hal_init_and_switches_before_the_loop(voi
 {
     const char *safe = strstr(main_text, "board_boot_safe_outputs();");
     const char *hal = strstr(main_text, "  HAL_Init();");
-    const char *freeze = strstr(main_text, "  board_watchdog_freeze_in_debug();");
+    const char *freeze = strstr(main_text, "  board_watchdog_configure_debug_halt();");
     const char *start = strstr(main_text, "board_watchdog_start_boot()");
     const char *clock = strstr(main_text, "  SystemClock_Config();\n");
     const char *gpio = strstr(main_text, "  MX_GPIO_Init();\n");
@@ -935,6 +935,67 @@ static void test_stdio_has_no_absent_hook_path(void)
     free(syscalls);
 }
 
+/* The statements of board_watchdog_configure_debug_halt() that the compiler keeps in a build: the text between
+ * "#ifdef DEBUG" and "#else" in a Debug build, between "#else" and "#endif" in any other. Returned in a static buffer. */
+static const char *debug_halt_statements(const char *text, int debug_build)
+{
+    static char buffer[1024];
+    const char *fn = strstr(text, "void board_watchdog_configure_debug_halt(void)");
+    const char *ifdef = fn != NULL ? strstr(fn, "#ifdef DEBUG\n") : NULL;
+    const char *els = ifdef != NULL ? strstr(ifdef, "#else\n") : NULL;
+    const char *endif_ = els != NULL ? strstr(els, "#endif\n") : NULL;
+    const char *from;
+    const char *to;
+    size_t len;
+
+    if (ifdef == NULL || els == NULL || endif_ == NULL) {
+        return NULL;
+    }
+    from = debug_build ? ifdef + strlen("#ifdef DEBUG\n") : els + strlen("#else\n");
+    to = debug_build ? els : endif_;
+    len = (size_t)(to - from);
+    if (len >= sizeof buffer) {
+        return NULL;
+    }
+    memcpy(buffer, from, len);
+    buffer[len] = '\0';
+    return buffer;
+}
+
+static void test_iwdg_debug_halt_policy_depends_on_the_build_type(void)
+{
+    char *wd = read_board_file("App/Src/board_watchdog.c");
+    const char *debug_build;
+    char debug_copy[1024];
+    const char *release_build;
+
+    CHECK(wd != NULL);
+    if (wd == NULL) {
+        return;
+    }
+    /* Independent firmware audit, 19 Dec spot-check, option B: the watchdog is frozen while a debugger halts the
+     * core only in a Debug build; a Release build clears the freeze bit explicitly. One statement each, none shared. */
+    CHECK(count_substr(wd, "__HAL_DBGMCU_FREEZE_IWDG1();") == 1u);
+    CHECK(count_substr(wd, "__HAL_DBGMCU_UnFreeze_IWDG1();") == 1u);
+    debug_build = debug_halt_statements(wd, 1);
+    CHECK(debug_build != NULL);
+    if (debug_build != NULL) {
+        (void)snprintf(debug_copy, sizeof debug_copy, "%s", debug_build);
+        CHECK(strstr(debug_copy, "__HAL_DBGMCU_FREEZE_IWDG1();") != NULL);
+        CHECK(strstr(debug_copy, "UnFreeze") == NULL);
+    }
+    release_build = debug_halt_statements(wd, 0);
+    CHECK(release_build != NULL);
+    if (release_build != NULL) {
+        CHECK(strstr(release_build, "__HAL_DBGMCU_UnFreeze_IWDG1();") != NULL);
+        CHECK(strstr(release_build, "__HAL_DBGMCU_FREEZE_IWDG1();") == NULL);
+    }
+    /* The old unconditional function is gone, and nothing else touches the freeze bit. */
+    CHECK(strstr(wd, "freeze_in_debug") == NULL);
+    CHECK(strstr(main_text, "FREEZE_IWDG1") == NULL && strstr(main_text, "UnFreeze_IWDG1") == NULL);
+    free(wd);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -960,6 +1021,7 @@ int main(void)
     RUN(test_ethernet_is_kept_but_not_initialised);
     RUN(test_early_power_wait_is_bounded);
     RUN(test_stdio_has_no_absent_hook_path);
+    RUN(test_iwdg_debug_halt_policy_depends_on_the_build_type);
     free(ioc_text);
     free(main_text);
     return TEST_END();

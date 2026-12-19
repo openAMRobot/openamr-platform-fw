@@ -21,9 +21,16 @@ typedef enum
 static volatile wdg_state_t state = WDG_STOPPED;
 static volatile uint32_t refresh_violations;
 
-void board_watchdog_freeze_in_debug(void)
+void board_watchdog_configure_debug_halt(void)
 {
+#ifdef DEBUG
+  /* Debug build only: the watchdog stops while a debugger halts the core, so that a breakpoint does not reset the board. */
   __HAL_DBGMCU_FREEZE_IWDG1();
+#else
+  /* Release: the watchdog keeps counting while a debugger halts the core. The bit survives a system reset, so a
+   * freeze left by an earlier debug session is cleared explicitly, not assumed away. */
+  __HAL_DBGMCU_UnFreeze_IWDG1();
+#endif
 }
 
 /* Step 2 to 5 of RM0468 section 50.3.3: unlock, write PR and RLR, wait for the
