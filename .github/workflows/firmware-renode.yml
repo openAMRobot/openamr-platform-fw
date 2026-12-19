@@ -1,8 +1,8 @@
 name: Firmware Renode checks
 
 # Renode runs of the real STM32H723 images (independent firmware audit, 18 Dec and 19 Dec spot-check):
-#   early boot: no RAM write before the regulator is ready, bounded resets when it never is (Debug and Release),
-#               with a negative control that must FAIL on the image of the commit before the fix
+#   early boot: no RAM write before the regulator is ready, 3 attempts and then a park when it never is (Debug and Release),
+#               with negative controls that must FAIL on the images of the commits before each fix
 #   stdio smoke: what the target C library returns for stdio calls, with and without board_stdio.c
 # Renode is installed from a pinned release and checked by SHA-256.
 
@@ -31,6 +31,8 @@ env:
   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
   # The last commit before the stackless early-boot fix: its Debug image pushes LR before ACTVOSRDY.
   CONTROL_COMMIT: d7bf88bdd525e69a55d9488840bbabcb2772803f
+  # The last commit before the park after 3 failed waits: it resets again and again when the regulator never comes.
+  RESET_LOOP_CONTROL_COMMIT: 083b1951f9b108dab7bbd6575fec0cc697512202
 
 jobs:
   early-boot:
@@ -131,6 +133,53 @@ jobs:
         if: always()
         with:
           name: renode-early-boot-control
+          path: renode-logs
+          if-no-files-found: ignore
+
+  early-boot-reset-loop-control:
+    name: Renode early boot reset-loop control (must fail)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.RESET_LOOP_CONTROL_COMMIT }}
+          path: control
+
+      - name: Install Arm GNU toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi=15:13.2.rel1-2 binutils-arm-none-eabi=2.42-1ubuntu1+23 libnewlib-arm-none-eabi=4.4.0.20231231-2 cmake ninja-build
+
+      - name: Install Renode
+        run: tools/ci/install_renode.sh
+
+      - name: Build the image of the control commit (Debug)
+        working-directory: control/boards/stm32/OpenAMRobot
+        run: |
+          git -C ../../.. log --format='control commit %H' -1
+          cmake --preset Debug
+          cmake --build --preset Debug
+
+      - name: The Renode check must fail on the reset-loop image (no park after 3 attempts)
+        run: |
+          mkdir -p renode-logs
+          set +e
+          python3 tests/renode/early_boot/check_early_boot.py --renode "$RENODE" \
+            --elf control/boards/stm32/OpenAMRobot/build/Debug/OpenAMRobot.elf \
+            --keep renode-logs/early-boot-reset-loop-control.log | tee control.log
+          status=${PIPESTATUS[0]}
+          set -e
+          cat control.log >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 0 ]; then echo "::error::the Renode check passed on the reset-loop image"; exit 1; fi
+          grep -q 'FAIL never-ready: exactly 3 resets' control.log
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: renode-early-boot-reset-loop-control
           path: renode-logs
           if-no-files-found: ignore
 

@@ -422,6 +422,108 @@ static void test_the_time_guard_for_other_pollers(void)
     CHECK(!board_loop_time_valid());
 }
 
+/* ---- Round 5, finding H1 (independent firmware audit, 19 Dec round-4 spot-check) ---------------
+ * The clock started with the proof already granted, and a proof only ever aged in reference time, so
+ * an unchanging reference kept it fresh. Each test is one counterexample of the audit. */
+
+static void test_an_unchanged_first_pass_is_invalid_and_does_not_refresh(void)
+{
+    unsigned int i;
+
+    sim_start();
+    board_loop_pass(); /* nothing has moved since the first sample at init */
+    CHECK(!board_loop_time_valid());
+    CHECK(refreshes == 0u);
+    for (i = 0u; i < 8u; i++) {
+        board_loop_pass();
+    }
+    CHECK(!board_loop_time_valid());
+    CHECK(refreshes == 0u);
+    CHECK(sense_invalidations > 0u);
+}
+
+static void test_time_becomes_valid_only_after_a_completed_proof_window(void)
+{
+    unsigned int i;
+    unsigned int first_valid = 0u;
+
+    sim_start();
+    for (i = 1u; i <= 60u; i++) {
+        healthy(1u);
+        if (board_loop_time_valid() && first_valid == 0u) {
+            first_valid = i;
+        }
+        if (first_valid == 0u) {
+            CHECK(refreshes == 0u);
+        }
+    }
+    /* 20 ms of proven reference time (window_ms), not the first sample. */
+    CHECK(first_valid == 20u);
+    CHECK(refreshes >= 40u);
+    for (i = 0u; i < 5000u; i++) {
+        healthy(1u);
+    }
+    CHECK(board_loop_time_valid());
+    CHECK(!board_clock_failed());
+}
+
+static void test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh(void)
+{
+    unsigned int i;
+    unsigned int before;
+    unsigned int became_invalid = 0u;
+
+    sim_start();
+    for (i = 0u; i < 40u; i++) {
+        healthy(1u);
+    }
+    CHECK(board_loop_time_valid());
+    before = refreshes;
+    /* TIM13 and the HAL tick both stand still: nothing moves, the loop keeps running. */
+    for (i = 1u; i <= 10000u; i++) {
+        pass(0u, 0u);
+        if (!board_loop_time_valid() && became_invalid == 0u) {
+            became_invalid = i;
+        }
+    }
+    CHECK(refreshes == before);
+    CHECK(became_invalid != 0u && became_invalid <= 16u);
+    CHECK(!board_loop_time_valid());
+    CHECK(sense_invalidations > 0u);
+    CHECK(io_resets > 0u);
+}
+
+static void test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid(void)
+{
+    static const uint32_t gaps[] = {65u, 130u, 1000u};
+    unsigned int g;
+    unsigned int i;
+
+    for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+        sim_start();
+        pass(gaps[g], 0u);
+        CHECK(!board_loop_time_valid());
+        CHECK(refreshes == 0u);
+        for (i = 0u; i < 100u; i++) {
+            pass(1u, 0u);
+        }
+        CHECK(!board_loop_time_valid());
+        CHECK(refreshes == 0u);
+    }
+}
+
+static void test_the_65_ms_constant_count_never_refreshes_even_once(void)
+{
+    unsigned int i;
+
+    sim_start();
+    for (i = 0u; i < 10000u; i++) {
+        pass(65u, 0u);
+    }
+    CHECK(refreshes == 0u);
+    CHECK(!board_loop_time_valid());
+}
+
 int main(void)
 {
     RUN(test_healthy_loop_refreshes_every_pass);
@@ -436,5 +538,10 @@ int main(void)
     RUN(test_a_jump_is_latched);
     RUN(test_a_reference_stall_of_3_ms_is_a_jump_and_is_latched);
     RUN(test_the_time_guard_for_other_pollers);
+    RUN(test_an_unchanged_first_pass_is_invalid_and_does_not_refresh);
+    RUN(test_time_becomes_valid_only_after_a_completed_proof_window);
+    RUN(test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh);
+    RUN(test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid);
+    RUN(test_the_65_ms_constant_count_never_refreshes_even_once);
     return TEST_END();
 }

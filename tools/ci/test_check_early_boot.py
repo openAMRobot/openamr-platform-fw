@@ -106,6 +106,40 @@ class CheckEarlyBoot(unittest.TestCase):
         bad = RESET.replace("bl	8000450 <ExitRun0Mode>", "nop")
         self.assertTrue(any("does not call ExitRun0Mode" in e for e in c.check_listing(bad + "\n" + GOOD)))
 
+    # The four ways a listing check that only looks for the known-bad patterns lets a bad image through (independent
+    # firmware audit, 19 Dec round-4 spot-check). The checker must fail closed: each of these must be an error.
+    def test_an_earlier_call_in_reset_handler_fails(self):
+        bad = RESET.replace(" 8006714:\tbl\t8000450 <ExitRun0Mode>",
+                            " 8006712:\tbl\t8000999 <helper>\n 8006714:\tbl\t8000450 <ExitRun0Mode>")
+        self.assertNotEqual(bad, RESET)
+        self.assertTrue(c.check_listing(bad + "\n" + GOOD, 643000), "an earlier bl in Reset_Handler was accepted")
+
+    def test_reset_handler_must_start_with_the_exact_prefix(self):
+        bad = RESET.replace("ldr.w\tsp, [pc, #56]\t@ 800674c <LoopForever+0x2>", "nop")
+        self.assertNotEqual(bad, RESET)
+        self.assertTrue(c.check_listing(bad + "\n" + GOOD, 643000), "a Reset_Handler without the SP load first was accepted")
+
+    def test_an_indirect_branch_in_the_early_routine_fails(self):
+        bad = GOOD.replace(" 8000458:\tstr\tr3, [r2, #12]\n", " 8000458:\tstr\tr3, [r2, #12]\n 8000459:\tbx\tr4\n")
+        self.assertNotEqual(bad, GOOD)
+        self.assertTrue(c.check_listing(RESET + "\n" + bad, 643000), "bx r4 was accepted")
+
+    def test_a_stack_load_in_the_early_routine_fails(self):
+        bad = GOOD.replace(" 8000452:\tldr\tr3, [r2, #12]\n", " 8000452:\tldr\tr3, [r2, #12]\n 8000453:\tldr\tr5, [sp, #4]\n")
+        self.assertNotEqual(bad, GOOD)
+        self.assertTrue(c.check_listing(RESET + "\n" + bad, 643000), "a load through sp was accepted")
+
+    def test_a_writeback_store_then_a_store_at_an_unintended_offset_fails(self):
+        bad = GOOD.replace(" 8000458:\tstr\tr3, [r2, #12]\n",
+                           " 8000458:\tstr\tr3, [r2, #12]!\n 8000459:\tstr\tr3, [r2, #12]\n")
+        self.assertNotEqual(bad, GOOD)
+        self.assertTrue(c.check_listing(RESET + "\n" + bad, 643000), "a writeback store followed by another store was accepted")
+
+    def test_a_post_indexed_store_fails(self):
+        bad = GOOD.replace("str\tr3, [r2, #12]", "str\tr3, [r2], #12")
+        self.assertNotEqual(bad, GOOD)
+        self.assertTrue(c.check_listing(RESET + "\n" + bad, 643000), "a post-indexed store was accepted")
+
     def test_header_value_is_read(self):
         import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".h", delete=False) as f:
