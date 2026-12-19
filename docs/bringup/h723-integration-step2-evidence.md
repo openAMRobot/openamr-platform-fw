@@ -41,3 +41,15 @@ BMS/FW-6 state are not advanced on an untrusted time; and the watchdog is withhe
 (`oamr_base_stopped_reset`: UNKNOWN until a new valid sample) and the BMS (`oamr_bms_daly_restart`, already there). Tests: `test_board_loop_clock` of #96 ported to this loop (with stand-ins for the drive path, the BMS, the status and the micro-ROS client) and extended: after the stopped TIM13 is caught nothing of
 those is polled again and nothing refreshes the watchdog; `test_a_clock_discontinuity_forgets_the_receipt_times`, `test_a_clock_discontinuity_makes_the_stopped_state_unknown`.
 
+## H2: the follow-up fixes, and a PROVISIONAL rule
+
+The push of finding H2 (4f411e0) needed three follow-up fixes before the Renode boot job was green (the brief allows two; the design question is passed to the owner):
+
+| Commit | Change | Result of the Renode boot job |
+|---|---|---|
+| 497ef5d | `not ready to switch on` counts as the drive's answer to a stop (the drive restarted after a read-back mismatch) | failed: row "readback" in Release and Release-Robot, `confirm_us` 0 |
+| f91706c | the confirmation is also recorded where the drive's statusword ends the disable; the Robot failure message names the states | failed: the same row in the same two images |
+| bc82a6e | a supervisor that is DISABLED with a first frame and no confirmation records the confirmation at that tick; the failure message carries the stop time, cause and controlword count | all green (16 of 16 check runs of the dispatched run) |
+
+**PROVISIONAL.** The rule of bc82a6e ("DISABLED reached after the first frame counts as the drive's confirmation") is not understood: **the root cause of the two earlier failures was not found.** In the failing rows the supervisor was DISABLED (state 0) and the model's statusword showed switch on disabled (state 1), the first frame had been sent, and `confirm_us` was still 0. The paths that move the supervisor to DISABLED all need the drive's statusword, and each of them was changed to record the confirmation, so the failures should not have survived the second fix; they did, in two of the six images and in none of the other four. The rule may therefore record a confirmation that the drive never sent. It is marked PROVISIONAL in `motion_supervisor.c`, `motion_supervisor.h`, [fdcan-frame-handling](../hardware/stm32h723/fdcan-frame-handling.md) and first power-up item 52, and the Robot failure message of the row keeps the extra fields. It is not iterated on further; the decision is the owner's (TODO(Evans): keep the rule, replace it by a check of the statusword frame on the bus, or find the cause in the Renode run).
+
