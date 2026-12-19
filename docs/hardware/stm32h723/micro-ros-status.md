@@ -92,8 +92,12 @@ the claim of 200 ms is gone. What now keeps the numbers from drifting apart: the
 `tools/ci/check_uros_rmw_config.py` on the generated `config.h` (a key that the library's CMake does not know is ignored without a word, the generated file is the proof); the board-number dump of the Renode tests carries
 `microros_entity_creation_timeout_ms`. The entity wait runs the main-loop service (`t_read`), so a creation that the agent never answers ends after the timeout and the safety path and the watchdog refresh go on meanwhile.
 **The creation in parts** is in the record (`board_uros_record`, version 2): `handshake_us` (the ping), `support_init_us` (the session), `entities_us`, `create_us_max`, `create_max_gap_us` (the longest time between two passes of the main loop
-during a creation), `create_stage_now` (the stage that is running, 0 when none) and `attempts`. **Open (TODO(Evans)):** whether 200 ms should bound one entity instead of 1000 ms; the numbers in a Renode run say how long a
+during a creation), `create_stage_now` (the stage that is running, 0 when none) and `attempts`. **Measured in Renode** (CI run of 2fd5638, job 155691801496 of the micro-ROS tests, the two images at 115200 and 921600 baud, an agent that answers at once, virtual time): a whole creation takes 39.3 to 40.0 ms (ping 1.4 ms, session 1.7 ms, entities 37.6 to 38.3 ms); the longest time between two passes of the main loop during it was 9.8 and 15.3 ms (the stall budget is 45 ms); with the agent stopped (SIGSTOP) inside the creation of the first publisher the wait ended after 1014 ms (the entity timeout of 1000 ms plus 14 ms) and the longest gap between two passes was 5.1 to 5.3 ms. These are the figures of a model and of an agent on the same machine, not of a Jetson. **Open (TODO(Evans)):** whether 200 ms should bound one entity instead of 1000 ms; the numbers in a Renode run say how long a
 creation takes with an agent that answers at once (job logs of "The Session Is Created In Parts With The Loop Serviced Between Them"), not what a Jetson under load needs.
+
+**The creation is undone only for what was created** (additional item to H5). The nine stages (session, node, the two publishers, the four subscriptions, the executor) are recorded in a sequence (`oamr_stage_seq`, `firmware/transport`, with a host test): a stage is marked when it succeeded, and
+the teardown of a lost agent or of a failed creation releases the existing stages from the highest to the lowest, once each, a failing release counted in `destroy_errors` and the teardown going on. Before, the teardown called the finaliser of every entity,
+including those that a failed creation never made. The record has `stages_created` (the mask at the end of the last creation, before its teardown) and `teardowns`.
 
 ## 6. What the tests do and do not prove
 
@@ -124,6 +128,14 @@ traffic) plus the heartbeats of the stream.
 (up to 16 faults, 16 subsystems and 8 constraints in one message: not measured, a few hundred bytes more), a second subscribed topic or an error rate on a real cable would use that margin; 921600 gives a factor 8 and costs nothing
 in the firmware (a build setting), but its error rate on the real UART header of the Jetson is not known (first power-up item 41). The baud rate stays a build setting
 (`OAMR_MICROROS_UART_BAUD`: 115200, 230400, 460800, 921600); the images of CI are built at 115200 and at 921600, and both pass the same tests.
+
+## 7b. The slots of the client
+
+The library's pools are static (`tools/uros/colcon.meta`): `RMW_UXRCE_MAX_NODES` 1, `_MAX_PUBLISHERS` 2, `_MAX_SUBSCRIPTIONS` 4, `_MAX_SERVICES` 1, `_MAX_CLIENTS` 1, `_MAX_HISTORY` 4 (the topics are publishers plus subscriptions, 6). The client uses one node, two publishers (/base/status,
+/base/aux_status) and four subscriptions (/cmd_vel, /base/host_heartbeat, /base/enable_request, /base/fault_reset_request), and its executor has four handles: **there is no spare subscription or publisher slot.** A fifth subscription (for example the ArmStatus
+topic that a later step may want) needs `RMW_UXRCE_MAX_SUBSCRIPTIONS` 5, a fifth executor handle and a rebuilt library (a changed `colcon.meta` changes the cache key of the library workflow); without that the creation fails in that stage **every time it is
+tried** and the controller never connects. `board_uros.c` has `_Static_assert`s of the slots it uses against the generated `config.h`, so a library with fewer slots stops the build instead of failing at run time. What a fifth subscription would cost in RAM
+(history slots, the message buffers) is not measured. TODO(Evans): the budget of subscriptions the base controller must carry in this phase.
 
 ## 8. Open points
 

@@ -7,6 +7,7 @@
 #include "board_loop.h"
 #include "board_transport.h"
 #include "main.h"
+#include "oamr/stage_seq.h"
 #include "oamr_base_config.h"
 
 volatile uint32_t board_uros_record[BOARD_UROS_REC_WORDS];
@@ -33,6 +34,15 @@ volatile uint32_t board_uros_record[BOARD_UROS_REC_WORDS];
  * built elsewhere with other values, stops this build here (finding H5; the effective values were 1000 ms while the header said 200 ms). */
 _Static_assert(RMW_UXRCE_ENTITY_CREATION_TIMEOUT == OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS, "libmicroros was built with another entity creation timeout than oamr_base_config.h says (tools/uros/colcon.meta)");
 _Static_assert(RMW_UXRCE_ENTITY_DESTROY_TIMEOUT == OAMR_UROS_ENTITY_DESTROY_BUILD_MS, "libmicroros was built with another entity destroy timeout than oamr_base_config.h says (tools/uros/colcon.meta)");
+
+/* The slots of the library are static pools (tools/uros/colcon.meta): the client uses one node, two publishers and four subscriptions, so the pools have no spare slot. A creation that finds no slot fails at that
+ * stage every time it is tried, and the controller never connects: a library with fewer slots than this file creates stops the build (micro-ros-status.md section 7b). */
+#define BOARD_UROS_NODES 1
+#define BOARD_UROS_PUBLISHERS 2
+#define BOARD_UROS_SUBSCRIPTIONS 4
+_Static_assert(RMW_UXRCE_MAX_NODES >= BOARD_UROS_NODES, "libmicroros has fewer node slots than board_uros.c creates");
+_Static_assert(RMW_UXRCE_MAX_PUBLISHERS >= BOARD_UROS_PUBLISHERS, "libmicroros has fewer publisher slots than board_uros.c creates");
+_Static_assert(RMW_UXRCE_MAX_SUBSCRIPTIONS >= BOARD_UROS_SUBSCRIPTIONS, "libmicroros has fewer subscription slots than board_uros.c creates");
 
 static uint64_t clock_us(void)
 {
@@ -158,7 +168,7 @@ static rcl_subscription_t sub_heartbeat;
 static rcl_subscription_t sub_enable;
 static rcl_subscription_t sub_fault_reset;
 static rclc_executor_t executor;
-static bool entities_up;
+static oamr_stage_seq_t stages;
 static bool support_done;
 static uint64_t support_done_us;
 
@@ -349,27 +359,58 @@ static void on_fault_reset(const void *msg_in)
   board_uros_record[BOARD_UROS_REC_FAULT_RESET_RX]++;
 }
 
+/* The release of one stage, called by the teardown for the stages that exist, highest first. */
+static bool release_stage(void *ctx, uint32_t stage)
+{
+  rcl_ret_t rc = RCL_RET_OK;
+
+  (void)ctx;
+  switch (stage)
+  {
+  case BOARD_UROS_STAGE_EXECUTOR:
+    rc = rclc_executor_fini(&executor);
+    break;
+  case BOARD_UROS_STAGE_SUB_FAULT_RESET:
+    rc = rcl_subscription_fini(&sub_fault_reset, &node);
+    break;
+  case BOARD_UROS_STAGE_SUB_ENABLE:
+    rc = rcl_subscription_fini(&sub_enable, &node);
+    break;
+  case BOARD_UROS_STAGE_SUB_HEARTBEAT:
+    rc = rcl_subscription_fini(&sub_heartbeat, &node);
+    break;
+  case BOARD_UROS_STAGE_SUB_CMD_VEL:
+    rc = rcl_subscription_fini(&sub_cmd_vel, &node);
+    break;
+  case BOARD_UROS_STAGE_PUB_AUX:
+    rc = rcl_publisher_fini(&pub_aux, &node);
+    break;
+  case BOARD_UROS_STAGE_PUB_STATUS:
+    rc = rcl_publisher_fini(&pub_status, &node);
+    break;
+  case BOARD_UROS_STAGE_NODE:
+    rc = rcl_node_fini(&node);
+    break;
+  case BOARD_UROS_STAGE_SUPPORT:
+    rc = rclc_support_fini(&support);
+    break;
+  default:
+    break;
+  }
+  return rc == RCL_RET_OK;
+}
+
 static void destroy_entities(void)
 {
-  if (entities_up)
+  if (oamr_stage_seq_any(&stages))
   {
-    rcl_ret_t rc = RCL_RET_OK;
-
-    /* The agent may be gone: entity destruction does not wait for it (the session timeout of the context is 0). A failure is counted and the teardown goes on. */
-    rc |= rcl_subscription_fini(&sub_fault_reset, &node);
-    rc |= rcl_subscription_fini(&sub_enable, &node);
-    rc |= rcl_subscription_fini(&sub_heartbeat, &node);
-    rc |= rcl_subscription_fini(&sub_cmd_vel, &node);
-    rc |= rcl_publisher_fini(&pub_aux, &node);
-    rc |= rcl_publisher_fini(&pub_status, &node);
-    rc |= rclc_executor_fini(&executor);
-    rc |= rcl_node_fini(&node);
-    rc |= rclc_support_fini(&support);
-    if (rc != RCL_RET_OK)
+    /* The agent may be gone: entity destruction does not wait for it (the session timeout of the context is 0). Only the stages that were created are released, in the reverse order of their
+     * creation; a failure is counted and the teardown goes on with the rest. */
+    if (oamr_stage_seq_teardown(&stages, release_stage, NULL) != 0U)
     {
       board_uros_record[BOARD_UROS_REC_DESTROY_ERRORS]++;
     }
-    entities_up = false;
+    board_uros_record[BOARD_UROS_REC_TEARDOWNS]++;
   }
 }
 
@@ -383,23 +424,32 @@ static bool create_entities(void)
   latched.depth = 1U;
 
   allocator = rcl_get_default_allocator();
+  oamr_stage_seq_init(&stages, (uint32_t)BOARD_UROS_STAGE_COUNT);
   CHECK_RC(1U, rclc_support_init(&support, 0, NULL, &allocator));
   support_done_us = clock_us();
   support_done = true;
-  entities_up = true; /* from here destroy_entities frees what exists */
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_SUPPORT); /* from here the teardown releases what exists */
   (void)rmw_uros_set_context_entity_destroy_session_timeout(rcl_context_get_rmw_context(&support.context), 0);
   CHECK_RC(2U, rclc_node_init_default(&node, OAMR_UROS_NODE_NAME, "", &support));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_NODE);
   CHECK_RC(3U, rclc_publisher_init(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(openamr_base_msgs, msg, BaseStatus), OAMR_UROS_TOPIC_STATUS, &latched));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_PUB_STATUS);
   CHECK_RC(4U, rclc_publisher_init(&pub_aux, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(openamr_base_msgs, msg, BaseAuxStatus), OAMR_UROS_TOPIC_AUX, &latched));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_PUB_AUX);
   /* The QoS of the contract is reliable: rmw_publish returns an error when the agent has not confirmed the message within this time (0 would make every publish an error). The wait
    * runs board_loop_service() (t_read), so it is bounded and the safety path goes on. */
   (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_status), OAMR_UROS_PUBLISH_TIMEOUT_MS);
   (void)rmw_uros_set_publisher_session_timeout(rcl_publisher_get_rmw_handle(&pub_aux), OAMR_UROS_PUBLISH_TIMEOUT_MS);
   CHECK_RC(5U, rclc_subscription_init(&sub_cmd_vel, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), OAMR_UROS_TOPIC_CMD_VEL, &rmw_qos_profile_sensor_data));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_SUB_CMD_VEL);
   CHECK_RC(6U, rclc_subscription_init_default(&sub_heartbeat, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_HOST_HEARTBEAT));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_SUB_HEARTBEAT);
   CHECK_RC(7U, rclc_subscription_init_default(&sub_enable, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_ENABLE_REQUEST));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_SUB_ENABLE);
   CHECK_RC(12U, rclc_subscription_init_default(&sub_fault_reset, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt32), OAMR_UROS_TOPIC_FAULT_RESET_REQUEST));
-  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, 4U, &allocator));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_SUB_FAULT_RESET);
+  CHECK_RC(8U, rclc_executor_init(&executor, &support.context, (size_t)BOARD_UROS_SUBSCRIPTIONS, &allocator));
+  (void)oamr_stage_seq_created(&stages, (uint32_t)BOARD_UROS_STAGE_EXECUTOR);
   CHECK_RC(9U, rclc_executor_add_subscription(&executor, &sub_cmd_vel, &msg_cmd_vel, on_cmd_vel, ON_NEW_DATA));
   CHECK_RC(10U, rclc_executor_add_subscription(&executor, &sub_heartbeat, &msg_heartbeat, on_heartbeat, ON_NEW_DATA));
   CHECK_RC(11U, rclc_executor_add_subscription(&executor, &sub_enable, &msg_enable, on_enable, ON_NEW_DATA));
@@ -428,6 +478,7 @@ static bool create_session(void)
   creating = true;
   board_uros_record[BOARD_UROS_REC_ATTEMPTS]++;
   ok = create_entities();
+  board_uros_record[BOARD_UROS_REC_STAGES_CREATED] = oamr_stage_seq_mask(&stages);
   t1 = clock_us();
   note_service_gap(t1);
   creating = false;

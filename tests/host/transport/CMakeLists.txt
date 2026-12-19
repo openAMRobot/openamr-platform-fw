@@ -29,6 +29,7 @@ add_library(oamr_transport STATIC
     ${REPO_ROOT}/firmware/transport/src/fdcan_rx.c
     ${REPO_ROOT}/firmware/transport/src/can_tx_tracker.c
     ${REPO_ROOT}/firmware/transport/src/uart_rx.c
+    ${REPO_ROOT}/firmware/transport/src/stage_seq.c
 )
 target_include_directories(oamr_transport PUBLIC ${REPO_ROOT}/firmware/transport/include)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -51,3 +52,4 @@ oamr_add_transport_test(test_byte_ring)
 oamr_add_transport_test(test_uart_rx)
 oamr_add_transport_test(test_fdcan_rx)
 oamr_add_transport_test(test_can_tx_tracker)
+oamr_add_transport_test(test_stage_seq)

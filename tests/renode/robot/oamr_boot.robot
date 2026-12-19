@@ -728,9 +728,9 @@ Dump Uros Logs
     END
 
 Uros Record Should Be
-    [Arguments]    ${field}    ${expected}
+    [Arguments]    ${field}    ${expected}    ${message}=
     ${value}=    Uros Record    ${field}
-    Should Be Equal As Integers    ${value}    ${expected}    board_uros_record.${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_uros_record.${field} ${message}
 
 Base Record
     [Documentation]    A word of the status record (the symbol board_base_record, BOARD_BASE_REC_* of board_base_status.h in lower case).
@@ -2615,6 +2615,8 @@ The Session Is Created In Parts With The Loop Serviced Between Them
     Uros Record Should Be    create_failures    0
     Uros Record Should Be    attempts    1
     Uros Record Should Be    create_stage_now    0
+    Uros Record Should Be    stages_created    511    all nine stages of the creation existed (session, node, two publishers, four subscriptions, executor)
+    Uros Record Should Be    teardowns    0    a creation that succeeded is not torn down
     ${handshake}=    Uros Record    handshake_us
     ${support}=    Uros Record    support_init_us
     ${entities}=    Uros Record    entities_us
@@ -2655,6 +2657,14 @@ A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
     ${timeout_us}=    Evaluate    ${BOARD['microros_entity_creation_timeout_ms']} * 1000
     Log To Console    micro-ROS delayed creation: stopped in stage ${stage}, failed in stage ${last_stage}, creation ${total} us (entity timeout ${timeout_us} us), longest time between two passes of the main loop ${gap} us
     Should Be True    ${failures} >= 1    the creation did not fail with the agent stopped
+    # A partial creation: the stages before the one that failed existed, were torn down in the reverse order and nothing else was released (a finaliser called on an entity that was never created would count as a destroy error).
+    ${made}=    Evaluate    {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5, 7: 6, 12: 7}[${last_stage}]
+    ${created}=    Uros Record    stages_created
+    ${teardowns}=    Uros Record    teardowns
+    ${destroy_errors}=    Uros Record    destroy_errors
+    Log To Console    micro-ROS partial creation: failed in stage ${last_stage}, stages that existed 0x${{ '%X' % ${created} }}, teardowns ${teardowns}, destroy errors ${destroy_errors}
+    Should Be Equal As Integers    ${created}    ${{ (1 << ${made}) - 1 }}    the stages that existed when the creation failed in stage ${last_stage}
+    Should Be True    ${teardowns} >= 1    the stages that were created were not torn down
     Uros Record Should Be    sessions    0
     Uros Record Should Be    create_stage_now    0
     Uros Record Should Be    state    1

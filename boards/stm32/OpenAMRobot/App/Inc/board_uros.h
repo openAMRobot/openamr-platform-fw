@@ -29,6 +29,20 @@ typedef enum {
   BOARD_UROS_STATE_CONNECTED = 2
 } board_uros_state_t;
 
+/* The stages of the creation (oamr_stage_seq): created in this order, released in the reverse order and only if they exist. */
+typedef enum {
+  BOARD_UROS_STAGE_SUPPORT = 0,
+  BOARD_UROS_STAGE_NODE = 1,
+  BOARD_UROS_STAGE_PUB_STATUS = 2,
+  BOARD_UROS_STAGE_PUB_AUX = 3,
+  BOARD_UROS_STAGE_SUB_CMD_VEL = 4,
+  BOARD_UROS_STAGE_SUB_HEARTBEAT = 5,
+  BOARD_UROS_STAGE_SUB_ENABLE = 6,
+  BOARD_UROS_STAGE_SUB_FAULT_RESET = 7,
+  BOARD_UROS_STAGE_EXECUTOR = 8,
+  BOARD_UROS_STAGE_COUNT = 9
+} board_uros_stage_t;
+
 typedef enum {
   BOARD_UROS_REC_MAGIC = 0,
   BOARD_UROS_REC_VERSION = 1,
@@ -60,6 +74,8 @@ typedef enum {
   BOARD_UROS_REC_CREATE_STAGE_NOW = 26, /* the stage of the creation that is running now (the numbers of LAST_STAGE), 0 when none */
   BOARD_UROS_REC_CREATE_US_MAX = 27,    /* since boot: the longest creation (session plus entities, failed or not), without the ping */
   BOARD_UROS_REC_ATTEMPTS = 28,         /* creations started (the agent answered the ping) */
+  BOARD_UROS_REC_STAGES_CREATED = 29,   /* bit i: stage i (BOARD_UROS_STAGE_*) existed at the end of the last creation, before its teardown */
+  BOARD_UROS_REC_TEARDOWNS = 30,        /* teardowns of a creation that had at least one stage (a lost agent, a failed creation) */
   BOARD_UROS_REC_WORDS = 32
 } board_uros_rec_index_t;
 
