@@ -31,7 +31,7 @@ jobs:
 
       - name: Build and run each tests/host project
         run: |
-          set -uo pipefail # no -e: every project is built and run, and the step fails at the end if any of them failed, so that one red project does not hide the others
+          set +e; set -uo pipefail # no -e (the Actions shell starts with bash -e): every project is built and run, and the step fails at the end if any of them failed, so that one red project does not hide the others
           echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           found=0
           failed=""
