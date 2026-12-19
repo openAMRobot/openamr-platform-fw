@@ -285,6 +285,59 @@ static void test_a_status_frame_that_comes_after_the_transmission_confirms_the_s
     drain_rx();
 }
 
+/* ---- after the fix: the positive control and the dating of the enqueue ------------------------------------------------------------------------- */
+
+static void test_a_status_frame_after_the_audits_interleaving_confirms_the_stop(void)
+{
+    start_supervisor_enabled();
+    in.host_alive = false;
+    fake_vt = T0 + 20u * MS;
+    pass();
+    CHECK(sup.state == OAMR_MOTION_STOPPING && sup.ev.request != 0u);
+    CHECK(fake_bus_start(FAKE_FDCAN1));
+    in.host_alive = true;
+    fake_vt = T0 + 40u * MS;
+    g_poll_start = fake_vt;
+    fake_clock_hook(hook_status_then_wire_in_the_poll);
+    pass();
+    fake_vt = T0 + 60u * MS;
+    pass();
+    CHECK(sup.confirm_us == 0u); /* the frame received before the stop frame left: not the answer */
+    CHECK(sup.stop_tx_us >= T0 + 40u * MS + 2u * US); /* the time of the transmission is not earlier than the transmission */
+    fake_vt = T0 + 80u * MS;
+    statusword_arrives(0x0017u, true); /* the drive's status frame after the stop frame */
+    fake_vt = T0 + 90u * MS;
+    pass();
+    CHECK(sup.confirm_us == T0 + 80u * MS); /* it is the answer, at its own time */
+    CHECK(sup.confirm_us > sup.stop_tx_us);
+    drain_rx();
+}
+
+static uint64_t ops_accept(void *ctx)
+{
+    (void)ctx;
+    return board_can1_last_accept_us();
+}
+
+static void hook_the_add_takes_time(void)
+{
+    fake_vt += 30u * US; /* between the clock read at the start of the send and the end of the add */
+}
+
+static void test_the_enqueue_of_a_stop_frame_is_the_acceptance_boundary_not_the_time_of_the_pass(void)
+{
+    start_supervisor_enabled();
+    oamr_motion_set_accept_clock(&sup, ops_accept);
+    in.host_alive = false;
+    fake_vt = T0 + 20u * MS;
+    fake_clock_hook(hook_the_add_takes_time);
+    pass();
+    CHECK(sup.state == OAMR_MOTION_STOPPING);
+    CHECK(sup.first_frame_us >= T0 + 20u * MS + 30u * US); /* the frame was accepted 30 us after the pass began: that is the enqueue */
+    CHECK(sup.stop_cw_us == sup.first_frame_us);
+    drain_rx();
+}
+
 /* ---- the record pairs the request of a stop frame with the transmission of THAT frame -------------------------------------------------------- */
 
 static uint64_t rec64(unsigned lo)
@@ -328,6 +381,8 @@ int main(void)
     RUN(test_a_status_frame_whose_interrupt_is_late_is_not_dated_after_the_stop_frame);
     RUN(test_the_audits_interleaving_does_not_confirm_the_stop);
     RUN(test_a_status_frame_that_comes_after_the_transmission_confirms_the_stop);
+    RUN(test_a_status_frame_after_the_audits_interleaving_confirms_the_stop);
+    RUN(test_the_enqueue_of_a_stop_frame_is_the_acceptance_boundary_not_the_time_of_the_pass);
     RUN(test_the_stop_zero_has_its_own_identity_in_the_record);
     return TEST_END();
 }

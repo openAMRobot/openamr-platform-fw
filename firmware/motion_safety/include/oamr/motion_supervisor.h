@@ -228,6 +228,7 @@ typedef struct {
     uint64_t disable_confirm_us;
     oamr_confirm_block_t disable_block;
     uint32_t stop_episode;        /* counts the stop decisions; a record that carries one number is one episode */
+    uint64_t (*accept_clock)(void *ctx); /* optional, oamr_motion_set_accept_clock */
     bool first_cw_set;
     oamr_motion_evidence_t ev;    /* the controlword that is being followed */
     oamr_cia402_t obs_state;      /* the state of the statusword of this pass (UNKNOWN when it is not fresh) */
@@ -264,6 +265,11 @@ typedef struct {
 } oamr_motion_t;
 
 void oamr_motion_init(oamr_motion_t *m, const oamr_motion_config_t *cfg, const oamr_motion_ops_t *ops);
+
+/* Optional, after init: the acceptance time of the last frame that the controller accepted (a controlword or a zero target) - the clock read right after the controller took it. The enqueue
+ * times of the record (first_frame_us, stop_cw_us, disable_cw_us) are then the acceptance boundary, not the time of the pass that asked for the frame, and never earlier than that pass
+ * (independent firmware audit, 19 Dec round-4 spot-check, H2). Without it the pass time is used. It is called with the ctx of the ops. */
+void oamr_motion_set_accept_clock(oamr_motion_t *m, uint64_t (*last_accept_us)(void *ctx));
 
 /* Once per main-loop pass, before the drive-control tick of the same pass. */
 void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in);

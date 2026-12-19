@@ -111,6 +111,13 @@ void oamr_motion_init(oamr_motion_t *m, const oamr_motion_config_t *cfg, const o
     m->cause = OAMR_STOP_BOOT;
 }
 
+void oamr_motion_set_accept_clock(oamr_motion_t *m, uint64_t (*last_accept_us)(void *ctx))
+{
+    if (m != NULL) {
+        m->accept_clock = last_accept_us;
+    }
+}
+
 bool oamr_motion_permit(const oamr_motion_t *m)
 {
     return m != NULL && m->state == OAMR_MOTION_ENABLED; /* in a quick stop the drive brakes at its own deceleration: only zero targets go out */
@@ -158,6 +165,14 @@ static void begin_episode(oamr_motion_t *m)
     m->disable_block = OAMR_CONFIRM_NONE;
     m->first_cw_set = false;
     (void)memset(&m->ev, 0, sizeof(m->ev));
+}
+
+/* The acceptance boundary of the frame that the controller took last: never earlier than the pass that asked for it. */
+static uint64_t accepted_at(const oamr_motion_t *m, uint64_t now_us)
+{
+    const uint64_t t = (m->accept_clock != NULL) ? m->accept_clock(m->ops.ctx) : 0u;
+
+    return (t > now_us) ? t : now_us;
 }
 
 static void evidence_block(oamr_motion_t *m, oamr_confirm_block_t why)
@@ -234,13 +249,15 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 {
     if (m->ops.send_controlword != NULL && m->ops.send_controlword(m->ops.ctx, cw)) {
+        const uint64_t accepted_us = accepted_at(m, now_us); /* the enqueue is the acceptance boundary, not the time of the pass */
+
         m->last_cw = cw;
         m->controlwords_sent += 1u;
         if (m->first_frame_us == 0u && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
-            m->first_frame_us = now_us;
+            m->first_frame_us = accepted_us;
         }
         if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
-            arm_evidence(m, cw, now_us);
+            arm_evidence(m, cw, accepted_us);
         }
         return true;
     }
@@ -280,7 +297,7 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
         m->disable_attempts = 1u;
     }
     if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-        m->first_frame_us = now_us;
+        m->first_frame_us = accepted_at(m, now_us);
     }
 }
 
@@ -437,7 +454,7 @@ static void begin_quick_stop(oamr_motion_t *m, uint64_t now_us)
         m->quick_stops_sent += 1u;
     }
     if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-        m->first_frame_us = now_us;
+        m->first_frame_us = accepted_at(m, now_us);
     }
 }
 
@@ -463,7 +480,7 @@ static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
             m->qs_attempts += 1u;
         }
         if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-            m->first_frame_us = in->now_us;
+            m->first_frame_us = accepted_at(m, in->now_us);
         }
     }
     if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
@@ -564,7 +581,7 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
             m->disable_attempts += 1u;
         }
         if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-            m->first_frame_us = in->now_us;
+            m->first_frame_us = accepted_at(m, in->now_us);
         }
     }
 }

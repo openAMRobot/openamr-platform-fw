@@ -79,6 +79,9 @@ void board_can1_cancel_obsolete_targets(void);
  * drive (coalesced, and it leaves the last element to a stop). Main loop only. */
 void board_can1_mark_stop_zero(bool marked);
 
+/* The acceptance time of the frame that served the last request that the controller accepted: the clock read right after it took the frame (the acceptance boundary, not the time of the pass that asked). 0 before the first. */
+uint64_t board_can1_last_accept_us(void);
+
 /* What became of the request seq (the identity board_can1_send_ex returned): the tracker is polled first. bus_us is the poll that saw THAT request transmitted (an upper bound). */
 typedef enum {
   BOARD_CAN1_TX_PENDING = 0,
@@ -86,6 +89,9 @@ typedef enum {
   BOARD_CAN1_TX_LOST = 2
 } board_can1_tx_t;
 board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us);
+/* DONE means: the controller reported THAT request transmitted AND *bus_us was read after the completion flags with the receive FIFO taken up to date in the same masked step (the fence of the
+ * tracker, board_can.c). Every frame that the controller received before the transmission is then stamped by the receive path at or before *bus_us, so a status frame stamped after it came after.
+ * A transmission whose order cannot be established is LOST here: the stop is not confirmed (independent firmware audit, 19 Dec round-4 spot-check, finding H2). */
 
 /* Configure the acceptance filter, enable the receive interrupt, start the controller. false on a HAL error. */
 bool board_can1_start(void);

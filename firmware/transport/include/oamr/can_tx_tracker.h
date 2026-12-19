@@ -63,10 +63,12 @@ typedef struct {
 
 typedef struct {
     uint64_t request_us;
-    uint64_t bus_us; /* 0 = not seen transmitted */
+    uint64_t accept_us; /* the clock read right after the controller took the frame (the acceptance boundary) */
+    uint64_t bus_us;    /* 0 = not seen transmitted */
     uint32_t id;
-    uint32_t seq;    /* the identity of the request (oamr_can_tx_send_ex) */
+    uint32_t seq;       /* the identity of the request (oamr_can_tx_send_ex) */
     oamr_can_tx_class_t cls;
+    bool ordered;       /* bus_us was read by the fence of the receive path: every frame received before the transmission is stamped at or before it */
 } oamr_can_tx_done_t;
 
 /* What became of one request, by its identity (stop-class frames only: the others are not kept after their completion). */
@@ -81,6 +83,7 @@ typedef struct {
     uint32_t id;
     uint32_t seq;
     uint64_t request_us;
+    uint64_t accept_us;
     bool cancel_requested;
 } oamr_can_tx_element_t;
 
@@ -89,6 +92,8 @@ typedef struct {
     void *ctx;
     uint32_t reserve_target;
     uint32_t reserve_other;
+    uint64_t (*clock)(void *ctx); /* optional, see oamr_can_tx_set_time_source */
+    uint64_t (*fence)(void *ctx);
     uint32_t tracked;
     oamr_can_tx_element_t element[OAMR_CAN_TX_MAX_ELEMENTS];
     oamr_can_tx_done_t done[OAMR_CAN_TX_DONE_RING];
@@ -111,6 +116,15 @@ typedef struct {
 /* reserve_target and reserve_other: elements kept free for the stop traffic (reserve_target >= reserve_other >= 1 is the useful range). false on bad arguments. */
 bool oamr_can_tx_init(oamr_can_tx_t *t, const oamr_can_tx_hw_t *hw, void *ctx, uint32_t reserve_target, uint32_t reserve_other);
 
+/* The time source of the board (optional; a tracker without it keeps the old behaviour, which is what the CAN3 lift link uses):
+ *   clock(ctx): the time on the timeline of the receive stamps, read when it is called. The acceptance time of a frame is read right after the controller took it.
+ *   fence(ctx): called by the tracker AFTER it has read the completion flags of the controller. The board takes the receive path up to date (every frame that the controller holds is taken
+ *               out of its FIFO and stamped now, the interrupts masked) and returns the time it read after that. The time of a transmission is that value: it is not earlier than the transmission
+ *               (the flags were read before it), and every frame that the controller received before the call is stamped at or before it. A status frame that is stamped AFTER the time of a
+ *               transmission was therefore received after the controller reported the transmission: an order that holds on one timebase (independent firmware audit, 19 Dec round-4 spot-check, H2).
+ *               A transmission that was dated without a fence is a transmission whose order against the receive stamps is NOT known: oamr_can_tx_ordered_outcome() does not call it ordered. */
+void oamr_can_tx_set_time_source(oamr_can_tx_t *t, uint64_t (*clock)(void *ctx), uint64_t (*fence)(void *ctx));
+
 /* The class of a frame of the ZLAC drive path: node is the CANopen node id; data has dlc bytes (the velocity RPDO is 0x300 + node, the SDO request 0x600 + node). */
 oamr_can_tx_class_t oamr_can_tx_classify_canopen(uint32_t id, uint8_t dlc, const uint8_t *data, uint8_t node);
 
@@ -122,6 +136,13 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
 
 /* What became of the request seq: only a transmission that the controller reported for this very request is TRANSMITTED; a later frame of the same class never counts for it. */
 oamr_can_tx_outcome_t oamr_can_tx_outcome(const oamr_can_tx_t *t, uint32_t seq, uint64_t *bus_us);
+
+/* The same, for the evidence of a stop: TRANSMITTED only when the bus time was read by the fence (the order against the receive stamps is established). A transmission that the controller
+ * reported but that was dated without the fence is returned as NOT_TRANSMITTED here, with *bus_us set (the time is known, the order is not): the stop is then not confirmed. */
+oamr_can_tx_outcome_t oamr_can_tx_ordered_outcome(const oamr_can_tx_t *t, uint32_t seq, uint64_t *bus_us);
+
+/* The acceptance time of the request seq (a tracked element or a kept completion): the clock read right after the controller took the frame, the request time when there is no clock; 0 when unknown. */
+uint64_t oamr_can_tx_accept_time(const oamr_can_tx_t *t, uint32_t seq);
 
 /* Read the outcome of the tracked elements. Call every main-loop pass. */
 void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us);
