@@ -140,16 +140,18 @@ typedef struct {
 oamr_base_stop_evidence_t oamr_lift_stop_evidence(bool feedback_valid, bool wheels_below, bool stopped);
 
 /*
- * What /base/aux_status reports of the permit (lift_permit, lift_permit_reason_code, lift_permit_max_age_ms), from the last update:
- *   known         false while the permit is UNKNOWN: the first unknown_hold after start, or not configured (OBS_UNKNOWN); true gives YES / NO by permit
- *   permit        the flag that the frames carry now
- *   reason_code   the wire reason of the permit frame (the I8 table: 0 NONE, 1 UNKNOWN, 2 BASE_MOVING ...), the same byte as the frame's
- *   max_age_ms    how long after its receipt a consumer may treat this report as current; never 0 (the contract calls 0 invalid):
- *                 permit_stale_ms (CTL-017's own stale time, contract section 4.4: after that long without a new frame CTL-017 treats the
- *                 permit as gone) plus one publication period of the message (a report is up to one period old when it is built).
+ * What /base/aux_status reports of the permit, from the last update of a RUNNING producer (lift_permit, lift_permit_reason_code, lift_permit_max_age_ms):
+ *   permit        the flag that the frames carry now: YES (true) or NO (false). A running producer never reports UNKNOWN: OBS_UNKNOWN with the reason UNKNOWN and an age
+ *                 of 0 is only for "no producer" (the lift module is not running: the placeholder of /base/aux_status)
+ *   reason_code   the reason byte of the permit frame, widened to the message field: ONE table of 0 to 10 (0 only for a grant, 1 UNKNOWN). While the first
+ *                 unknown_hold after start masks the reason of a denial, a denial reports NO with the reason 1; the actual cause stays in the diagnostic record
+ *                 (reason_internal of board_lift_record). It reports the producer's DECISION; it is not an acknowledgement from CTL-017 or the lift.
+ *   max_age_ms    how long after its receipt a host may treat this REPORT as current; never 0 (0 is invalid in the contract): permit_stale_ms (CTL-017's stale time for
+ *                 the frames, contract section 4.4) plus one publication period of the message (a report is up to one period old when it is built). It does not
+ *                 extend CTL-017's own 200 ms timeout for the frames, nor the 50 ms period of the frames: the host ages a new, in-sequence observation from its
+ *                 local receipt time and applies its own ceiling; an invalid, expired or retained old sample can never grant.
  */
 typedef struct {
-    bool known;
     bool permit;
     uint16_t reason_code;
     uint32_t max_age_ms;

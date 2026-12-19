@@ -106,7 +106,7 @@ void board_base_status_poll(uint64_t now_us)
 
     if (board_lift_aux(&lift))
     {
-      obs.lift_permit = lift.known ? (lift.permit ? (uint8_t)OAMR_OBS_YES : (uint8_t)OAMR_OBS_NO) : (uint8_t)OAMR_OBS_UNKNOWN;
+      obs.lift_permit = lift.permit ? (uint8_t)OAMR_OBS_YES : (uint8_t)OAMR_OBS_NO; /* a running producer reports YES or NO, never UNKNOWN */
       obs.lift_permit_reason_code = lift.reason_code;
       obs.lift_permit_max_age_ms = lift.max_age_ms;
     }

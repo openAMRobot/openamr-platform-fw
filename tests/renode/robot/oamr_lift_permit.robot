@@ -622,14 +622,14 @@ Wheel Motion Withdraws The Permit And The Hold Starts Again
     Base Record Should Be    stopped    1
 
 The Permit Is Reported In The Aux Status Record
-    [Documentation]    /base/aux_status is filled from the permit producer: UNKNOWN with reason UNKNOWN in the first second (and an age bound that is never 0), then YES with reason NONE while
+    [Documentation]    /base/aux_status is filled from the permit producer: NO with reason UNKNOWN in the first second (the window masks the reason of a denial; OBS_UNKNOWN is only for no producer; the age bound is never 0), then YES with reason NONE while
     ...    the permit is granted, NO with the reason of the loss when it is withdrawn (the arms stop: ARM_STATUS_STALE), YES again when the evidence is back. The age bound is the stale time
     ...    of CTL-017 (200 ms) plus one /base/aux_status period (200 ms). base_stopped of the record is the one shared rule: the same value as the permit's evidence.
     Require Deploy Image
     Drive Y32 Contacts    closed
     Run To Main Loop
     Run For    0.5
-    Base Record Should Be    lift_permit    ${OBS_UNKNOWN}
+    Base Record Should Be    lift_permit    ${OBS_NO}
     Base Record Should Be    lift_reason    ${R_UNKNOWN}
     Base Record Should Be    lift_max_age    ${BOARD['lift_aux_max_age_ms']}
     Should Be True    ${BOARD['lift_aux_max_age_ms']} == ${BOARD['lift_permit_stale_ms']} + ${BOARD['base_aux_period_ms']}
@@ -644,7 +644,7 @@ The Permit Is Reported In The Aux Status Record
     Base Record Should Be    stopped    1
     Lift Record Should Be    base_stopped    1
     Lift Record Should Be    stop_evidence    ${EVIDENCE_STOPPED}
-    Lift Record Should Be    aux_known    1
+    Lift Record Should Be    aux_permit    ${OBS_YES}
     Lift Record Should Be    aux_reason_code    ${R_NONE}
     Lift Record Should Be    aux_max_age_ms    ${BOARD['lift_aux_max_age_ms']}
     Execute Command    arms Stop

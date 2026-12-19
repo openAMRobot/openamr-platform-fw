@@ -785,13 +785,12 @@ Base Record Should Be
     Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
 
 Lift Permit Of The Aux Record Is The Producers
-    [Documentation]    /base/aux_status carries the permit producer's report once it is running (lane H, Phase 3): after the first second the permit is YES (2, reason NONE) or NO (1, a reason
-    ...    that is neither NONE nor UNKNOWN), and the age bound is the stale time of CTL-017 plus one /base/aux_status period, never 0. The cases of the permit are in oamr_lift_permit.robot.
+    [Documentation]    /base/aux_status carries the permit producer's report once it is running (lane H, Phase 3): after the first second the permit is YES (2, reason NONE) or NO (1, with a reason from 1 to 10), and the age bound is the stale time of CTL-017 plus one /base/aux_status period, never 0. The cases of the permit are in oamr_lift_permit.robot.
     ${permit}=    Base Record    lift_permit
     ${reason}=    Base Record    lift_reason
     ${max_age}=    Base Record    lift_max_age
     Should Be True    ${permit} in (1, 2)    the lift permit is still UNKNOWN: ${permit}
-    Should Be True    (${permit} == 2 and ${reason} == 0) or (${permit} == 1 and ${reason} > 1)    permit ${permit} with reason ${reason}
+    Should Be True    (${permit} == 2 and ${reason} == 0) or (${permit} == 1 and ${reason} >= 1)    permit ${permit} with reason ${reason}
     Should Be Equal As Integers    ${max_age}    ${BOARD['lift_aux_max_age_ms']}
 
 Motion Signed
@@ -2564,7 +2563,7 @@ The Agent Connects And The Status Topics Arrive At Their Rates In Order
     ${last_aux}=    Evaluate    $aux[-1]
     Should Be True    ${last_aux}[lift_permit] in (1, 2)    the lift permit is still UNKNOWN after 14 s: ${last_aux}[lift_permit]
     Should Be Equal As Integers    ${last_aux}[lift_permit_max_age_ms]    ${BOARD['lift_aux_max_age_ms']}
-    Should Be True    (${last_aux}[lift_permit] == 2 and ${last_aux}[lift_permit_reason_code] == 0) or (${last_aux}[lift_permit] == 1 and ${last_aux}[lift_permit_reason_code] > 1)
+    Should Be True    (${last_aux}[lift_permit] == 2 and ${last_aux}[lift_permit_reason_code] == 0) or (${last_aux}[lift_permit] == 1 and ${last_aux}[lift_permit_reason_code] >= 1)
     Uros Record Should Be    sessions    1
     Uros Record Should Be    create_failures    0
     ${errors}=    Uros Record    publish_errors

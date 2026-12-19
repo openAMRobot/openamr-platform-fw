@@ -221,6 +221,6 @@ bool board_lift_aux(oamr_lift_aux_t *out)
   oamr_lift_permit_aux(&permit, OAMR_LIFT_PERMIT_STALE_MS, OAMR_BASE_AUX_PERIOD_MS, out);
   board_lift_record.aux_reason_code = out->reason_code;
   board_lift_record.aux_max_age_ms = out->max_age_ms;
-  board_lift_record.aux_known = out->known ? 1U : 0U;
+  board_lift_record.aux_permit = out->permit ? 2U : 1U; /* OBS_YES / OBS_NO */
   return true;
 }

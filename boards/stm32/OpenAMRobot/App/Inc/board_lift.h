@@ -82,7 +82,7 @@ typedef struct {
   uint32_t can_started;
   uint32_t init_fault; /* 0 none, 1 the link configuration was refused, 2 FDCAN3 did not start */
   uint32_t polls;
-  uint32_t aux_known;       /* what /base/aux_status last took from board_lift_aux(): 1 the permit is YES or NO, 0 UNKNOWN */
+  uint32_t aux_permit;      /* what /base/aux_status last took from board_lift_aux(): OBS_YES (2) or OBS_NO (1); 0 until the first pass */
   uint32_t aux_reason_code;
   uint32_t aux_max_age_ms;
   uint32_t arm_unstable_reads; /* passes in which the ArmStatus snapshot could not be read as one complete generation (a write in progress, or it changed during the copy) */

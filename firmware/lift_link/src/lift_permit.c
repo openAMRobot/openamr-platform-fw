@@ -179,7 +179,6 @@ oamr_base_stop_evidence_t oamr_lift_stop_evidence(bool feedback_valid, bool whee
 
 void oamr_lift_permit_aux(const oamr_lift_permit_t *p, uint32_t permit_stale_ms, uint32_t aux_period_ms, oamr_lift_aux_t *out)
 {
-    out->known = (p->wire_reason != OAMR_LIFT_REASON_UNKNOWN);
     out->permit = p->permit;
     out->reason_code = (uint16_t)p->wire_reason;
     out->max_age_ms = permit_stale_ms + aux_period_ms;

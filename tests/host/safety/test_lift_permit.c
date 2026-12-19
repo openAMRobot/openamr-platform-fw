@@ -603,7 +603,7 @@ static void test_the_stop_evidence_from_the_shared_rule(void)
     CHECK(oamr_lift_stop_evidence(true, false, true) == OAMR_STOP_EVIDENCE_STOPPED);
 }
 
-/* /base/aux_status: the flag, the wire reason and a max age that is never 0 */
+/* /base/aux_status of a RUNNING producer: YES or NO (never UNKNOWN), the frame's reason byte, a max age that is never 0 (Evans, 18 Dec) */
 static void test_the_aux_report_of_the_permit(void)
 {
     rig_t r;
@@ -611,25 +611,62 @@ static void test_the_aux_report_of_the_permit(void)
 
     rig_init(&r, false);
     oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
-    CHECK(!a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN && a.max_age_ms == 400u); /* boot: UNKNOWN, but a non-zero age */
+    CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN && a.max_age_ms == 400u); /* at boot: NO with reason UNKNOWN, and an age that is not 0 */
     run(&r, MS(100), true, true);
     oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
-    CHECK(!a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN); /* the report-only window of the first second */
+    CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN); /* the first second masks the REASON of a denial: NO with reason 1 */
+    CHECK(r.p.reason == OAMR_PERMIT_BASE_STOP_NOT_QUALIFIED); /* the actual cause stays in the internal reason (the diagnostic record) */
     run(&r, UNKNOWN_HOLD_US, true, true);
     oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
-    CHECK(a.known && a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_NONE && a.max_age_ms == 400u);
+    CHECK(a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_NONE && a.max_age_ms == 400u);
     r.left.speed = LIMIT; /* one wheel at the limit */
     run(&r, MS(20), true, true);
     oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
-    CHECK(a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_BASE_MOVING);
+    CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_BASE_MOVING);
     r.left.speed = 0.0f;
-    r.arms.left.pose_class = (uint32_t)OAMR_POSE_CARRY;
     run(&r, HOLD_US + MS(40), true, true);
     arm_message(&r);
     r.arms.left.pose_class = (uint32_t)OAMR_POSE_CARRY;
     run(&r, MS(20), true, false);
     oamr_lift_permit_aux(&r.p, 150u, 250u, &a);
-    CHECK(a.known && !a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_ARM_POSE_UNSAFE && a.max_age_ms == 400u);
+    CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_ARM_POSE_UNSAFE && a.max_age_ms == 400u);
+}
+
+/* The first second is only for reporting an UNKNOWN REASON on a denial. It is not a grace period or a mandatory wait: the flag is false at boot, a grant needs
+ * fresh complete evidence, and with it the grant comes inside the first second, with the reason NONE and as YES in the aux report. Without evidence the flag stays
+ * false after the window too, with the actual reason. */
+static void test_the_first_second_is_not_a_grace_period_and_a_grant_is_not_delayed_by_it(void)
+{
+    rig_t r;
+    oamr_lift_aux_t a;
+    unsigned granted_ms = 0u;
+    unsigned t;
+
+    rig_init(&r, false);
+    CHECK(!r.p.permit); /* the flag is false at boot */
+    for (t = 20u; t <= 900u; t += 20u) {
+        step(&r, true, true);
+        if (r.p.permit && granted_ms == 0u) {
+            granted_ms = t;
+        }
+        if (!r.p.permit) {
+            oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+            CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_UNKNOWN); /* masked: NO with reason 1 while the window runs */
+        }
+    }
+    CHECK(granted_ms != 0u && granted_ms < 1000u);                 /* granted from fresh complete evidence inside the first second */
+    CHECK(r.p.permit && r.p.wire_reason == OAMR_LIFT_REASON_NONE); /* and the reason of a grant is NONE, not UNKNOWN */
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(a.permit && a.reason_code == 0u);
+    /* without evidence: denied inside the window (reason 1) and after it (the actual reason), never granted */
+    rig_init(&r, false);
+    for (t = 20u; t <= 1400u; t += 20u) {
+        step(&r, true, false);
+        CHECK(!r.p.permit);
+    }
+    CHECK(r.p.wire_reason == OAMR_LIFT_REASON_ARM_STATUS_MISSING);
+    oamr_lift_permit_aux(&r.p, 200u, 200u, &a);
+    CHECK(!a.permit && a.reason_code == (uint16_t)OAMR_LIFT_REASON_ARM_STATUS_MISSING);
 }
 
 int main(void)
@@ -639,6 +676,7 @@ int main(void)
     RUN(test_every_condition_is_needed_for_a_grant);
     RUN(test_the_stop_evidence_from_the_shared_rule);
     RUN(test_the_aux_report_of_the_permit);
+    RUN(test_the_first_second_is_not_a_grace_period_and_a_grant_is_not_delayed_by_it);
     RUN(test_wheel_motion_withdraws_at_once_and_the_hold_starts_again);
     RUN(test_stale_or_invalid_wheel_feedback_withdraws_at_once);
     RUN(test_stale_arm_status_withdraws_at_the_limit);
