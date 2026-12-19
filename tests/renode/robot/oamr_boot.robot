@@ -1708,6 +1708,7 @@ The Bus Load Of The Whole Drive Path Is Counted
     # watchdog, object 2000h, is 200 to 300 ms). The default here is TWO control periods: one late tick is tolerated, two missed ones are not.
     ${CONTROL_DEADLINE_MS}=    Evaluate    2 * ${BOARD['control_period_ms']}
     Execute Command    zlac ClearMasterLog
+    ${t_start}=    Virtual Time
     ${reads0}=    Zlac Value    SdoReads
     ${writes0}=    Zlac Value    SdoWrites
     ${recv0}=    Zlac Value    FramesReceived
@@ -1716,6 +1717,7 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${sent0}=    Zlac Value    FramesSent
     ${mon0}=    Monitor Number    can1mon FrameCount
     Run For    ${window}
+    ${t_end}=    Virtual Time
     ${reads}=    Zlac Value    SdoReads
     ${writes}=    Zlac Value    SdoWrites
     ${recv}=    Zlac Value    FramesReceived
@@ -1725,7 +1727,12 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${mon}=    Monitor Number    can1mon FrameCount
     ${n_read}=    Evaluate    ${reads} - ${reads0}
     ${n_write}=    Evaluate    ${writes} - ${writes0}
-    ${n_rpdo}=    Evaluate    (${recv} - ${recv0}) - ${n_read} - ${n_write}
+    # The velocity frames in the log of the master (the model's own record of every frame it received): the count that the load and the assertions use is this DIRECT one (independent firmware audit,
+    # 19 Dec round-4 spot-check, "Bus-load test precision"). What the model received minus its SDO count is kept as a second figure of the same thing, to be reported, not asserted.
+    ${frames}=    Master Frames
+    ${stamps}=    Evaluate    [t for t, i, d in $frames if i == 0x301]
+    ${n_rpdo}=    Evaluate    len($stamps)
+    ${n_rpdo_inferred}=    Evaluate    (${recv} - ${recv0}) - ${n_read} - ${n_write}
     ${n_tpdo}=    Evaluate    ${tpdo} - ${tpdo0}
     ${n_hb}=    Evaluate    ${hb} - ${hb0}
     ${n_all}=    Evaluate    ${mon} - ${mon0}
@@ -1733,18 +1740,18 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${hi}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 135 + ${n_tpdo} * (135 * 2 + 75) / 3 + ${n_hb} * 65
     ${lo_pct}=    Evaluate    ${lo} / ${window} / 500000 * 100
     ${hi_pct}=    Evaluate    ${hi} / ${window} / 500000 * 100
-    # The velocity frames in the log of the master: the gaps between them against the control deadline. The mean of a count cannot qualify the timing of the targets.
-    ${frames}=    Master Frames
-    ${stamps}=    Evaluate    [t for t, i, d in $frames if i == 0x301]
     ${gaps_ms}=    Evaluate    [(b - a) / 1000.0 / ${scale} for a, b in zip($stamps, $stamps[1:])]
     ${gap_max}=    Evaluate    max($gaps_ms + [0.0])
-    Log To Console    CAN1 in ${window} virtual s (2 firmware s): ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
-    Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
+    Log To Console    CAN1 in ${window} virtual s (2 firmware s): ${n_read} reads with answers, ${n_rpdo} velocity frames (the model's received count minus SDO: ${n_rpdo_inferred}), ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_write} SDO writes, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
-    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two firmware seconds at 20 ms: ${n_rpdo} (window ${window} virtual s)
-    Should Be True    len($stamps) >= 90    the log of the master holds only ${{ len($stamps) }} velocity frames
-    Log To Console    velocity frames: ${{ len($stamps) }} in the log, the longest gap ${gap_max} firmware ms (control deadline ${CONTROL_DEADLINE_MS} ms)
-    Should Be True    ${gap_max} <= ${CONTROL_DEADLINE_MS}    two velocity frames were ${gap_max} firmware ms apart: the control deadline is ${CONTROL_DEADLINE_MS} ms
+    # The checks that are not arithmetic of this test are in tools/renode/busload_check.py (with its own unit tests): 95 to 105 velocity frames on the direct log, no SDO write in this steady-state row,
+    # at least 90 frames logged, and every gap against the control deadline INCLUDING the two edges of the window (the first frame against the start, the last against the end).
+    Evaluate    sys.path.insert(0, r'${REPO}/tools/renode')    modules=sys
+    ${start_us}=    Evaluate    int(round(${t_start} * 1000000))
+    ${end_us}=    Evaluate    int(round(${t_end} * 1000000))
+    ${problems}=    Evaluate    __import__('busload_check').check_velocity_frames($stamps, ${start_us}, ${end_us}, ${scale}, ${CONTROL_DEADLINE_MS}, ${n_write}) + __import__('busload_check').reconcile(${n_all}, ${n_read}, ${n_rpdo}, ${n_tpdo}, ${n_hb}, ${n_write})
+    Log To Console    velocity frames: ${n_rpdo} in the log, the longest gap ${gap_max} firmware ms (control deadline ${CONTROL_DEADLINE_MS} ms), window ${start_us} to ${end_us} us: problems ${problems}
+    Should Be Empty    ${problems}    the velocity frames of the window: ${problems}
 
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
