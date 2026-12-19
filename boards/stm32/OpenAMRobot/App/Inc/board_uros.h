@@ -21,7 +21,7 @@ extern "C" {
  * is a hang of the loop: the watchdog resets the controller.
  */
 #define BOARD_UROS_RECORD_MAGIC UINT32_C(0x55524F53) /* "UROS" */
-#define BOARD_UROS_RECORD_VERSION UINT32_C(1)
+#define BOARD_UROS_RECORD_VERSION UINT32_C(2)
 
 typedef enum {
   BOARD_UROS_STATE_DISABLED = 0,    /* built without libmicroros */
@@ -52,6 +52,14 @@ typedef enum {
   BOARD_UROS_REC_LAST_STAGE = 19,       /* the stage of the creation that failed last (0 none) */
   BOARD_UROS_REC_DESTROY_ERRORS = 20,   /* entity teardowns in which a call failed */
   BOARD_UROS_REC_FAULT_RESET_RX = 21,   /* messages received on the fault reset request topic (provisional name) */
+  /* The creation of the session, in parts (finding H5). Times in microseconds of the board clock, saturated at 2^32 - 1. */
+  BOARD_UROS_REC_HANDSHAKE_US = 22,     /* the ping that found the agent, of the last attempt */
+  BOARD_UROS_REC_SUPPORT_INIT_US = 23,  /* rclc_support_init (the session with the agent), of the last attempt; a failed attempt: the time until the failure */
+  BOARD_UROS_REC_ENTITIES_US = 24,      /* the node, publishers, subscriptions and executor, of the last attempt (0 if the session was not created) */
+  BOARD_UROS_REC_CREATE_MAX_GAP_US = 25, /* since boot: the longest time between two passes of board_loop_service() while a creation was running */
+  BOARD_UROS_REC_CREATE_STAGE_NOW = 26, /* the stage of the creation that is running now (the numbers of LAST_STAGE), 0 when none */
+  BOARD_UROS_REC_CREATE_US_MAX = 27,    /* since boot: the longest creation (session plus entities, failed or not), without the ping */
+  BOARD_UROS_REC_ATTEMPTS = 28,         /* creations started (the agent answered the ping) */
   BOARD_UROS_REC_WORDS = 32
 } board_uros_rec_index_t;
 

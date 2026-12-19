@@ -84,6 +84,17 @@ that 32 KB are left above the .bss and below the stack. The linker script has a 
 7.2 of [h723-cubemx-checklist](../../bringup/h723-cubemx-checklist.md). The library is built by `tools/uros/build_libmicroros.sh` in the pinned ROS 2 Jazzy container ([tools/uros/README.md](../../../tools/uros/README.md)); an
 image links it only when CMake is given `OAMR_MICROROS_LIB_DIR`, and without it there is no ROS code in the image.
 
+**The timeouts of the library (finding H5 of the independent firmware audit, 18 Dec).** The time that the client waits for the agent to confirm the creation of one entity (the session, the node, a publisher, a subscription) is a value of the **build of libmicroros**
+(`RMW_UXRCE_ENTITY_CREATION_TIMEOUT`, `RMW_UXRCE_ENTITY_DESTROY_TIMEOUT` and `RMW_UXRCE_PUBLISH_RELIABLE_TIMEOUT` in `tools/uros/colcon.meta`), not a setting of the firmware. Until 19 Dec `oamr_base_config.h` said 200 ms
+(`OAMR_UROS_SESSION_TIMEOUT_MS`), nothing used that macro, and the library ran at its default of **1000 ms** (the generated `config.h` of every library built so far shows 1000 for all three). The effective value is kept at 1000 ms;
+the claim of 200 ms is gone. What now keeps the numbers from drifting apart: the three keys are named one by one in `colcon.meta`; `board_uros.c` has a `_Static_assert` of the firmware's macros
+(`OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS`, `OAMR_UROS_ENTITY_DESTROY_BUILD_MS`) against the library's own `rmw_microxrcedds_c/config.h`, so a library built with other values does not link into an image; the library workflow runs
+`tools/ci/check_uros_rmw_config.py` on the generated `config.h` (a key that the library's CMake does not know is ignored without a word, the generated file is the proof); the board-number dump of the Renode tests carries
+`microros_entity_creation_timeout_ms`. The entity wait runs the main-loop service (`t_read`), so a creation that the agent never answers ends after the timeout and the safety path and the watchdog refresh go on meanwhile.
+**The creation in parts** is in the record (`board_uros_record`, version 2): `handshake_us` (the ping), `support_init_us` (the session), `entities_us`, `create_us_max`, `create_max_gap_us` (the longest time between two passes of the main loop
+during a creation), `create_stage_now` (the stage that is running, 0 when none) and `attempts`. **Open (TODO(Evans)):** whether 200 ms should bound one entity instead of 1000 ms; the numbers in a Renode run say how long a
+creation takes with an agent that answers at once (job logs of "The Session Is Created In Parts With The Loop Serviced Between Them"), not what a Jetson under load needs.
+
 ## 6. What the tests do and do not prove
 
 They run the firmware as it is flashed (the same ELF) in Renode with a **real** micro-ROS agent (Jazzy, built from source at the commit the platform pins) on a pseudo-terminal of the UART and a ROS 2 node that subscribes the two status topics
@@ -91,6 +102,9 @@ with the publisher's QoS and publishes the four inputs: the session is created, 
 over ROS gives the velocity frames on CAN1, a killed and restarted agent is found again, and (Debug image) a hang of the main loop resets the controller. Renode has no bit timing, no real UART errors and
 no electrical layer; the agent runs in real time against virtual time (the test paces them); the host side is the test node, not the Jetson, and nothing proves that a Jetson with its UART header
 reaches the controller. The first power-up checklist has the items for that (41, 42 and 43).
+Two tests cover the creation (H5): "The Session Is Created In Parts With The Loop Serviced Between Them" (the parts are timed, one attempt, no failure, the main loop is never left for more than 90 ms) and "A Delayed Creation Is Bounded By
+The Entity Timeout And The Loop Goes On" (the agent is stopped with SIGSTOP while an entity is being created: the creation fails after the entity timeout, once, the tick goes on, and a new agent is found). Renode has the agent in real time against virtual
+time, so these bound the firmware's own waiting, not the delay of a real Jetson.
 
 ## 7. Link load and the baud rate
 

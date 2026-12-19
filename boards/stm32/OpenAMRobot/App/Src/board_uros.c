@@ -22,11 +22,55 @@ volatile uint32_t board_uros_record[BOARD_UROS_REC_WORDS];
 #include <rclc/executor.h>
 #include <rclc/rclc.h>
 #include <rmw_microros/rmw_microros.h>
+#include <rmw_microxrcedds_c/config.h>
 #include <std_msgs/msg/u_int32.h>
 #include <uxr/client/transport.h>
 
 #include <string.h>
 #include <time.h>
+
+/* The timeouts of the library are decided when libmicroros is built (tools/uros/colcon.meta). The firmware's numbers must be the ones the library was built with: a key that the build ignores, or a library
+ * built elsewhere with other values, stops this build here (finding H5; the effective values were 1000 ms while the header said 200 ms). */
+_Static_assert(RMW_UXRCE_ENTITY_CREATION_TIMEOUT == OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS, "libmicroros was built with another entity creation timeout than oamr_base_config.h says (tools/uros/colcon.meta)");
+_Static_assert(RMW_UXRCE_ENTITY_DESTROY_TIMEOUT == OAMR_UROS_ENTITY_DESTROY_BUILD_MS, "libmicroros was built with another entity destroy timeout than oamr_base_config.h says (tools/uros/colcon.meta)");
+
+static uint64_t clock_us(void)
+{
+  uint64_t t = 0U;
+
+  (void)board_clock_now_us(&t);
+  return t;
+}
+
+static uint32_t us32(uint64_t v)
+{
+  return (v > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)v;
+}
+
+/* While a creation runs, the longest time between two passes of board_loop_service() is kept: the creation waits only inside the transport, so this is the longest time in which the safety path and the
+ * watchdog refresh were not run because of the client. */
+static bool creating;
+static uint64_t last_service_us;
+
+static void note_service_gap(uint64_t now)
+{
+  if (creating)
+  {
+    const uint32_t gap = us32(now - last_service_us);
+
+    if (gap > board_uros_record[BOARD_UROS_REC_CREATE_MAX_GAP_US])
+    {
+      board_uros_record[BOARD_UROS_REC_CREATE_MAX_GAP_US] = gap;
+    }
+    last_service_us = now;
+  }
+}
+
+static void service(void)
+{
+  note_service_gap(clock_us());
+  board_loop_service();
+}
 
 /* ---- the transport: framed XRCE over the UART ---------------------------------------------------------------------------------------------------------------- */
 
@@ -67,7 +111,7 @@ static size_t t_write(struct uxrCustomTransport *transport, const uint8_t *buf, 
         *err = 1U;
         return sent;
       }
-      board_loop_service(); /* the ring is full: the interrupt empties it, the loop goes on meanwhile */
+      service(); /* the ring is full: the interrupt empties it, the loop goes on meanwhile */
     }
   }
   return sent;
@@ -83,7 +127,7 @@ static size_t t_read(struct uxrCustomTransport *transport, uint8_t *buf, size_t 
   (void)err;
   while (n == 0U && timeout > 0 && (HAL_GetTick() - start) < (uint32_t)timeout)
   {
-    board_loop_service(); /* waiting for the agent is a pass of the main loop */
+    service(); /* waiting for the agent is a pass of the main loop */
     n = tp->read(tp->ctx, buf, (uint32_t)len);
   }
   return n;
@@ -115,6 +159,8 @@ static rcl_subscription_t sub_enable;
 static rcl_subscription_t sub_fault_reset;
 static rclc_executor_t executor;
 static bool entities_up;
+static bool support_done;
+static uint64_t support_done_us;
 
 static geometry_msgs__msg__Twist msg_cmd_vel;
 static std_msgs__msg__UInt32 msg_heartbeat;
@@ -136,6 +182,7 @@ static char aux_frame_id_buf[1];
 #define CHECK_RC(stage, call)                                    \
   do                                                             \
   {                                                              \
+    board_uros_record[BOARD_UROS_REC_CREATE_STAGE_NOW] = (stage); \
     const rcl_ret_t rc_ = (call);                                \
     if (rc_ != RCL_RET_OK)                                       \
     {                                                            \
@@ -337,6 +384,8 @@ static bool create_entities(void)
 
   allocator = rcl_get_default_allocator();
   CHECK_RC(1U, rclc_support_init(&support, 0, NULL, &allocator));
+  support_done_us = clock_us();
+  support_done = true;
   entities_up = true; /* from here destroy_entities frees what exists */
   (void)rmw_uros_set_context_entity_destroy_session_timeout(rcl_context_get_rmw_context(&support.context), 0);
   CHECK_RC(2U, rclc_node_init_default(&node, OAMR_UROS_NODE_NAME, "", &support));
@@ -367,12 +416,37 @@ static uint32_t ping_misses;
 static uint32_t publish_error_streak;
 static uint64_t last_publish_ok_us;
 
-static uint64_t clock_us(void)
+/* The creation, timed in parts: the session (rclc_support_init) and the entities that follow it. */
+static bool create_session(void)
 {
-  uint64_t t = 0U;
+  const uint64_t t0 = clock_us();
+  uint64_t t1;
+  bool ok;
 
-  (void)board_clock_now_us(&t);
-  return t;
+  support_done = false;
+  last_service_us = t0;
+  creating = true;
+  board_uros_record[BOARD_UROS_REC_ATTEMPTS]++;
+  ok = create_entities();
+  t1 = clock_us();
+  note_service_gap(t1);
+  creating = false;
+  board_uros_record[BOARD_UROS_REC_CREATE_STAGE_NOW] = 0U;
+  if (support_done)
+  {
+    board_uros_record[BOARD_UROS_REC_SUPPORT_INIT_US] = us32(support_done_us - t0);
+    board_uros_record[BOARD_UROS_REC_ENTITIES_US] = us32(t1 - support_done_us);
+  }
+  else
+  {
+    board_uros_record[BOARD_UROS_REC_SUPPORT_INIT_US] = us32(t1 - t0);
+    board_uros_record[BOARD_UROS_REC_ENTITIES_US] = 0U;
+  }
+  if (us32(t1 - t0) > board_uros_record[BOARD_UROS_REC_CREATE_US_MAX])
+  {
+    board_uros_record[BOARD_UROS_REC_CREATE_US_MAX] = us32(t1 - t0);
+  }
+  return ok;
 }
 
 /* A publish on a reliable stream that the agent does not confirm within OAMR_UROS_PUBLISH_TIMEOUT_MS returns an error although the message is in the stream. The message is then kept
@@ -483,7 +557,8 @@ void board_uros_poll(void)
       last_try_us = now;
       if (rmw_uros_ping_agent(OAMR_UROS_PING_TIMEOUT_MS, 1U) == RMW_RET_OK)
       {
-        if (create_entities())
+        board_uros_record[BOARD_UROS_REC_HANDSHAKE_US] = us32(clock_us() - now);
+        if (create_session())
         {
           board_uros_record[BOARD_UROS_REC_SESSIONS]++;
           state = BOARD_UROS_STATE_CONNECTED;

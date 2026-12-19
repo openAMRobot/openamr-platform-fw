@@ -48,6 +48,10 @@ class BoardVars(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.build_and_run_dump(REPO, "", microros_baud="57600")
 
+    def test_the_entity_creation_timeout_of_the_library_is_in_the_dump(self):
+        b = g.parse_dump(g.build_and_run_dump(REPO, ""))
+        self.assertEqual(b["microros_entity_creation_timeout_ms"], 1000)
+
     def test_zlac_settings_follow_the_build(self):
         b = g.parse_dump(g.build_and_run_dump(REPO, ""))
         self.assertEqual((b["zlac_node_id"], b["zlac_comm_loss_ms"], b["zlac_heartbeat_period_ms"]), (1, 250, 100))
