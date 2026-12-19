@@ -23,7 +23,7 @@ chip; see "What the tests prove" below.
 | `tests/renode/robot/oamr_bms.robot` | the BMS and FW-6 tests (step 2.3), see "The BMS and FW-6 tests" |
 | `tools/renode/gen_board_vars.py`, `oamr_board_dump.c` | board numbers from the firmware's own config headers: the platform for this build (HSE frequency, output wiring) and `board.json` |
 | `tools/renode/check_h723_map.py` | checks the platform against RM0468 (and Zephyr, with `--zephyr-dir`); the table is in [renode-map-check](../hardware/stm32h723/renode-map-check.md) |
-| `.github/workflows/firmware-renode-h723.yml` | builds both clock sources and the robot UART build (preset `Release-Robot`) and runs the tests on each with antmicro/renode-test-action (pinned by commit, Renode pinned to the v1.17.1 commit) |
+| `.github/workflows/firmware-renode-h723.yml` | builds both clock sources and the robot UART build (preset `Release-Robot`) and runs the tests on each with antmicro/renode-test-action (pinned by commit, Renode pinned to the v1.17.1 commit); one job per image, in parallel (matrix `renode-boot-image`, artifacts `renode-h723-boot-<image>`), and the job `renode-boot` (Renode boot tests (all images)) is the single required status: it fails if any image fails |
 
 The platform's HSE frequency follows the build: `gen_board_vars.py --hse-source X3_25MHZ` (the CMake variable
 `OAMR_HSE_SOURCE`; empty is the default 8 MHz ST-LINK MCO) compiles `oamr_board_dump.c` against
