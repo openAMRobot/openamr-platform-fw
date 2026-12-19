@@ -12,11 +12,11 @@
 #include <stdint.h>
 
 /*
- * The real board_loop.c (the watchdog gate) with host stand-ins for the
- * hardware it calls. The clock is the real portable oamr_tick_clock fed from
- * two simulated counters in exactly the way board_clock.c feeds it from TIM13
- * and the HAL tick. The stand-ins count what the loop does: watchdog refreshes,
- * debouncer resets and invalidations of the A/M reading.
+ * The real board_loop.c (the watchdog gate) with host stand-ins for the hardware it calls. The clock
+ * is the real portable oamr_tick_clock, initialised as the board does (oamr_tick_clock_init_service)
+ * and fed from two simulated counters in exactly the way board_clock.c feeds it from TIM13 and the
+ * HAL tick. The stand-ins count what the loop does: watchdog refreshes, debouncer resets and
+ * invalidations of the A/M reading.
  */
 
 #define FINE_MASK UINT32_C(0xFFFF)
@@ -48,12 +48,17 @@ bool board_clock_failed(void)
     return oamr_tick_clock_failed(&sim_clock);
 }
 
+bool board_clock_usable(oamr_tick_status_t status)
+{
+    return oamr_tick_clock_usable(&sim_clock, status);
+}
+
 void board_clock_init(void)
 {
     uint64_t first = 0u;
 
-    (void)oamr_tick_clock_init(&sim_clock, OAMR_TIM13_COUNTER_BITS, OAMR_TIM13_TICK_HZ,
-                               OAMR_CLOCK_REFERENCE_TOLERANCE_MS);
+    (void)oamr_tick_clock_init_service(&sim_clock, OAMR_TIM13_COUNTER_BITS, OAMR_TIM13_TICK_HZ,
+                                       OAMR_CLOCK_REFERENCE_TOLERANCE_MS);
     (void)board_clock_now_us(&first);
 }
 
@@ -103,6 +108,7 @@ static void sim_start(void)
     sim_fine = 12345u;
     sim_ref = 1000u;
     refreshes = 0u;
+    ref_at_last_refresh = 0u;
     io_resets = 0u;
     sense_invalidations = 0u;
     sense_valid = false;
@@ -128,6 +134,12 @@ static uint32_t rng_next(void)
     return rng_state;
 }
 
+/* A healthy pass of the given length: the counter runs at 1 MHz. */
+static void healthy(uint32_t ms)
+{
+    pass(ms, ms * 1000u);
+}
+
 static void test_healthy_loop_refreshes_every_pass(void)
 {
     unsigned int i;
@@ -135,12 +147,13 @@ static void test_healthy_loop_refreshes_every_pass(void)
     sim_start();
     /* 1 ms passes, the 16-bit counter wrapping about every 65 of them. */
     for (i = 0u; i < 100000u; i++) {
-        pass(1u, 1000u);
+        healthy(1u);
     }
     CHECK(refreshes == 100000u);
     CHECK(!board_clock_failed());
     CHECK(sense_invalidations == 0u);
     CHECK(io_resets == 0u);
+    CHECK(board_loop_time_valid());
     /* Passes faster than the HAL tick: three of four see the same millisecond. */
     refreshes = 0u;
     for (i = 0u; i < 400000u; i++) {
@@ -150,165 +163,278 @@ static void test_healthy_loop_refreshes_every_pass(void)
     CHECK(!board_clock_failed());
 }
 
-static unsigned int refreshes_after_stop(uint32_t (*step_ms)(unsigned int), unsigned int passes)
+static void test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing(void)
 {
+    static const uint32_t period[] = {10u, 20u, 30u, 45u, 63u};
+    unsigned int p;
     unsigned int i;
-    unsigned int before;
 
-    before = refreshes;
-    for (i = 0u; i < passes; i++) {
-        pass(step_ms(i), 0u);
+    for (p = 0u; p < sizeof period / sizeof period[0]; p++) {
+        sim_start();
+        for (i = 0u; i < 3000u; i++) {
+            healthy(period[p]);
+        }
+        CHECK(refreshes == 3000u);
+        CHECK(!board_clock_failed());
     }
-    return refreshes - before;
+    /* 1 ms passes with a healthy stall of 45 ms (the service budget) every 200 passes. */
+    sim_start();
+    for (i = 0u; i < 4000u; i++) {
+        healthy(((i % 200u) == 199u) ? 45u : 1u);
+    }
+    CHECK(refreshes == 4000u);
+    CHECK(!board_clock_failed());
+    CHECK(board_loop_time_valid());
 }
 
-static uint32_t step_one(unsigned int i)
+/* The step lengths of the freezes below. */
+static uint32_t step_one(void)
 {
-    (void)i;
     return 1u;
 }
 
-static uint32_t step_zero_or_one(unsigned int i)
+static uint32_t step_zero_or_one(void)
 {
-    (void)i;
     return rng_next() % 2u;
 }
 
-static uint32_t step_one_or_two(unsigned int i)
+static uint32_t step_one_or_two(void)
 {
-    (void)i;
     return 1u + (rng_next() % 2u);
 }
 
-static uint32_t step_five_then_one(unsigned int i)
+static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy_ms)
 {
-    return ((i % 2u) == 0u) ? 5u : 1u;
+    uint32_t freeze_at;
+    unsigned int i;
+    unsigned int refreshed_later;
+
+    sim_start();
+    for (i = 0u; i < 200u + healthy_ms; i++) {
+        healthy(1u);
+    }
+    CHECK(refreshes == 200u + healthy_ms);
+    freeze_at = sim_ref;
+    /* TIM13 stops while the HAL tick runs. */
+    for (i = 0u; i < 2000u; i++) {
+        pass(step_ms(), 0u);
+    }
+    /* The last refresh comes at most 5 reference ms after the freeze, whatever the phase of the window
+     * the freeze fell in, against a run period of 95 ms or more (and not 21 ms, as with a window that is
+     * only checked when it is complete). */
+    CHECK((ref_at_last_refresh - freeze_at) <= 5u);
+    CHECK(board_clock_failed());
+    CHECK(last_status == OAMR_TICK_FAILED);
+    CHECK(!board_loop_time_valid());
+    CHECK(sense_invalidations > 0u);
+    CHECK(io_resets > 0u);
+    refreshed_later = refreshes;
+    for (i = 0u; i < 100000u; i++) {
+        pass(step_ms(), 0u);
+    }
+    CHECK(refreshes == refreshed_later);
 }
 
-static void warm_up(void)
+static void test_stopped_timer_one_ms_per_pass_at_every_phase(void)
+{
+    unsigned int h;
+
+    for (h = 0u; h < 45u; h++) {
+        check_stop_is_caught(step_one, h);
+    }
+}
+
+static void test_stopped_timer_zero_or_one_ms_per_pass_at_every_phase(void)
+{
+    unsigned int h;
+
+    for (h = 0u; h < 45u; h++) {
+        check_stop_is_caught(step_zero_or_one, h);
+    }
+}
+
+static void test_stopped_timer_one_or_two_ms_per_pass_at_every_phase(void)
+{
+    unsigned int h;
+
+    for (h = 0u; h < 45u; h++) {
+        check_stop_is_caught(step_one_or_two, h);
+    }
+}
+
+static void test_a_counter_that_never_moves_with_a_slow_loop_stops_the_refresh(void)
+{
+    static const uint32_t period[] = {3u, 5u, 20u, 30u, 31u, 45u, 63u, 64u, 65u, 66u, 100u};
+    unsigned int p;
+    unsigned int i;
+
+    for (p = 0u; p < sizeof period / sizeof period[0]; p++) {
+        sim_start();
+        for (i = 0u; i < 10000u; i++) {
+            pass(period[p], 0u);
+        }
+        /* At most the passes while the proof given at start-up is fresh (80 ms), and then none, however long
+         * the loop runs: 10,000 of 10,000 refreshes before. */
+        CHECK(refreshes <= 80u / period[p] + 1u);
+        CHECK(!board_loop_time_valid());
+    }
+}
+
+static void test_the_65_ms_constant_count_of_the_audit(void)
 {
     unsigned int i;
 
     sim_start();
-    for (i = 0u; i < 200u; i++) {
-        pass(1u, 1000u);
+    for (i = 0u; i < 10000u; i++) {
+        pass(65u, 0u);
+        CHECK(last_status == OAMR_TICK_OK || i == 0u);
     }
-    CHECK(refreshes == 200u);
+    /* The reconstructed time looks right (every status OK), the counter is not proven. */
+    CHECK(refreshes <= 1u);
+    CHECK(!board_clock_failed());
+    CHECK(!board_loop_time_valid());
+    /* A running counter sampled every 65 ms is proven: the same loop refreshes. */
+    sim_start();
+    for (i = 0u; i < 10000u; i++) {
+        pass(65u, 65000u);
+    }
+    CHECK(refreshes == 10000u);
 }
 
-static void check_stop_is_caught(uint32_t (*step_ms)(unsigned int))
+static void test_the_unusable_clock_stops_the_refresh_until_a_window_completes(void)
 {
-    unsigned int refreshed_later;
-    uint32_t stopped_at;
+    unsigned int i;
+    unsigned int resumed_after = 0u;
 
-    warm_up();
-    stopped_at = sim_ref;
-    /* TIM13 stops while the HAL tick runs. The watchdog is 100 ms: the last refresh may
-     * come no later than the 20 ms window after the stop, a fifth of that. */
-    (void)refreshes_after_stop(step_ms, 2000u);
-    CHECK((ref_at_last_refresh - stopped_at) <= 20u);
-    CHECK((ref_at_last_refresh - stopped_at) < OAMR_IWDG_RUN_TIMEOUT_MIN_MS);
-    CHECK(board_clock_failed());
-    CHECK(last_status == OAMR_TICK_FAILED);
-    CHECK(sense_invalidations > 0u);
-    CHECK(io_resets > 0u);
-    /* Nothing refreshes any more, however long the loop keeps running. */
-    refreshed_later = refreshes_after_stop(step_ms, 100000u);
-    CHECK(refreshed_later == 0u);
-}
-
-static void test_stopped_timer_one_ms_per_pass(void)
-{
-    check_stop_is_caught(step_one);
-}
-
-static void test_stopped_timer_zero_or_one_ms_per_pass(void)
-{
-    check_stop_is_caught(step_zero_or_one);
-}
-
-static void test_stopped_timer_one_or_two_ms_per_pass(void)
-{
-    check_stop_is_caught(step_one_or_two);
+    sim_start();
+    for (i = 0u; i < 300u; i++) {
+        healthy(1u);
+    }
+    /* A healthy stall of 500 ms: the clock is right, not proven. The watchdog is gone by then in any case;
+     * the point is that the refresh waits for a completed window. */
+    healthy(500u);
+    refreshes = 0u;
+    for (i = 0u; i < 100u && resumed_after == 0u; i++) {
+        healthy(1u);
+        if (refreshes != 0u) {
+            resumed_after = i + 1u;
+        }
+    }
+    CHECK(resumed_after == 20u);
+    CHECK(!board_clock_failed());
 }
 
 static void test_stopped_timer_with_alternating_disagreeing_steps(void)
 {
-    check_stop_is_caught(step_five_then_one);
-}
-
-static void test_failure_is_latched_in_the_loop(void)
-{
+    uint32_t freeze_at;
     unsigned int i;
+    unsigned int refreshed;
 
-    warm_up();
-    (void)refreshes_after_stop(step_one, 100u);
-    CHECK(board_clock_failed());
-    refreshes = 0u;
-    /* The timer starts again: healthy-looking passes do not bring the authorization back. */
-    for (i = 0u; i < 10000u; i++) {
-        pass(1u, 1000u);
+    sim_start();
+    for (i = 0u; i < 200u; i++) {
+        healthy(1u);
     }
-    CHECK(refreshes == 0u);
+    freeze_at = sim_ref;
+    for (i = 0u; i < 2000u; i++) {
+        pass(((i % 2u) == 0u) ? 5u : 1u, 0u);
+    }
+    /* The first 5 ms step is a jump: the failure is latched on it. */
+    CHECK((ref_at_last_refresh - freeze_at) <= 1u);
     CHECK(board_clock_failed());
+    refreshed = refreshes;
+    for (i = 0u; i < 1000u; i++) {
+        healthy(1u);
+    }
+    CHECK(refreshes == refreshed);
 }
 
-static void test_reference_starvation_is_not_latched(void)
+static void test_a_jump_is_latched(void)
 {
     unsigned int i;
     unsigned int before;
 
-    warm_up();
-    /* A long interrupt hides the 1 ms HAL tick for 3 ms and the tick then catches up:
-     * two passes disagree (RESYNCED, no refresh, debouncers and A/M reading dropped)
-     * and the two steps cancel in the window, so the loop recovers. */
+    sim_start();
+    for (i = 0u; i < 200u; i++) {
+        healthy(1u);
+    }
     before = refreshes;
-    pass(0u, 3000u);
+    /* The counter jumps by 39 ms of ticks in 1 ms (a re-initialised timer, a disturbed counter). */
+    pass(1u, 40000u);
     CHECK(last_status == OAMR_TICK_RESYNCED);
-    pass(4u, 1000u);
-    CHECK(last_status == OAMR_TICK_RESYNCED);
+    CHECK(board_clock_failed());
     CHECK(refreshes == before);
     CHECK(io_resets > 0u);
     CHECK(sense_invalidations > 0u);
     for (i = 0u; i < 5000u; i++) {
-        pass(1u, 1000u);
+        healthy(1u);
     }
-    CHECK(!board_clock_failed());
-    CHECK(refreshes > before + 4900u);
+    CHECK(refreshes == before);
+    CHECK(!board_loop_time_valid());
 }
 
-static void test_counter_reinitialised_once_is_latched(void)
+static void test_a_reference_stall_of_3_ms_is_a_jump_and_is_latched(void)
 {
     unsigned int i;
-    uint32_t reinit_at;
+    unsigned int before;
 
-    warm_up();
-    reinit_at = sim_ref;
-    /* TIM13 restarts from zero once and runs correctly afterwards. The disagreement
-     * is not wiped out by the healthy passes after it: the window it is in fails. */
-    pass(1u, 40000u);
+    sim_start();
+    for (i = 0u; i < 200u; i++) {
+        healthy(1u);
+    }
+    before = refreshes;
+    /* A long interrupt hides the 1 ms HAL tick for 3 ms. In service there is no re-baseline: this resets. */
+    pass(0u, 3000u);
     CHECK(last_status == OAMR_TICK_RESYNCED);
-    for (i = 0u; i < 100u; i++) {
-        pass(1u, 1000u);
-    }
     CHECK(board_clock_failed());
-    CHECK((ref_at_last_refresh - reinit_at) <= 20u);
-    refreshes = 0u;
     for (i = 0u; i < 1000u; i++) {
-        pass(1u, 1000u);
+        healthy(1u);
     }
-    CHECK(refreshes == 0u);
+    CHECK(refreshes == before);
+}
+
+static void test_the_time_guard_for_other_pollers(void)
+{
+    /* How a poller that is not inside board_loop_pass() (the micro-ROS poll of a later phase) is stopped by a
+     * failed clock: it asks board_loop_time_valid() of the pass that has just run. */
+    unsigned int polls = 0u;
+    unsigned int polls_unguarded = 0u;
+    unsigned int i;
+
+    sim_start();
+    CHECK(!board_loop_time_valid());
+    for (i = 0u; i < 500u; i++) {
+        healthy(1u);
+        polls_unguarded++;
+        if (board_loop_time_valid()) {
+            polls++;
+        }
+    }
+    CHECK(polls == 500u);
+    for (i = 0u; i < 500u; i++) {
+        pass(1u, 0u);
+        polls_unguarded++;
+        if (board_loop_time_valid()) {
+            polls++;
+        }
+    }
+    CHECK(polls <= 500u + 3u);
+    CHECK(polls_unguarded == 1000u);
+    CHECK(!board_loop_time_valid());
 }
 
 int main(void)
 {
     RUN(test_healthy_loop_refreshes_every_pass);
-    RUN(test_stopped_timer_one_ms_per_pass);
-    RUN(test_stopped_timer_zero_or_one_ms_per_pass);
-    RUN(test_stopped_timer_one_or_two_ms_per_pass);
+    RUN(test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing);
+    RUN(test_stopped_timer_one_ms_per_pass_at_every_phase);
+    RUN(test_stopped_timer_zero_or_one_ms_per_pass_at_every_phase);
+    RUN(test_stopped_timer_one_or_two_ms_per_pass_at_every_phase);
+    RUN(test_a_counter_that_never_moves_with_a_slow_loop_stops_the_refresh);
+    RUN(test_the_65_ms_constant_count_of_the_audit);
+    RUN(test_the_unusable_clock_stops_the_refresh_until_a_window_completes);
     RUN(test_stopped_timer_with_alternating_disagreeing_steps);
-    RUN(test_failure_is_latched_in_the_loop);
-    RUN(test_reference_starvation_is_not_latched);
-    RUN(test_counter_reinitialised_once_is_latched);
+    RUN(test_a_jump_is_latched);
+    RUN(test_a_reference_stall_of_3_ms_is_a_jump_and_is_latched);
+    RUN(test_the_time_guard_for_other_pollers);
     return TEST_END();
 }

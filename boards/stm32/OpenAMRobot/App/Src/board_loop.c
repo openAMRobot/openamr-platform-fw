@@ -14,12 +14,19 @@ static oamr_loop_gate_t gate;
 static uint64_t last_sense_us;
 static bool sense_taken;
 static uint32_t last_epoch;
+static bool time_valid;
 
 void board_loop_init(void)
 {
   oamr_loop_gate_init(&gate, OAMR_LOOP_REQUIRED_CHECKS);
   board_io_init();
   last_epoch = board_clock_epoch();
+  time_valid = false;
+}
+
+bool board_loop_time_valid(void)
+{
+  return time_valid;
 }
 
 void board_loop_pass(void)
@@ -34,7 +41,8 @@ void board_loop_pass(void)
   board_debug_poll(); /* Debug build only: a forced stall happens before any check or refresh */
 
   status = board_clock_now_us(&now_us);
-  clock_ok = oamr_tick_status_ok(status);
+  clock_ok = board_clock_usable(status);
+  time_valid = clock_ok;
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_CLOCK, clock_ok);
 
   if (clock_ok)

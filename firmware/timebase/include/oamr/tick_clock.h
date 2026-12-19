@@ -28,24 +28,47 @@ extern "C" {
  * epoch with a timestamp must treat a different epoch as "time was reset":
  * the stored timestamp is stale.
  *
- * Cumulative health check. Every step that passes the tolerance test above is
- * also added to a window: the reference milliseconds elapsed and the fine
- * ticks counted. The two are independent clocks, so over a window the fine
- * ticks must equal the reference time times fine_hz to within one tolerance;
- * the errors of the single steps cancel, they do not add up. When the window
- * (10 times the tolerance) is complete the totals are compared and the window
- * starts again. A counter that has stopped, or that runs at a fraction of its
- * rate, can pass every single step (a stopped counter is within the tolerance
- * of any step shorter than the tolerance) but not the window. Failing the
- * window latches OAMR_TICK_FAILED: every later update reports it, whatever the
- * counters do, until the clock is initialised again. The epoch changes once,
- * when the failure is latched. Steps that were already reported as RESYNCED
- * or BACKWARDS are not used to keep a stopped counter away from it: a RESYNCED
- * step is added to the window too, with the fine ticks as read (no wrap is
- * assumed), and a window that fails on such a step latches the failure after
- * that step's own RESYNCED status. A reference that falls behind for a few
- * milliseconds and then catches up is therefore healthy (the two steps cancel),
- * and a counter that was re-initialised is not: it fails the window it is in.
+ * Time and proof are separate (independent firmware audit, 19 Dec spot-check). Time is
+ * reconstructed from the reference: a step in which the fine counter wrapped whole times
+ * is still added to the clock (the reference says how many wraps), and its status is OK.
+ * But that step PROVES nothing about the counter: a counter that is stopped, or that moved
+ * by an exact multiple of its range, looks the same as one that was reconstructed. Only a
+ * step in which the raw modular delta is itself within the tolerance of the elapsed
+ * reference time (no whole wrap inferred, so the step is shorter than about half a range)
+ * is evidence that the counter is running. Those steps feed a window:
+ *
+ *   - every proven step is added to the window (reference ms, raw fine ticks) and the
+ *     running difference, fine ticks minus reference time times fine_hz, is checked at
+ *     once: it must stay within one tolerance. The errors of single steps cancel, so the
+ *     tolerance does not grow with the window, and a stopped counter leaves it within
+ *     about 3 ms of reference time whatever the phase of the window (a counter at a
+ *     fraction of its rate within a few more);
+ *   - a step that inferred a wrap, or that reported RESYNCED or BACKWARDS, breaks the
+ *     continuity and starts the window again;
+ *   - when a window has collected window_ms (10 tolerances) of proven time without leaving
+ *     the tolerance, the proof is refreshed.
+ *
+ * oamr_tick_clock_proven() is true while the last refresh is not older than proof_max_age_ms
+ * (4 windows by default, 80 ms for the board) and nothing has failed. A caller that uses time to
+ * decide something safety-relevant must require both oamr_tick_status_ok(status) and proven
+ * (use oamr_tick_clock_usable()).
+ *
+ * What a step proves. A running counter is proven for any gap up to the range less the tolerance
+ * (its raw delta is then within the tolerance of the elapsed time). A stopped counter is proven
+ * (and fails the running check) only for a gap within the tolerance; for a longer gap its delta
+ * of zero is explained only by whole wraps, which is not proof. A counter sampled so rarely that
+ * a whole wrap passes between samples (65 ms is just under the range of a 16-bit counter at 1 MHz)
+ * therefore cannot be told from a stopped one, and a clock that is never proven is never usable.
+ * The sampling cadence the proof requires is a step shorter than the range less the tolerance and
+ * a completed window at least every proof_max_age_ms.
+ *
+ * Failing the running check latches OAMR_TICK_FAILED: every later update reports it, whatever
+ * the counters do, until the clock is initialised again; the epoch changes once, when it is
+ * latched. A clock initialised with oamr_tick_clock_init_service() also latches the first
+ * unexpected jump: a RESYNCED step (fine counter and reference disagree by more than the
+ * tolerance) or a BACKWARDS step. There is no deliberate re-baseline in service. This does
+ * not promise to detect every re-initialisation of the counter: one that lands on a value
+ * consistent with the elapsed time is indistinguishable from a running counter.
  *
  * Without a reference (update_unreferenced) the caller must sample at least
  * once per half range of the fine counter. A step of half a range or more is
@@ -77,6 +100,9 @@ typedef struct {
     uint32_t window_ms;         /* health window, reference milliseconds */
     uint64_t window_ref_ms;     /* reference time added to the open window */
     uint64_t window_fine_ticks; /* fine ticks added to the open window */
+    uint32_t proof_ref_ms;      /* reference time of the last completed proof window */
+    uint32_t proof_max_age_ms;  /* the proof is stale after this long */
+    bool latch_jumps;           /* service mode: RESYNCED and BACKWARDS latch the failure */
     bool failed;                /* latched: the cumulative check failed */
     bool started;
 } oamr_tick_clock_t;
@@ -104,6 +130,14 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
                                           uint32_t fine, uint32_t reference_ms,
                                           uint64_t *now_us);
 
+/*
+ * As oamr_tick_clock_init(), for use in service: a RESYNCED or BACKWARDS step latches
+ * OAMR_TICK_FAILED (see above). The plain init keeps the earlier behaviour (such a step is
+ * reported and the clock goes on), which the unit tests of the portable module rely on.
+ */
+bool oamr_tick_clock_init_service(oamr_tick_clock_t *clock, uint8_t fine_bits,
+                                  uint32_t fine_hz, uint32_t reference_tolerance_ms);
+
 /* Single-source variant; see the note above about the half-range rule. */
 oamr_tick_status_t oamr_tick_clock_update_unreferenced(oamr_tick_clock_t *clock,
                                                        uint32_t fine,
@@ -120,6 +154,18 @@ static inline bool oamr_tick_status_ok(oamr_tick_status_t status)
 
 /* True once the cumulative check has failed (until the next init). */
 bool oamr_tick_clock_failed(const oamr_tick_clock_t *clock);
+
+/*
+ * True while the proof that the fine counter is running is fresh (see above): not failed
+ * and the last completed proof window is at most proof_max_age_ms of reference time old.
+ */
+bool oamr_tick_clock_proven(const oamr_tick_clock_t *clock);
+
+/*
+ * The one test for "time may be used to decide something": the status of the update is OK
+ * or STARTED and the proof is fresh.
+ */
+bool oamr_tick_clock_usable(const oamr_tick_clock_t *clock, oamr_tick_status_t status);
 
 /* Increments on every discontinuity; 0 before the first sample. */
 uint32_t oamr_tick_clock_epoch(const oamr_tick_clock_t *clock);

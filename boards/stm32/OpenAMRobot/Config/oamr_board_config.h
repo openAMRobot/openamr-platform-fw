@@ -355,6 +355,31 @@ _Static_assert(OAMR_SENSE_WINDOW_US < OAMR_MAIN_LOOP_STALL_BUDGET_MS * UINT32_C(
 _Static_assert(OAMR_SENSE_CONVERSION_TIMEOUT_MS < OAMR_MAIN_LOOP_STALL_BUDGET_MS,
                "one failed conversion cannot use up the stall budget");
 _Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS, "a stale reading is noticed before the watchdog period ends");
+
+/* ---- The clock proof (firmware/timebase/include/oamr/tick_clock.h) ------------- */
+
+/* Time is reconstructed from the HAL tick, so an OK clock status does not show that TIM13 runs
+ * (independent firmware audit, 19 Dec spot-check). The loop acts on time only while the proof is
+ * fresh: the running difference between the TIM13 count and the HAL tick over proven steps stays
+ * within OAMR_CLOCK_REFERENCE_TOLERANCE_MS, and a window of OAMR_CLOCK_PROOF_WINDOW_MS of such steps
+ * has completed within the last OAMR_CLOCK_PROOF_MAX_AGE_MS. These repeat the module's defaults
+ * (window = 10 tolerances, age = 4 windows); the asserts below keep the two in step with the
+ * watchdog. A step proves the counter only if its raw delta is within the tolerance of the elapsed
+ * reference time with no whole wrap inferred. A running counter does that for any gap up to
+ * OAMR_CLOCK_MAX_PROVEN_GAP_MS (the range less the tolerance, 63 ms); a stopped one does it only
+ * for a gap within the tolerance, where its missing progress shows at once. A loop slower than the
+ * gap, or a stopped counter sampled at 3 ms or more, never proves the counter and stops refreshing
+ * the watchdog when the proof goes stale. */
+#define OAMR_CLOCK_PROOF_WINDOW_MS (UINT32_C(10) * OAMR_CLOCK_REFERENCE_TOLERANCE_MS)
+#define OAMR_CLOCK_PROOF_MAX_AGE_MS (UINT32_C(4) * OAMR_CLOCK_PROOF_WINDOW_MS)
+#define OAMR_CLOCK_MAX_PROVEN_GAP_MS \
+    ((((UINT32_C(1) << OAMR_TIM13_COUNTER_BITS) - UINT32_C(1)) - \
+      (OAMR_CLOCK_REFERENCE_TOLERANCE_MS * (OAMR_TIM13_TICK_HZ / UINT32_C(1000)))) / (OAMR_TIM13_TICK_HZ / UINT32_C(1000)))
+
+_Static_assert(OAMR_CLOCK_PROOF_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS,
+               "a stale clock proof is noticed before the watchdog period ends");
+_Static_assert(OAMR_CLOCK_PROOF_WINDOW_MS < OAMR_CLOCK_PROOF_MAX_AGE_MS, "a proof window fits in the proof age");
+_Static_assert(OAMR_CLOCK_MAX_PROVEN_GAP_MS >= UINT32_C(45), "a loop pass of up to the 45 ms stall budget still proves the counter");
 _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the open threshold is far below the pack range");
 _Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "A - M is a small fraction of the pack voltage");
 _Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV > 2u * (UINT32_C(43069) / UINT32_C(4096)),

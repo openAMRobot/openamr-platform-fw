@@ -91,23 +91,54 @@ never 0. Callers store the epoch with a timestamp and treat a different epoch as
 (the loop resets the debouncers when it changes). The consumer-side check in `firmware/common`
 is unchanged.
 
-**Clock health (independent firmware audit, 18 Dec, finding H1).** The per-step comparison alone
-does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
-ticks against 1000 expected, inside the 2 ms tolerance, and the clock would report OK for ever
-while the watchdog is fed. `oamr_tick_clock` therefore also adds every step to a window of 20
-reference ms (10 x the tolerance) and compares the totals when the window is complete: the fine
-ticks must equal the reference time x 1000 within one tolerance (the errors of the single steps
-cancel, so the tolerance does not grow with the window). A failed window latches
-`OAMR_TICK_FAILED`: the status stays failed until reset, the epoch changes once, the published time
-follows the HAL tick alone, and `board_loop_pass()` drops the debounced inputs and the A/M reading
-and does not refresh the watchdog (`oamr_tick_status_ok` is the one test for "time may be used").
-A step reported `RESYNCED` is added to the window with the fine ticks as read, so alternating
-disagreeing and agreeing steps does not hide a stopped counter; a reference that falls behind by a
-few ms and then catches up cancels in the window and is not a failure. The last watchdog refresh
-after a stop is at most 20 reference ms later, against a run period of 95 to 109 ms; the IWDG then
-resets the board. Covered by `test_tick_clock` (the unit) and `test_board_loop_clock`, which compiles
-the real `board_loop.c` against host stand-ins and asserts the refresh count. Not covered by any
-host test, and listed in the bench checklist: that TIM13 really stops, and the reset follows, on the board.
+**Clock health (independent firmware audit, 18 Dec, finding H1; 19 Dec spot-check).** The per-step
+comparison alone does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
+ticks against 1000 expected, inside the 2 ms tolerance. `oamr_tick_clock` therefore keeps **time** and **proof**
+apart.
+
+*Time* is reconstructed from the HAL tick: a step in which the 16-bit counter wrapped whole times is still added
+(the tick says how many wraps), and its status is OK. That is exactly why it proves nothing: a counter that is stopped,
+or that is sampled every 65 ms (one whole wrap, 65.5 ms at 1 MHz), reads the same value twice and the reconstruction
+fills in the wrap. The first fix counted such inferred wraps as measured progress, and a constant count sampled every
+65 ms passed 10,000 of 10,000 updates.
+
+*Proof* is gathered only from steps in which the raw modular delta is itself within the tolerance of the elapsed
+reference time, with no whole wrap inferred. A running counter does that for any gap up to the range less the
+tolerance (63 ms); a stopped one does it only for a gap within the tolerance, where its missing progress shows at once.
+Those steps feed a window; the running difference (fine ticks minus reference time times 1000) is checked at every
+step and must stay within one tolerance (the errors of single steps cancel, so the tolerance does not grow with the
+window). A stopped counter leaves it within 3 reference ms **whatever the phase of the window** (the first version
+compared the totals only when a 20 ms window was complete and could take 21 ms: the freeze fell in the middle of a window
+and the shortfall equalled the tolerance); the test starts the freeze at every phase from 0 to 44 ms with three step
+patterns. A step that inferred a wrap, or that reported RESYNCED or BACKWARDS, breaks continuity and starts the window
+again. A window of 20 ms of proven time refreshes the proof. The proof is **fresh** while the last refresh is at most
+80 ms old (4 windows, below the 95 ms shortest run period, asserted in `oamr_board_config.h`).
+
+The loop acts on time only when the status is OK **and** the proof is fresh (`board_clock_usable`, the one test; the
+loop gate takes it as the clock check). A counter sampled so slowly that nothing is proven (a stopped counter at any
+gap above 2 ms, a loop slower than 63 ms) stops the refresh within 80 ms; a healthy counter at any gap up to 63 ms
+keeps it, with a refresh of the proof every window; a healthy stall of 45 ms (the service budget) keeps it, and a longer
+healthy stall withholds the refresh until one window of ordinary passes has completed (20 ms later).
+
+*Jumps.* Service mode (`oamr_tick_clock_init_service`, used by `board_clock_init`) latches the first unexpected
+jump: a step in which the counter and the HAL tick disagree by more than the tolerance (RESYNCED; a counter that jumps, a
+tick that is held off for 3 ms) or a reference that goes backwards. There is no deliberate re-baseline in service, so
+nothing is lost by latching, and the reset that follows is the safe answer to a clock that cannot be trusted. This does
+**not** promise to detect every re-initialisation of TIM13: one that lands on a value consistent with the elapsed time
+(a phase-matched reset) cannot be told from a running counter, and a unit test says so. A latched failure keeps
+every status FAILED until reset, the epoch changes once, the time follows the HAL tick alone, `board_loop_pass()` drops the debounced inputs
+and the A/M reading and does not refresh the watchdog.
+
+*Other pollers.* `board_loop_time_valid()` returns the clock check of the latest pass. A poller that is not inside the
+`if (clock_ok)` block of `board_loop_pass()` must be guarded with it. In particular the micro-ROS poll of a later phase
+(`board_uros_poll()` exists only on the branch that adds it; there it is called from `board_loop_pass()` on a failed
+clock, although drive, BMS, base and lift polling and the refresh stop): after merging, move that call inside the
+`if (clock_ok)` block, or wrap it in `if (board_loop_time_valid())`, and do the same for any status or permit retry
+that must stop when the clock does. `test_the_time_guard_for_other_pollers` shows the pattern.
+
+Covered by `test_tick_clock` (the unit, 28 tests) and `test_board_loop_clock`, which compiles the real
+`board_loop.c` against host stand-ins. Not covered by any host test, and listed in the bench checklist: that TIM13 really stops,
+and the reset follows, on the board.
 
 **IWDG1: boot period and run period.** The counter runs from the LSI: 32 kHz typical, 29.4 to
 33.6 kHz over -40..125 C (DS13313 Rev 5 Table 38, page 117; start-up 80 us typical, 130 us maximum).
