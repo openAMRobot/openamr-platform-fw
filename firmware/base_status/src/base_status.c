@@ -177,10 +177,17 @@ void oamr_base_aux_fill(const oamr_base_obs_t *obs, oamr_base_aux_t *out)
     out->contract_version = (uint16_t)OAMR_BASE_CONTRACT_VERSION;
     out->boot_id = obs->boot_id;
     out->monotonic_us = obs->now_us;
-    /* The lift permit is Phase 3: UNKNOWN with the reason UNKNOWN (the contract: a zero maximum age is invalid, so it stays a placeholder until the producer exists). */
-    out->lift_permit = (uint8_t)OAMR_OBS_UNKNOWN;
-    out->lift_permit_reason_code = 1u;
-    out->lift_permit_max_age_ms = 0u;
+    /* The lift permit (lane H, Phase 3): the producer's report when it gives one (an age bound that is not 0). Without a producer it is the placeholder: UNKNOWN with
+     * the reason UNKNOWN and a maximum age of 0 (the contract: a zero maximum age is invalid, so the report cannot be read as a permit). */
+    if (obs->lift_permit_max_age_ms != 0u) {
+        out->lift_permit = obs->lift_permit;
+        out->lift_permit_reason_code = obs->lift_permit_reason_code;
+        out->lift_permit_max_age_ms = obs->lift_permit_max_age_ms;
+    } else {
+        out->lift_permit = (uint8_t)OAMR_OBS_UNKNOWN;
+        out->lift_permit_reason_code = 1u;
+        out->lift_permit_max_age_ms = 0u;
+    }
 }
 
 void oamr_base_pacer_init(oamr_base_pacer_t *p, uint64_t period_us)

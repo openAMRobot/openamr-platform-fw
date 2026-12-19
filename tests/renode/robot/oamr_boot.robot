@@ -287,6 +287,10 @@ Create Board
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
     Set Battery Ok
+    # The ArmStatus of the lift interlock (Phase 3): every test of this file that moves the base has fresh STOWED, idle arms from the start, as the
+    # micro-ROS adapter will supply them. The feeder is a test instrument; the lift permit tests (oamr_lift_permit.robot) control it themselves.
+    ${arms}=    Symbol Address    arm_status_if
+    Execute Command    arms Start ${arms} 50
 
 Symbol Address
     [Arguments]    ${name}
@@ -324,6 +328,35 @@ Can1 Stat
     ${base}=    Symbol Address    can1_stats
     ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
     RETURN    ${value}
+
+Can3 Stat
+    [Documentation]    A counter of the FDCAN3 port (symbol can3_stats, the same layout as can1_stats).
+    [Arguments]    ${field}
+    ${base}=    Symbol Address    can3_stats
+    ${value}=    Read Word    ${{ ${base} + ${CAN_AT}[${field}] }}
+    RETURN    ${value}
+
+Lift Bus Carries Only The Link Frames
+    [Documentation]    FDCAN3, the CTL-017 lift bus (Phase 3): the base controller sends only the frames of the lift link, its heartbeat 0x701, the permit 0x410 and,
+    ...    to a node whose heartbeat it has heard, NMT start 0x000, and NEVER a lift command (RPDO1 0x210, RPDO2 0x310) or an SDO (0x601 to 0x67F). With the
+    ...    node model silenced (node_answers false) no NMT start is sent and the count of the monitor is the firmware's own transmit counter less the frames still in the transmit FIFO.
+    [Arguments]    ${node_answers}
+    ${ids}=    Execute Command    can3mon IdCounts
+    ${seen}=    Evaluate    {int(i): int(c) for i, c in re.findall(r'([0-9]+):([0-9]+);', $ids)}    modules=re
+    ${others}=    Evaluate    {i: c for i, c in $seen.items() if i not in (0x000, 0x701, 0x410) and not (${node_answers} and i in (0x710, 0x190, 0x290, 0x090))}
+    Should Be Empty    ${others}    frames on the lift bus that are not the lift link's: ${others}
+    IF    not ${node_answers}
+        ${sent}=    Can3 Stat    tx_ok
+        ${total}=    Evaluate    sum($seen.values())
+        # The frames the firmware has handed to the controller and the model has not yet put on the bus at the instant the emulation stopped are in the transmit FIFO (4 elements).
+        Should Be True    0 <= ${sent} - ${total} <= 4    the monitor (${total}) and the firmware (${sent}) disagree on the frames of FDCAN3
+        ${full}=    Can3 Stat    tx_full
+        ${failed}=    Can3 Stat    tx_error
+        Should Be Equal As Integers    ${full}    0    FDCAN3 refused a frame: the transmit FIFO was full
+        Should Be Equal As Integers    ${failed}    0    FDCAN3 refused a frame
+        ${starts}=    Evaluate    $seen.get(0, 0)
+        Should Be Equal As Integers    ${starts}    0    an NMT start was sent to a node that was never heard
+    END
 
 Can2 Stat
     [Documentation]    A counter of the FDCAN2 port (symbol can2_stats, the same layout as can1_stats).
@@ -750,6 +783,15 @@ Base Record Should Be
     [Arguments]    ${field}    ${expected}
     ${value}=    Base Record    ${field}
     Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
+
+Lift Permit Of The Aux Record Is The Producers
+    [Documentation]    /base/aux_status carries the permit producer's report once it is running (lane H, Phase 3): after the first second the permit is YES (2, reason NONE) or NO (1, with a reason from 1 to 10), and the age bound is the stale time of CTL-017 plus one /base/aux_status period, never 0. The cases of the permit are in oamr_lift_permit.robot.
+    ${permit}=    Base Record    lift_permit
+    ${reason}=    Base Record    lift_reason
+    ${max_age}=    Base Record    lift_max_age
+    Should Be True    ${permit} in (1, 2)    the lift permit is still UNKNOWN: ${permit}
+    Should Be True    (${permit} == 2 and ${reason} == 0) or (${permit} == 1 and ${reason} >= 1)    permit ${permit} with reason ${reason}
+    Should Be Equal As Integers    ${max_age}    ${BOARD['lift_aux_max_age_ms']}
 
 Motion Signed
     [Arguments]    ${field}
@@ -1198,9 +1240,9 @@ IWDG1 Runs With The 100 Millisecond Setting
     Should Be True    30 <= ${ticks} <= 55    uwTick is ${ticks} 50 ms after the watchdog reset: the image did not boot again
     Reserved Outputs Never Went High
 
-Only FDCAN1 And The BMS Query Are Active At Boot
-    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN3 is initialised and never started: nothing is
-    ...    transmitted on it from reset through init and one second of main loop. FDCAN2 is the Daly BMS bus: the only frame the firmware sends
+Only FDCAN1, The BMS Query And The Lift Link Are Active At Boot
+    [Documentation]    A hub on each of the three FDCAN buses, a monitor on each hub. FDCAN3 (the lift bus, Phase 3) is started and carries only the
+    ...    frames of the lift link (the node model of CTL-017 silenced: heartbeat 0x701 and permit 0x410, never a lift command or an SDO). FDCAN2 is the Daly BMS bus: the only frame the firmware sends
     ...    on it is the query 0x0400FF80 (the model of the BMS counts every frame it receives, and every one is that query), and every frame
     ...    the firmware sent is on the bus (the monitor count equals the firmware's own transmit counter). FDCAN1 is the ZLAC8015D bus: the
     ...    only frames on it are SDO upload requests (command 0x40) to node 1 (identifier 0x601), the boot read of the pinned objects, and
@@ -1208,10 +1250,9 @@ Only FDCAN1 And The BMS Query Are Active At Boot
     ...    sees nothing. The ZLAC and BMS models are silenced here: this test is about what the firmware sends.
     Execute Command    zlac Silence true
     Execute Command    daly Silence true
+    Execute Command    ctl017 Silence true
     Run To Main Loop
     Run For    1.0
-    ${other}=    Monitor Number    can3mon FrameCount
-    Should Be Equal As Integers    ${other}    0    can3mon saw a frame at boot
     ${sent2}=    Can2 Stat    tx_ok
     ${seen2}=    Monitor Number    can2mon FrameCount
     ${queries}=    Daly Value    QueriesReceived
@@ -1220,6 +1261,7 @@ Only FDCAN1 And The BMS Query Are Active At Boot
     Should Be Equal As Integers    ${queries}    ${sent2}    a frame of FDCAN2 was not the query
     Daly Value Should Be    OtherFramesReceived    0
     Daly Value Should Be    MalformedQueries    0
+    Lift Bus Carries Only The Link Frames    ${False}
     ${sent}=    Can1 Stat    tx_ok
     ${full}=    Can1 Stat    tx_full
     ${failed}=    Can1 Stat    tx_error
@@ -1238,8 +1280,7 @@ Only FDCAN1 And The BMS Query Are Active At Boot
     Send ISOTP Message    0x123    0x456    010203
     ${control}=    Monitor Number    can2mon FrameCount
     Should Be True    ${control} > ${seen2}    the monitor did not see a frame that another node sent
-    ${other}=    Monitor Number    can3mon FrameCount
-    Should Be Equal As Integers    ${other}    0
+    Lift Bus Carries Only The Link Frames    ${False}    # the frame sent on bus 2 did not reach bus 3
 
 The Drive Boot Record Holds The Settings In Use
     [Documentation]    The record of the ZLAC drive path (board_drive_record, readable by symbol) shows the settings the image was built
@@ -1291,7 +1332,7 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     [Documentation]    A factory ZLAC model on FDCAN1: the firmware reads the pinned objects, writes exactly the expected list to the drive's RAM
     ...    (2000h and the regen thresholds from the build settings, the PDO map), reads each back, starts the drive's NMT and stops
     ...    there: "configured, disabled". No controlword, no velocity target, no store object 2010h, no RPDO ever reaches the drive; the
-    ...    drive stays in CiA 402 "switch on disabled"; FDCAN3 stays silent and FDCAN2 carries only the BMS query and its replies.
+    ...    drive stays in CiA 402 "switch on disabled"; FDCAN2 carries only the BMS query and its replies and FDCAN3 only the lift link's frames.
     Boot To Configured
     Drive Record Should Be    fault    0
     Drive Record Should Be    fault_first    0
@@ -1330,14 +1371,13 @@ Boot Reaches Configured And Disabled With The Expected SDO Sequence
     ${tpdo}=    Zlac Value    TpdoFrames
     Should Be True    ${tpdo} > 10    the drive's feedback PDOs did not run
     Drive Record Should Be    state    ${STATE_CONFIGURED}
-    ${frames}=    Monitor Number    can3mon FrameCount
-    Should Be Equal As Integers    ${frames}    0    can3mon saw a frame
     Daly Value Should Be    OtherFramesReceived    0
     Daly Value Should Be    MalformedQueries    0
     ${queries}=    Daly Value    QueriesReceived
     ${replies}=    Daly Value    FramesSent
     ${seen2}=    Monitor Number    can2mon FrameCount
     Should Be Equal As Integers    ${seen2}    ${{ ${queries} + ${replies} }}    FDCAN2 carries frames that are neither the query nor a reply of the BMS
+    Lift Bus Carries Only The Link Frames    ${True}
 
 A Normal Boot Never Writes 2010h
     [Documentation]    2010h is the drive's store object (non-volatile memory). Nothing in a normal boot writes it, whatever the drive holds: from a
@@ -1663,7 +1703,8 @@ The Bus Load Of The Whole Drive Path Is Counted
     Log To Console    CAN1 in 2 s: ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
-    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
+    # The lower bound is a tolerance of the model: the tick is taken at the first main-loop pass after it is due, and a pass is long in virtual time (90 frames: a period up to 22.2 ms).
+    Should Be True    90 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
 
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
@@ -2394,7 +2435,7 @@ A Denied Permit Refuses The Enable
 The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is There
     [Documentation]    /base/status and /base/aux_status are filled every 100 ms and every 200 ms from what the firmware observes, with the sequence counting by one, a boot identity that is not
     ...    zero, and no host: the record shows the messages that the micro-ROS client publishes once it is connected. At boot, with the drive configured and Y32 closed: the controller is READY and
-    ...    LOCKED, the Y32 diagnostic says OBS_YES, the fields it cannot know are UNKNOWN and the lift permit is a placeholder (UNKNOWN).
+    ...    LOCKED, the Y32 diagnostic says OBS_YES, the fields it cannot know are UNKNOWN and the lift permit is the permit producer's (lane H): known after its first second, with an age bound that is not 0.
     Drive Y32 Contacts    closed
     Boot To Configured
     Run For    0.3
@@ -2416,7 +2457,7 @@ The Status Content Is Filled At Ten And Five Hertz Whether Or Not A Host Is Ther
     Base Record Should Be    n_faults    0
     Base Record Should Be    reason_mask    0
     Base Record Should Be    safety_ok    2
-    Base Record Should Be    lift_permit    0
+    Lift Permit Of The Aux Record Is The Producers
     Base Record Should Be    status_pending    1
     Base Record Should Be    status_published    0
 
@@ -2485,7 +2526,7 @@ A Y32 Open Is A Fault Of The Status And Closing It Again Clears It
 The Agent Connects And The Status Topics Arrive At Their Rates In Order
     [Documentation]    A real micro-ROS agent on the PTY of the UART and a ROS 2 node (Jazzy): the client creates its session, /base/status and /base/aux_status arrive with the sequence counting by one, the rates of
     ...    the contract (10 Hz and 5 Hz measured on the controller's own time base, monotonic_us), no gap longer than the stale limits (0.5 s and 0.6 s), the same boot_id as the record, the fields
-    ...    the firmware knows and the placeholders it does not (lift permit UNKNOWN).
+    ...    the firmware knows and the placeholders it does not; the lift permit is the permit producer's (YES or NO with its reason, an age bound of 400 ms: CTL-017's stale time and one period).
     [Tags]    uros
     [Teardown]    Uros Test Teardown
     Uros Test Setup
@@ -2520,8 +2561,9 @@ The Agent Connects And The Status Topics Arrive At Their Rates In Order
     Should Be Equal As Integers    ${last}[operating_state]    1
     Should Be Equal As Integers    ${last}[safety_ok]    2
     ${last_aux}=    Evaluate    $aux[-1]
-    Should Be Equal As Integers    ${last_aux}[lift_permit]    0
-    Should Be Equal As Integers    ${last_aux}[lift_permit_reason_code]    1
+    Should Be True    ${last_aux}[lift_permit] in (1, 2)    the lift permit is still UNKNOWN after 14 s: ${last_aux}[lift_permit]
+    Should Be Equal As Integers    ${last_aux}[lift_permit_max_age_ms]    ${BOARD['lift_aux_max_age_ms']}
+    Should Be True    (${last_aux}[lift_permit] == 2 and ${last_aux}[lift_permit_reason_code] == 0) or (${last_aux}[lift_permit] == 1 and ${last_aux}[lift_permit_reason_code] >= 1)
     Uros Record Should Be    sessions    1
     Uros Record Should Be    create_failures    0
     ${errors}=    Uros Record    publish_errors
@@ -2571,6 +2613,41 @@ A Command Over ROS Reaches The CAN Frames
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
     Motion Record Should Be    stop_cause    ${STOP_HOST_HEARTBEAT}
     Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+
+The Real Agent Sees The Lift Permit Change
+    [Documentation]    The permit that /base/aux_status carries is the permit producer's, seen by a real micro-ROS agent and a ROS 2 node (Jazzy): with the drive configured, the base standing still and fresh
+    ...    STOWED arms the report is YES with reason NONE and an age bound of 400 ms (CTL-017's stale time 200 ms plus one aux period 200 ms); when the arms stop (the ArmStatus goes stale) it
+    ...    becomes NO with the reason ARM_STATUS_STALE (5) within the freshness of the arm evidence and two aux periods; when the arms are back it is YES again.
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Require Motion Image
+    Uros Test Setup
+    Run To Main Loop
+    Uros Run    10.0
+    Uros Record Should Be    sessions    1
+    ${aux}=    Probe Records    aux
+    Should Not Be Empty    ${aux}    no /base/aux_status message arrived
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    2    the permit is not YES after 10 s: reason ${last}[lift_permit_reason_code]
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    0
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    ${BOARD['lift_aux_max_age_ms']}
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    400
+    Execute Command    arms Stop
+    Uros Run    2.0
+    ${aux}=    Probe Records    aux
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    1    the agent still sees YES two seconds after the arms stopped
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    5    ARM_STATUS_STALE
+    Should Be Equal As Integers    ${last}[lift_permit_max_age_ms]    400
+    ${changes}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($aux, $aux[1:]) if a['lift_permit'] != b['lift_permit']]
+    Should Not Be Empty    ${changes}    the agent never saw the permit change
+    ${arms}=    Symbol Address    arm_status_if
+    Execute Command    arms Start ${arms} 50
+    Uros Run    3.0
+    ${aux}=    Probe Records    aux
+    ${last}=    Evaluate    $aux[-1]
+    Should Be Equal As Integers    ${last}[lift_permit]    2    the permit did not come back with the arms
+    Should Be Equal As Integers    ${last}[lift_permit_reason_code]    0
 
 A Restarted Agent Is Reconnected
     [Documentation]    The agent is killed while the client is connected and a new one is started: the client sees the pings fail, drops the session, finds the new agent and creates the session again; the status goes on

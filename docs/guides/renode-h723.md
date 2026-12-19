@@ -15,6 +15,9 @@ chip; see "What the tests prove" below.
 | `tests/renode/models/OamrPinMonitor.cs` | test instrument: records every change of the board's output pins (and four scratch words) |
 | `tests/renode/models/OamrCanBusMonitor.cs` | test instrument: counts every frame sent on a CAN hub |
 | `tests/renode/models/OamrDalyModel.cs` | model of the Daly BMS DL-R10K-FTJ on CAN2: answers only when queried, see "The Daly BMS model" |
+| `tests/renode/models/OamrCtl017Model.cs` | model of the CTL-017 lift node (CANopen node 0x10) on CAN3, made from the contract of openamr-upperbody-fw (permit rules, NMT, heartbeats, TPDO1, command admission), see "The CTL-017 model and the ArmStatus feeder" |
+| `tests/renode/models/OamrArmFeeder.cs` | test instrument that stands in for the micro-ROS adapter and writes the ArmStatus host struct `arm_status_if` (lane H, Phase 3) |
+| `tests/renode/robot/oamr_lift_permit.robot` | the lift permit, CTL-017 link and motion interlock tests (Phase 3), run on a release image and on the bench image |
 | `tests/renode/models/OamrZlacModel.cs` | model of the ZLAC8015D V4.2 CANopen node on CAN1 (NMT, heartbeat, SDO server, CiA 402, PDOs, injections), see "The ZLAC8015D model" |
 | `tests/renode/robot/oamr_boot.robot` | the boot tests |
 | `tests/renode/robot/oamr_bms.robot` | the BMS and FW-6 tests (step 2.3), see "The BMS and FW-6 tests" |
@@ -66,7 +69,7 @@ each run `robot_output.xml`, `log.html` and `report.html`.
 | Release Image Reaches The Main Loop At The Right Clock | The first pass of `board_loop_pass` has stamped its TIM13 time into the A reading (`board_sense_t.time_us` of the `latest` symbol, within 0.3 s of virtual time); `SystemCoreClock` is 192 MHz (within the named tolerance for the fractional X3 image); `uwTick` advances one per virtual millisecond (so the clock tree the HAL programmed and the HSE of the platform agree); the loop's own microsecond clock follows virtual time |
 | Outputs Stay Inactive From Reset Into The Main Loop | The pin monitor, on from the first instruction: the reserved outputs PG0 and PG1 have no rising edge, so also no glitch; every other output ends at its inactive level (IMU chip select high); IDR and ODR of PG0 and PG1 read low |
 | IWDG1 Runs With The 100 Millisecond Setting | PR and RLR read back the configured run values; no reset in 0.5 s while the loop refreshes; a hook on the key register halts the CPU at the next reload, and the model watchdog must not fire before 98 ms and must have fired by 101 ms; the image boots again (`uwTick` restarts) and PG0, PG1 were never high through the reset |
-| Only FDCAN1 And The BMS Query Are Active At Boot | A hub and a frame counter on each of the three FDCAN buses, the ZLAC and BMS models silenced: FDCAN3 sends no frame from reset through one second of main loop; every frame on FDCAN2 is the BMS query 0x0400FF80 (the model of the BMS counts every frame it receives) and their number is the firmware's own transmit counter (`can2_stats.tx_ok`); every frame on FDCAN1 is an SDO upload request to node 1 (identifier 0x601, command 0x40) and their number is the firmware's own transmit counter (`can1_stats.tx_ok`); a frame sent by another node on bus 2 is counted (the monitor is not blind) and bus 3 stays at 0 |
+| Only FDCAN1, The BMS Query And The Lift Link Are Active At Boot | A hub and a frame counter on each of the three FDCAN buses, the ZLAC, BMS and CTL-017 models silenced: FDCAN3 (the lift bus, started in Phase 3) carries only the lift link frames, the heartbeat 0x701 and the permit 0x410, never a lift command or an SDO; every frame on FDCAN2 is the BMS query 0x0400FF80 (the model of the BMS counts every frame it receives) and their number is the firmware's own transmit counter (`can2_stats.tx_ok`); every frame on FDCAN1 is an SDO upload request to node 1 (identifier 0x601, command 0x40) and their number is the firmware's own transmit counter (`can1_stats.tx_ok`); a frame sent by another node on bus 2 is counted (the monitor is not blind) and bus 3 still carries only the lift link frames |
 | The Drive Boot Record Holds The Settings In Use | The symbol `board_drive_record`: magic, node, 2000h, the drive heartbeat period, the two regen thresholds and "rulings open" are the numbers of the build's own header (`board.json`); the CI image Release-Robot-921600 is built with non-default ZLAC settings (200 ms, 300 and 295) and the test compares them with what was given to CMake |
 | A Drive That Does Not Answer Is Named And Never Enabled | The model silenced: after 3 s of virtual time the record is in the fault state "SDO timeout" naming an object, and nothing was written (no download, no NMT command, no controlword, no store); the enable is refused for the reasons of the record |
 | Boot Reaches Configured And Disabled With The Expected SDO Sequence | A factory model: the writes the model received are exactly the expected list (the PDO map, 2000h, 2027h:03/:04 from the header), each verified; the drive holds them; the drive's NMT is operational and CiA 402 stays in "switch on disabled" (statusword 0x0050); no write to 2010h or 6040h, no non-zero velocity frame, no abort; the feedback PDOs run; FDCAN3 is silent and FDCAN2 carries only the BMS query and its replies |
@@ -150,7 +153,7 @@ peer must decide again.
   outputs end inactive.
 - The watchdog is configured with the run values and, in the model, refreshes in the loop and resets after the
   configured period when the loop stops.
-- FDCAN3 sends nothing at boot, and FDCAN2 sends only the BMS query, by monitors that are shown to see frames; FDCAN1 sends only SDO read requests to the drive until
+- FDCAN2 sends only the BMS query, and FDCAN3 only the lift link's frames and never a lift command (RPDO1, RPDO2) or an SDO, by monitors that are shown to see frames; FDCAN1 sends only SDO read requests to the drive until
   the drive answers.
 - Against the model of the ZLAC8015D (below): the boot configures the drive by exactly the expected writes to its RAM, reads them back,
   starts it and stays disabled; every failure (a wrong value, an abort, a write not kept, no answer, no heartbeat, a restart, a lost
@@ -263,4 +266,21 @@ non-zero target (`RpdoNonZeroFrames`), `IgnoreMasterRpdo` (the model's own CiA 4
 The firmware has no hook for any of it: the tests write the host struct (`board_host_if`) by its ELF symbol and read `board_motion_record` and `board_drive_record` the same way. What the Y32 test measures and what it does not prove is in the table above and in
 docs/hardware/stm32h723/zlac-motion-path.md; the stop-response table of that document is what the tests check.
 
-**Other buses**: the battery management system on FDCAN2 is step 2.3 (docs/hardware/stm32h723/daly-bms-can.md); the lift node on FDCAN3 is a later step and the bus stays silent until then.
+**Other buses**: the battery management system on FDCAN2 is step 2.3 (docs/hardware/stm32h723/daly-bms-can.md); the lift node on FDCAN3 is Phase 3 (below).
+
+## The CTL-017 model and the ArmStatus feeder (Phase 3, lane H)
+
+`tests/renode/models/OamrCtl017Model.cs` (`Miscellaneous.OamrCtl017Model`, `ICAN`) is declared in the generated board platform on the node number of the firmware's header and attached to the CAN3 hub by the
+script, as the ZLAC model is on CAN1. It is **a model made from the contract documents** of openamr-upperbody-fw (branch `night-shift/fw9-lift-motion-fix2-2026-12-16`, `docs/ctl017_permit_contract.md`,
+`docs/ctl017_object_dictionary.md`, `docs/safety/lift-motion.md`; the header of the file names the blob and the section of each behaviour), not CTL-017's firmware. It models: the boot-up message and PRE-OPERATIONAL, NMT
+start/stop/pre-operational/reset, its heartbeat (100 ms) and the consumer of the base's heartbeat (300 ms, EMCY 0x8130 on the timeout); TPDO1 on change and every 100 ms with a status counter that restarts at 0 at node start,
+TPDO2; the permit RPDO3 (0x410) with the rules 1 to 11 of lift-motion 4.2 and the stale rule of 200 ms (0x1402:05) on its own clock; and the admission of STOP and MOVE_TO_STOP (cmd_result 0x80 without a permit, 12 without
+the heartbeat, 5 busy, 1 bad stop), a move of a configurable length that stops at once when the permit is lost. Options: `Silence`, `HeartbeatOff`, `StopAnswering`, `DropPermitFrames`, `PowerCycle`, `InjectFrame`,
+`InjectPermit`, `InjectWrongSessionPermit`; getters for every counter and `PermitLog` ("ms:flag:boot:seq:reason:refreshed;" per frame, on the model's own clock). A reset of the base controller's machine does not reset it
+(it is another board); `PowerCycle` does. It is a test instrument: not in the image, and the image has no knowledge of it. What it does not model: homing, fault clearing, SDO, the lift's electronics.
+
+`tests/renode/models/OamrArmFeeder.cs` writes the 17-word ArmStatus struct `arm_status_if` through the bus, payload first and update counter last, every N ms of virtual time, with settable pose, motion, health, session and a way to stop
+(the messages go stale) or to send a wrong session. `oamr_boot.robot` starts it in `Create Board` (every test of that file that moves the base needs fresh STOWED arms since the interlock exists); the lift permit tests control it.
+`OamrCanBusMonitor` has a new getter `IdCounts` (the count per identifier over the whole run).
+
+`oamr_lift_permit.robot` runs on a deploy image built with the bring-up test values (the motion tests need a geometry) and on the Bench-NoArms image; tests that belong to the other profile skip.

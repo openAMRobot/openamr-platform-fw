@@ -122,7 +122,10 @@ target_include_directories(test_board_loop_clock PRIVATE
     ${REPO_ROOT}/firmware/drive/include
     ${REPO_ROOT}/firmware/drive/zltech_canopen/include
     ${REPO_ROOT}/firmware/drive_core/include
-    ${REPO_ROOT}/firmware/motion_safety/include)
+    ${REPO_ROOT}/firmware/motion_safety/include
+    ${REPO_ROOT}/firmware/safety/include
+    ${REPO_ROOT}/firmware/lift_link/include
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc)
 target_link_libraries(test_board_loop_clock PRIVATE oamr_base_io m)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_board_loop_clock PRIVATE -Wall -Wextra -Werror -Wconversion

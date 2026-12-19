@@ -6,6 +6,7 @@
 #include "board_clock.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_lift.h"
 #include "board_loop.h"
 #include "board_sense.h"
 #include "board_transport.h"
@@ -137,6 +138,27 @@ void board_bms_poll(uint64_t now_us)
     bms_polls++;
 }
 
+/* The lift permit of lane H (board_lift.c) is not under test here: counted, so that a pass is seen to call it and a clock discontinuity to reset it. */
+static unsigned int lift_polls;
+static unsigned int lift_resets;
+
+void board_lift_init(void)
+{
+}
+
+void board_lift_clock_reset(uint64_t now_us)
+{
+    (void)now_us;
+    lift_resets++;
+}
+
+void board_lift_poll(uint64_t now_us, bool health_ok)
+{
+    (void)now_us;
+    (void)health_ok;
+    lift_polls++;
+}
+
 void board_uros_init(void)
 {
 }
@@ -162,6 +184,8 @@ static void sim_start(void)
     drive_polls = 0u;
     bms_polls = 0u;
     status_polls = 0u;
+    lift_polls = 0u;
+    lift_resets = 0u;
     uros_polls = 0u;
     sense_invalidations = 0u;
     sense_valid = false;
@@ -279,10 +303,11 @@ static void check_stop_is_caught(uint32_t (*step_ms)(unsigned int))
         const unsigned int drive_at_failure = drive_polls;
         const unsigned int bms_at_failure = bms_polls;
         const unsigned int status_at_failure = status_polls;
+        const unsigned int lift_at_failure = lift_polls;
 
-        CHECK(drive_at_failure > 0u && bms_at_failure > 0u && status_at_failure > 0u);
+        CHECK(drive_at_failure > 0u && bms_at_failure > 0u && status_at_failure > 0u && lift_at_failure > 0u);
         (void)refreshes_after_stop(step_ms, 1000u);
-        CHECK(drive_polls == drive_at_failure && bms_polls == bms_at_failure && status_polls == status_at_failure);
+        CHECK(drive_polls == drive_at_failure && bms_polls == bms_at_failure && status_polls == status_at_failure && lift_polls == lift_at_failure);
     }
 }
 

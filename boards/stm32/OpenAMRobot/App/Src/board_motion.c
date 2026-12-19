@@ -9,6 +9,7 @@
 #include "board_drive_cfg.h"
 #include "board_host_if.h"
 #include "board_io.h"
+#include "board_lift.h"
 #include "oamr_drive_config.h"
 
 #include <math.h>
@@ -55,8 +56,10 @@ static oamr_base_obs_t last_obs;
 static oamr_drive_permit_t hook_permit(void *ctx, const oamr_drive_safety_view_t *view)
 {
   (void)ctx;
-  (void)view;
-  return oamr_motion_permit(&sup) ? OAMR_DRIVE_PERMIT_GRANTED : OAMR_DRIVE_PERMIT_DENIED;
+  /* Lane H, Phase 3, the base motion interlock: a wheel command also needs fresh ArmStatus that says both arms are STOWED and idle (missing or stale
+   * denies; the bench profile "no arms fitted" skips this check only). The supervisor is asked first: the interlock is checked, and counted, only when
+   * the supervisor would pass targets. A denial here zeroes the targets of this tick; it is not a stop of the supervisor (docs/safety/h723-lift-permit.md). */
+  return (oamr_motion_permit(&sup) && board_lift_wheel_command_allowed(view->now_us)) ? OAMR_DRIVE_PERMIT_GRANTED : OAMR_DRIVE_PERMIT_DENIED;
 }
 
 static bool hook_command_fresh(void *ctx, uint64_t command_us, uint64_t now_us)

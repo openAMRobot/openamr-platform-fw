@@ -10,6 +10,7 @@
 #include "oamr_board_pins.h"
 #include "oamr_base_config.h"
 #include "oamr_drive_config.h"
+#include "oamr_lift_config.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -50,6 +51,19 @@ int main(void)
     (void)printf("ramp_max_ms=%lu\n", (unsigned long)OAMR_RAMP_MAX_MS_VALUE);
     (void)printf("disable_retry_ms=%lu\n", (unsigned long)OAMR_DISABLE_RETRY_MS_VALUE);
     (void)printf("y32_stop_budget_ms=%lu\n", (unsigned long)OAMR_Y32_STOP_BUDGET_MS);
+    (void)printf("lift_node_id=%lu\n", (unsigned long)OAMR_LIFT_NODE_ID);
+    (void)printf("lift_permit_cob_id=%lu\n", (unsigned long)OAMR_LIFT_PERMIT_COB_ID);
+    (void)printf("lift_permit_period_ms=%lu\n", (unsigned long)OAMR_LIFT_PERMIT_PERIOD_MS);
+    (void)printf("lift_permit_stale_ms=%lu\n", (unsigned long)OAMR_LIFT_PERMIT_STALE_MS);
+    (void)printf("lift_hb_consumer_ms=%lu\n", (unsigned long)OAMR_LIFT_HB_CONSUMER_TIMEOUT_MS);
+    (void)printf("lift_hb_producer_ms=%lu\n", (unsigned long)OAMR_LIFT_HB_PRODUCER_MS);
+    (void)printf("lift_status_timeout_ms=%lu\n", (unsigned long)OAMR_LIFT_STATUS_TIMEOUT_MS);
+    (void)printf("lift_nmt_retry_ms=%lu\n", (unsigned long)OAMR_LIFT_NMT_RETRY_MS);
+    (void)printf("lift_unknown_hold_ms=%lu\n", (unsigned long)OAMR_LIFT_UNKNOWN_HOLD_MS);
+    (void)printf("lift_aux_max_age_ms=%lu\n", (unsigned long)(OAMR_LIFT_PERMIT_STALE_MS + OAMR_BASE_AUX_PERIOD_MS));
+    (void)printf("lift_arm_stale_ms=%lu\n", (unsigned long)OAMR_LIFT_ARM_STALE_MS);
+    (void)printf("lift_bench_no_arms=%lu\n", (unsigned long)(OAMR_BENCH_NO_ARMS_ON ? 1U : 0U));
+    (void)printf("lift_deploy_profile=%lu\n", (unsigned long)(OAMR_DEPLOY_PROFILE_ON ? 1U : 0U));
     (void)printf("base_status_period_ms=%lu\n", (unsigned long)OAMR_BASE_STATUS_PERIOD_MS);
     (void)printf("base_aux_period_ms=%lu\n", (unsigned long)OAMR_BASE_AUX_PERIOD_MS);
     (void)printf("base_status_stale_ms=%lu\n", (unsigned long)OAMR_BASE_STATUS_STALE_MS);

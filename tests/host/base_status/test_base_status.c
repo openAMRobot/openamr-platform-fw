@@ -213,6 +213,33 @@ static void test_the_aux_status_has_the_lift_permit_as_unknown_placeholders(void
   CHECK(a.lift_permit == OAMR_OBS_UNKNOWN && a.lift_permit_reason_code == 1u && a.lift_permit_max_age_ms == 0u);
 }
 
+/* Lane H (integration step 2): with a permit producer (a max age that is not 0) the aux status carries its report; the contract's invalid 0 age is never
+ * published with a producer, and the placeholder stays when there is none. */
+static void test_the_aux_status_carries_the_permit_producers_report(void) {
+  oamr_base_aux_t a;
+  oamr_base_obs_t o = healthy();
+
+  (void)memset(&a, 0, sizeof(a));
+  o.lift_permit = OAMR_OBS_YES;
+  o.lift_permit_reason_code = 0u;
+  o.lift_permit_max_age_ms = 400u;
+  oamr_base_aux_fill(&o, &a);
+  CHECK(a.lift_permit == OAMR_OBS_YES && a.lift_permit_reason_code == 0u && a.lift_permit_max_age_ms == 400u);
+  o.lift_permit = OAMR_OBS_NO;
+  o.lift_permit_reason_code = 5u;
+  oamr_base_aux_fill(&o, &a);
+  CHECK(a.lift_permit == OAMR_OBS_NO && a.lift_permit_reason_code == 5u && a.lift_permit_max_age_ms == 400u);
+  o.lift_permit = OAMR_OBS_UNKNOWN; /* a producer that does not know yet: UNKNOWN with its reason, and an age bound that is not 0 */
+  o.lift_permit_reason_code = 1u;
+  oamr_base_aux_fill(&o, &a);
+  CHECK(a.lift_permit == OAMR_OBS_UNKNOWN && a.lift_permit_reason_code == 1u && a.lift_permit_max_age_ms == 400u);
+  o.lift_permit_max_age_ms = 0u; /* no producer: the placeholder, whatever else the observation says */
+  o.lift_permit = OAMR_OBS_YES;
+  o.lift_permit_reason_code = 0u;
+  oamr_base_aux_fill(&o, &a);
+  CHECK(a.lift_permit == OAMR_OBS_UNKNOWN && a.lift_permit_reason_code == 1u && a.lift_permit_max_age_ms == 0u);
+}
+
 static void test_the_pacer_gives_10_hz_and_5_hz_with_a_sequence_that_counts_by_one(void) {
   oamr_base_pacer_t status;
   oamr_base_pacer_t aux;
@@ -369,6 +396,7 @@ int main(void) {
   RUN(test_the_state_follows_the_supervisor_and_the_applied_command);
   RUN(test_the_first_reason_is_kept_until_the_drive_runs_again);
   RUN(test_the_aux_status_has_the_lift_permit_as_unknown_placeholders);
+  RUN(test_the_aux_status_carries_the_permit_producers_report);
   RUN(test_the_pacer_gives_10_hz_and_5_hz_with_a_sequence_that_counts_by_one);
   RUN(test_the_pacer_survives_a_long_gap_a_wrap_and_a_clock_that_goes_back);
   RUN(test_the_first_sample_at_time_zero_starts_the_hold);
