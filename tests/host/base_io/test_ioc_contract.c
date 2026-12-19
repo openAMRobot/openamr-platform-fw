@@ -928,13 +928,23 @@ static void test_early_power_wait_is_bounded(void)
             if (body != NULL) {
                 memcpy(body, fn, len);
                 body[len] = '\0';
-                CHECK(strstr(body, "\"    ldr   r3, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
+                CHECK(strstr(body, "\"    ldr   r0, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
                 CHECK(strstr(body, "tst   r1, #0x2000") != NULL);
-                CHECK(strstr(body, "subs  r3, r3, #1") != NULL);
+                CHECK(strstr(body, "subs  r0, r0, #1") != NULL);
                 CHECK(strstr(body, "0x05FA0004") != NULL);
                 CHECK(strstr(body, "bx    lr") != NULL);
                 CHECK(strstr(body, "push") == NULL && strstr(body, "pop") == NULL && strstr(body, "bl ") == NULL);
                 CHECK(strstr(body, "sp") == NULL);
+                /* 3 attempts, then a park (19 Dec round-4 spot-check, answer 13): the count in RTC_BKP0R, trusted only
+                 * after a software reset, the park clears the reset flags and sleeps; registers r0 to r3 only. */
+                CHECK(strstr(body, "ldr   r1, =0x58004050") != NULL);
+                CHECK(strstr(body, "tst   r2, #0x01000000") != NULL);
+                CHECK(strstr(body, "OAMR_ASM_STR(OAMR_EARLY_COUNT_MAGIC)") != NULL);
+                CHECK(strstr(body, "OAMR_ASM_STR(OAMR_EARLY_MAX_ATTEMPTS)") != NULL);
+                CHECK(strstr(body, "orr   r0, r0, #0x100") != NULL);
+                CHECK(strstr(body, "mov   r1, #0x10000") != NULL);
+                CHECK(strstr(body, "wfi") != NULL);
+                CHECK(strstr(body, "r4") == NULL && strstr(body, "r5") == NULL && strstr(body, "r12") == NULL && strstr(body, "lr,") == NULL);
                 free(body);
             }
         }

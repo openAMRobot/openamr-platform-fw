@@ -317,14 +317,25 @@ limit, not a datasheet value, and DS13313 gives no maximum for the wait after th
 its Table 16 is the BOR0-release delay). The bench measures the time from the PWR_CR3 write to ACTVOSRDY and
 the cycles per iteration (bench checklist 18) and the limit is set from them with margin.
 
-*What a timeout does.* The core writes SCB_AIRCR (SYSRESETREQ) and never goes on to `SystemInit`, the data
-initialisation or any clock setting. SYSRESETREQ is **not a power-on reset** (RM0468 section 6.8.4): it cannot
-repair an invalid supply selection or wiring. A supply that never reports ready therefore gives a reset loop
-with one bounded wait per cycle and nothing but PWR_CR3 written, which recovers a transient only; a permanent
-supply fault needs supervised power-cycle handling outside this firmware, and the reset loop is acceptable only
-if the pins stay inactive through it (bench checklist 19). Covered in Renode: never-ready gives repeated resets,
-no `main`, no RAM write and no access to any peripheral but PWR; delayed-ready, ready-at-start and
-recovery-after-resets reach `main` with no RAM write before the flag.
+*What a timeout does: 3 attempts, then a park (owner decision, independent firmware audit, 19 Dec round-4 spot-check, answer 13).*
+A wait that times out counts one failed attempt in `RTC_BKP0R` (a backup register: RAM cannot be written yet, and a system reset does not
+change it, RM0468 section 51.7.20), and the core writes SCB_AIRCR (SYSRESETREQ); it never goes on to `SystemInit`, the data
+initialisation or any clock setting. SYSRESETREQ is **not a power-on reset** (RM0468 section 6.8.4): it cannot repair an invalid supply
+selection or wiring, so a permanent supply fault must not loop for ever. After 3 failed waits the next entry **parks** before it
+touches PWR_CR3: it clears the reset flags (`RCC_RSR.RMVF`) and sleeps in a WFI loop, with no clock advanced, no pin touched and the IWDG
+not started. A parked board does not recover by itself: it needs an **external supervised reset (NRST) or a power cycle**, after which
+a new sequence of 3 attempts starts. Recovery on the 2nd or 3rd wait clears the count as soon as the supply is ready. The count is trusted
+only if `RCC_RSR.SFTRSTF` is set (the last reset was the software reset this code requested) and the register holds the marker
+`0x4F41` in its upper half and a number from 0 to 3 in the lower half; otherwise it is 0, so a pin reset, a power-on reset or garbage
+starts a fresh sequence even if the register survived (VBAT held). The write needs `PWR_CR1.DBP` (followed by a dummy read, RM0468 6.8.1);
+the APB clock gate of the RTC (`RCC_APB4ENR.RTCAPBEN`) is set at reset (RM0468 8.7.47). If the register does not read back what was written,
+the count cannot bound the loop and the first failed wait parks. Covered in Renode (ten scenarios, Debug and Release, `tests/renode/early_boot`):
+never-ready gives exactly 3 resets and a park with no `main`, no RAM write and no access to any peripheral but PWR, RCC_RSR and RTC_BKP0R;
+recovery on the 2nd and 3rd wait reaches `main` with the count cleared; a count of 3 after a software reset parks at the first entry without
+touching PWR_CR3; the same count after a pin reset starts a new sequence; garbage and an unwritable register are handled as stated; two
+negative controls (the image before the RAM fix, and the endless-reset-loop image) must fail. **Not verified on the board** (bench items 23
+to 25): that the backup register can be written before ACTVOSRDY, the reset flags after a power-on reset with VBAT held, recovery by NRST
+and by a power cycle, and the pin bias during the reset sequence and in the park (a hardware item, as for item 19).
 
 The second wait for the same flag, in `SystemClock_Config` (the `VOSRDY` loop in the table below, and the
 wait inside `HAL_PWREx_ConfigSupply`), is a different case: it runs after `HAL_Init` and after the

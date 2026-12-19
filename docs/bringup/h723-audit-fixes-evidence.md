@@ -254,6 +254,43 @@ path, the prefix not required, writeback accepted) turn 1, 1, 3 and 2 tests red.
 with a constant base reads a device register without side effects, and it does not cover an exception taken in the early path (a
 fault would stack; no pre-ready NMI or fault was qualified, as the audit says). It checks the images of this build with GNU Arm 13.2.rel1.
 
+## H4, round 5: 3 attempts, then park, with the count in a backup register
+
+Independent firmware audit, 19 Dec round-4 spot-check, answer 13, and the owner's decision: no endless reset loop. Red on 083b195 in
+53f934a, run 50552707048 (the Renode check: never-ready gave 10 entries and 9 resets in 0.3 s, no park, the count register unused).
+
+**Design** (the code is `ExitRun0Mode` in `system_stm32h7xx.c`, the numbers `oamr_early_boot.h`): the count of failed waits is in `RTC_BKP0R`, trusted only
+after a software reset (`RCC_RSR.SFTRSTF`) and only with the marker `0x4F41` in the upper half; a count of 3 parks at the next entry before PWR_CR3 is written; the
+park clears the reset flags and sleeps in WFI; a register that does not read back what was written parks at the first failed wait; a ready regulator
+clears a count that is not clear. The class is "a bound that depends on state which a reset may or may not preserve": the state is read only under a condition (SFTRSTF)
+that says it was written by this code, validated by a marker, read back after the write, and cleared both by success and by the park's own clearing of the flags, so that
+a state that survives where it should not (VBAT) or is lost where it should not (a register that cannot be written) can never make the loop longer than 3 waits.
+
+| Scenario (Renode, Debug and Release) | Expected | What it proves |
+|---|---|---|
+| never-ready | Reset_Handler x4, SYSRESETREQ x3, main x0, count 0x4F410003, RMVF written, no RAM write, no RCC or RTC word but RSR and BKP0R | exactly 3 resets then a park |
+| ready-at-start, delayed-ready | main x1, count 0 | no change for a healthy supply |
+| recovers-on-attempt-2, -3 | main x1, count cleared | recovery on the 2nd and 3rd wait |
+| parked-on-entry | Reset_Handler x1, main x0, PWR_CR3 not written | count 3 after a software reset parks at once, even with a ready flag |
+| external-reset-after-park | a fresh sequence of 3, then a park | NRST or a power cycle (SFTRSTF clear) starts again |
+| pin-reset-clears-a-stale-count | main x1, count 0 | a stale count does not survive a good boot |
+| garbage-in-the-count-register | a fresh sequence | a value that is not a count is 0 |
+| count-register-not-writable | Reset_Handler x1, SYSRESETREQ x0 | no count, no loop: park at the first failed wait |
+
+Negative controls that must fail, in the same workflow: the image before the RAM fix (`d7bf88b`: RAM writes before ready) and the endless-reset-loop image
+(`083b195`: never-ready does not park). The Renode model keeps `RTC_BKP0R` and `RCC_RSR` across a machine reset (plain `MappedMemory`, whose `Reset()` does nothing) and
+sets SFTRSTF at each entry but the first, which is what RM0468 Table 52 says a CPU-requested reset does; that is a model of the documented behaviour, not a
+measurement. The checker `tools/ci/check_early_boot.py` allows exactly these registers and requires all five stores.
+
+**Disassembly** (Release 0x08000450, Debug in the CI log): see the report of this round; `ExitRun0Mode` is 164 bytes in the Release image (code of r0 to r3 and a 7-word literal pool), with no stack,
+no call and no other register.
+
+**Unconfirmed, and the bench item that closes it.**
+- The backup register can be written before ACTVOSRDY with only DBP set (RM0468 gives no restriction for peripheral registers in Run*, only for RAM): item 23.
+- The reset flags after a power-on reset with VBAT held, and recovery by NRST and by a power cycle: items 23 and 24. The rule relies on SFTRSTF being clear after both.
+- The pin bias during the reset sequence and in the park: item 25 (a hardware item).
+- The 10 ms remains a lower bound, not a regulator specification (item 18).
+
 ## H7: stdio hooks that nothing defines
 
 The commit that adds this section. The generated `Core/Src/syscalls.c` has weak `_read` and `_write` that call

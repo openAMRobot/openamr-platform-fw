@@ -42,7 +42,8 @@ STORE_ADDRESSES = {
     0x58004050: "RTC_BKP0R",
     0xE000ED0C: "SCB_AIRCR",
 }
-REQUIRED_STORES = {"PWR_CR3", "SCB_AIRCR"}
+# What the early path does: LDOEN, the retry count (with DBP), the park (RMVF) and the reset request.
+REQUIRED_STORES = {"PWR_CR1", "PWR_CR3", "RCC_RSR", "RTC_BKP0R", "SCB_AIRCR"}
 RESET_SP_TOP = 0x20020000
 
 LINE_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)(?:\s+(.*))?$")
@@ -287,7 +288,7 @@ def check_exit_run0mode(insns, pool, expected_reads=None, name="ExitRun0Mode"):
             elif mnem == "str":
                 stores.add(table[target])
     if not REQUIRED_STORES <= stores:
-        errors.append("expected the stores to PWR_CR3 and SCB_AIRCR among %s, found %s" % (sorted(REQUIRED_STORES), sorted(stores)))
+        errors.append("expected the stores %s, missing %s, found %s" % (sorted(REQUIRED_STORES), sorted(REQUIRED_STORES - stores), sorted(stores)))
     if not saw_return:
         errors.append("no return (bx lr) found")
     if expected_reads is not None and not reads_literal:
