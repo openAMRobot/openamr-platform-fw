@@ -111,12 +111,17 @@ Prepare Board
     Should Be Equal As Integers    ${board['symbols']['board_host_if']['size']}    ${HOST_IF_SIZE}    msg=oamr_host_if_t has changed size
 
 Create Board
+    Create Board Without Battery
+    Set Battery Ok
+
+Create Board Without Battery
+    [Documentation]    The machine as the script builds it, with the battery sources of FW-6 not set: FW-6 has no valid state and inhibits motion (board_bms_motion_inhibit()), which since the
+    ...    19 Dec spot-check also withdraws the lift permit.
     Reset Emulation
     Execute Command    $repo=@${REPO}
     Execute Command    $elf=@${ELF}
     Execute Command    $board=@${OUT}/oamr_h723_board.repl
     Execute Script     ${REPO}/tests/renode/stm32h723.resc
-    Set Battery Ok
 
 Set Battery
     [Documentation]    The battery at the voltage given (millivolts) on both sources of FW-6: the model ADC channel of A through its divider, and the Daly BMS model (which shows 0.1 V).
@@ -766,6 +771,8 @@ After A Watchdog Reset The Permit Is Denied Until Fresh Evidence
     ${halted}=    Execute Command    cpu IsHalted
     Should Be Equal    ${halted.strip()}    False    the watchdog did not reset the machine
     Run For    0.06
+    # The models are reset with the machine, the battery sources of FW-6 included (no voltage on either source is an inhibit, and it withdraws the permit): the battery is set again.
+    Set Battery Ok
     Lift Record Should Be    magic    ${0x4C494654}
     Lift Record Should Be    permit    0
     Lift Record Should Be    reason_wire    ${R_UNKNOWN}
@@ -794,6 +801,7 @@ Without ArmStatus After A Reset The Permit Stays Denied
     Execute Command    cpu IsHalted true
     Run For    0.12
     Run To Main Loop
+    Set Battery Ok    # the models are reset with the machine, the battery sources of FW-6 too: without them FW-6 inhibits and the permit is withdrawn with BASE_FAULT
     Boot To Configured
     Run For    3.0
     Lift Record Should Be    permit    0
@@ -911,22 +919,28 @@ An Emcy Of The Drive Withdraws The Permit While The Wheels Are Stopped
     Lift Record Should Be    emcy_frames    0
     The Base Sent No Lift Command
 
-FW-6 Blocks The Permit Before It Has A State And When The Battery Is Low
-    [Documentation]    FW-6 without a state (no battery sample yet) is an inhibit (board_bms_motion_inhibit()): in the first pass of the lift module the cause FW-6 is set and the permit is
-    ...    denied. With a healthy battery the permit is granted and nothing blocks; a low battery (20 V on both sources) withdraws it with BASE_FAULT.
+FW-6 Without A Battery State Blocks The Permit Until The Battery Is Known
+    [Documentation]    The battery sources of FW-6 are not set (no voltage on either source): FW-6 has no valid state and inhibits motion (board_bms_motion_inhibit()). Everything else grants (Y32
+    ...    closed, the drive configured, fresh STOWED arms, the node on the bus) and the permit stays withdrawn with BASE_FAULT after the first second, with the cause FW-6 in blocking_mask.
+    ...    When the battery is set (25.6 V) the cause clears and the permit is granted.
     Require Deploy Image
-    Create Board
+    Create Board Without Battery
     Drive Y32 Contacts    closed
-    FOR    ${i}    IN RANGE    2000
-        ${polls}=    Lift Record    polls
-        IF    ${polls} >= 1    BREAK
-        Run For    0.001
-    END
-    Blocking Cause Should Be Set    ${BLOCK_FW6}
-    Lift Record Should Be    permit    0
     Boot To Configured
     Arms Start
+    Run For    3.0
+    Lift Record Should Be    permit    0
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_FW6}
+    Set Battery Ok
     Step Until Lift Record    permit    1    8.0
+    Lift Record Should Be    blocking_mask    0
+
+A Low Battery Withdraws The Permit
+    [Documentation]    From a granted permit the battery falls to 20 V on both sources of FW-6, below the threshold of the image: FW-6 inhibits motion and the permit is withdrawn with BASE_FAULT.
+    Require Deploy Image
+    Create Board
+    Granted Base
     Lift Record Should Be    blocking_mask    0
     Set Battery    20000
     Step Until Lift Record    permit    0    6.0    0.01
