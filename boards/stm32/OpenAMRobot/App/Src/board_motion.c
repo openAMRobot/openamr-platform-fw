@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "board_clock.h"
 #include "board_motion.h"
 
 #include "board_base_status.h"
@@ -35,6 +36,7 @@ static oamr_host_observer_t observer;
 static oamr_host_if_t last_snapshot;
 static uint64_t last_control_us;
 static oamr_motion_state_t last_state;
+static uint32_t last_epoch;
 static uint64_t bus_for_request_us; /* the request time for which bus_us_latched was looked up */
 static uint64_t bus_us_latched;
 static oamr_stop_cause_t first_cause;
@@ -404,6 +406,13 @@ void board_motion_poll(uint64_t now_us)
   if (board_host_if_snapshot(&snap))
   {
     last_snapshot = snap;
+  }
+  if (board_clock_epoch() != last_epoch)
+  {
+    /* A discontinuity of the clock (a disagreement, a step back, the latched failure): the receipt times of the host's heartbeat and command, kept against the old time, prove nothing. */
+    last_epoch = board_clock_epoch();
+    oamr_host_observer_forget_times(&observer);
+    oamr_drive_control_clear_command(&control);
   }
   oamr_host_observer_update(&observer, &last_snapshot, now_us, &ev);
   if (ev.new_command && !oamr_motion_force_zero_command(&sup))

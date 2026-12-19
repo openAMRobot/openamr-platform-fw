@@ -207,6 +207,14 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Board port and the portable modules it uses (no HAL in firmware/)
 set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
+# The vendor system_stm32h7xx.c is built in the STM32_Drivers object library. Its ExitRun0Mode()
+# (called from Reset_Handler before .data and .bss are initialised) uses the bounded early wait
+# and the early-boot numbers, so it needs these two include directories.
+target_include_directories(STM32_Drivers PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Config
+    ${OAMR_REPO_ROOT}/firmware/safety_io/include
+)
+
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
@@ -229,6 +237,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_sense.c
     App/Src/board_transport.c
     App/Src/board_uros.c
+    App/Src/board_stdio.c
     App/Src/board_watchdog.c
     App/Src/stm32h7_reset_flags.c
     ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
@@ -277,7 +286,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 set_source_files_properties(
     App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_can3.c App/Src/board_fdcan_rx.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
     App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_lift.c App/Src/board_loop.c App/Src/board_motion.c
-    App/Src/board_sense.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
+    App/Src/board_sense.c App/Src/board_stdio.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 # Add include paths

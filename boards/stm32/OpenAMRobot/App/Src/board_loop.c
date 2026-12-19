@@ -58,7 +58,7 @@ void board_loop_service(void)
   board_debug_poll(); /* Debug build only: a forced stall happens before any check or refresh */
 
   status = board_clock_now_us(&now_us);
-  clock_ok = (status == OAMR_TICK_OK) || (status == OAMR_TICK_STARTED);
+  clock_ok = oamr_tick_status_ok(status);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_CLOCK, clock_ok);
 
   if (clock_ok)
@@ -82,6 +82,16 @@ void board_loop_service(void)
     board_bms_poll(now_us);   /* CAN2: the BMS replies, the query, FW-6 (before the drive path: the motion supervisor takes board_bms_motion_inhibit() in the same pass); not a loop-gate check */
     board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record, the motion supervisor; not a loop-gate check */
     board_base_status_poll(now_us); /* /base/status and /base/aux_status content, the shared base_stopped rule; not a loop-gate check */
+  }
+  else
+  {
+    /* No trustworthy time (a disagreement, or the latched cumulative failure):
+     * the debounced inputs and the last A/M reading were aged against it, so
+     * they prove nothing. The gate is already failed; a clock that recovers
+     * starts from unknown inputs and a fresh reading. */
+    board_io_reset();
+    board_sense_invalidate();
+    sense_taken = false;
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);

@@ -62,3 +62,8 @@ const board_sense_t *board_sense_latest(void)
 {
   return &latest;
 }
+
+void board_sense_invalidate(void)
+{
+  latest.valid = false;
+}

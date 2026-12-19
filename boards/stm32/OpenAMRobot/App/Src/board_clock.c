@@ -31,6 +31,11 @@ oamr_tick_status_t board_clock_now_us(uint64_t *now_us)
   return status;
 }
 
+bool board_clock_failed(void)
+{
+  return oamr_tick_clock_failed(&board_clock);
+}
+
 uint32_t board_clock_epoch(void)
 {
   return oamr_tick_clock_epoch(&board_clock);

@@ -23,3 +23,21 @@ removes it (TODO(Evans)).
 ## Local checks of push 1
 gcc-13 13.3.0 with ASan and UBSan: every project under `tests/host` passed (motion, bms with the new chain test, base_status). arm-none-eabi-gcc 13.2.1 (Arm GNU Toolchain 13.2.rel1): the four images with the CI settings built, memory, DMA
 and FDCAN checks and the tools unit tests passed. Robot Framework 6.1.1 `--dryrun` of both suites passed against a stub of the Renode keywords; Renode ran in CI only.
+
+## The merge of feat/h723-base-port (#96) at d7bf88b
+
+One merge commit, both sides kept: H1 (ad2d58b, the cumulative clock-health window), H4 (23aaac0, the bounded regulator-ready wait) and H7 (d7bf88b, stdio fails with ENOSYS).
+
+| File | Resolution |
+|---|---|
+| boards/stm32/OpenAMRobot/CMakeLists.txt | the sources of both sides (`board_stdio.c` added to the sources and to the warnings-as-errors list); the `STM32_Drivers` include block of H4 came without a conflict |
+| tests/host/base_io/CMakeLists.txt | the tests of both sides (the robot-UART tests and `test_image_rules` of this branch, `test_board_loop_clock`, `test_board_stdio`, `test_early_wait` of #96) |
+| docs/bringup/h723-cubemx-checklist.md | the rows of this branch for the .ioc and the board CMake file, and the three rows of #96 (`syscalls.c`, `system_stm32h7xx.c`, the `STM32_Drivers` include) |
+| docs/bringup/h723-phase1-bench-checklist.md | stays deleted here (this branch merged it into the first power-up checklist); its new items 17 to 20 are carried as items 55 to 58 of [the first power-up checklist](h723-first-power-up-checklist.md) |
+| boards/stm32/OpenAMRobot/App/Src/board_loop.c | merged without a conflict: the gate of this branch with the `oamr_tick_status_ok()` test and the "invalidate on not OK" branch of #96 (the inputs and the A reading are dropped, the refresh is withheld) |
+
+**What was added to make H1 hold in THIS loop.** On a clock that is not OK this loop does not run the drive path, the BMS, the status or the micro-ROS client (they are inside the trusted-clock branch), so the supervisor, the freshness of the host's command and of the drive's feedback and the
+BMS/FW-6 state are not advanced on an untrusted time; and the watchdog is withheld, so the controller resets. When the clock changes epoch the modules of this branch that keep receipt times drop them: the host observer (the heartbeat is not alive and the command is cleared until new ones arrive: `oamr_host_observer_forget_times`), the base_stopped hold
+(`oamr_base_stopped_reset`: UNKNOWN until a new valid sample) and the BMS (`oamr_bms_daly_restart`, already there). Tests: `test_board_loop_clock` of #96 ported to this loop (with stand-ins for the drive path, the BMS, the status and the micro-ROS client) and extended: after the stopped TIM13 is caught nothing of
+those is polled again and nothing refreshes the watchdog; `test_a_clock_discontinuity_forgets_the_receipt_times`, `test_a_clock_discontinuity_makes_the_stopped_state_unknown`.
+

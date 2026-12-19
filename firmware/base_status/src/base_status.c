@@ -266,6 +266,16 @@ bool oamr_base_stopped_update(oamr_base_stopped_t *s, uint64_t now_us, bool vali
     return s->stopped;
 }
 
+void oamr_base_stopped_reset(oamr_base_stopped_t *s)
+{
+    if (s != NULL) {
+        s->known = false;
+        s->qualifying = false;
+        s->below_since_us = 0u;
+        s->stopped = false;
+    }
+}
+
 uint32_t oamr_base_stopped_obs(const oamr_base_stopped_t *s)
 {
     if (s == NULL || !s->known) {

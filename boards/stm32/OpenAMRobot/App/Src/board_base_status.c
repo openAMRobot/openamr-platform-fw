@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "board_clock.h"
 #include "board_base_status.h"
 
 #include "board_boot.h"
@@ -22,6 +23,7 @@ static oamr_base_aux_t aux;
 static oamr_base_pacer_t status_pacer;
 static oamr_base_pacer_t aux_pacer;
 static oamr_base_stopped_t stopped;
+static uint32_t last_epoch;
 static bool status_pending;
 static bool aux_pending;
 static uint32_t status_fills;
@@ -93,6 +95,11 @@ void board_base_status_poll(uint64_t now_us)
   obs.boot_id = boot_id;
   obs.reset_cause = reset_cause_for_message();
   obs.reset_flags_raw = board_boot_reset_record()->raw_flags;
+  if (board_clock_epoch() != last_epoch)
+  {
+    last_epoch = board_clock_epoch();
+    oamr_base_stopped_reset(&stopped); /* a discontinuity of the clock: the hold that was running proves nothing */
+  }
   {
     /* The lift permit of lane H, as of the last pass of the permit producer (it runs after this function in the loop: one pass old at most). */
     oamr_lift_aux_t lift;

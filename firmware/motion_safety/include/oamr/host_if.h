@@ -74,6 +74,8 @@ bool oamr_host_observer_init(oamr_host_observer_t *obs, const oamr_host_observer
 void oamr_host_observer_update(oamr_host_observer_t *obs, const oamr_host_if_t *snapshot, uint64_t now_us, oamr_host_events_t *events);
 
 /* A heartbeat was seen and the last one is not older than the host heartbeat timeout. A clock that went back is "not alive". */
+/* A clock discontinuity (the epoch of the board clock changed): the receipt times kept so far prove nothing. The heartbeat is not alive and no command is fresh until new ones arrive. */
+void oamr_host_observer_forget_times(oamr_host_observer_t *obs);
 bool oamr_host_heartbeat_alive(const oamr_host_observer_t *obs, uint64_t now_us);
 
 /* The command stamped command_us is not older than the command timeout (command_us = 0 is no command). Same rule everywhere it is asked. */
