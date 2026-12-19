@@ -378,6 +378,9 @@ static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     }
     if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
         m->state = OAMR_MOTION_DISABLED; /* the drive finished the quick stop by itself (its option code 605Ah) */
+        if (m->confirm_us == 0u && m->first_frame_us != 0u) {
+            m->confirm_us = in->now_us;
+        }
         return;
     }
     if ((in->wheels_stopped && !m->qs_pending) || in->now_us - m->stop_us >= m->cfg.ramp_max_us) {
@@ -461,6 +464,9 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY || st == OAMR_CIA402_FAULT ||
             st == OAMR_CIA402_FAULT_REACTION_ACTIVE) {
             m->state = OAMR_MOTION_DISABLED;
+            if (m->confirm_us == 0u) {
+                m->confirm_us = in->now_us; /* the drive's own statusword ended the disable: that is its confirmation, whatever else was seen before */
+            }
             return;
         }
     }

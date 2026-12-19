@@ -974,7 +974,10 @@ A Stop Stays A Stop
     Should Be True    ${req} > 0    the request time of the first frame was not recorded
     Should Be True    ${bus} >= ${req}    the bus time (${bus}) is before the request (${req})
     Should Be True    ${bus} - ${req} < 20000    the controller transmitted the first frame ${{ ${bus} - ${req} }} us after the request
-    Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req})
+    ${state_now}=    Zlac Value    Cia402State
+    ${sup_now}=    Motion Record    sup_state
+    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, supervisor state ${sup_now}, model state ${state_now}
+    Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req}): ${why}
     Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request
     Log To Console    ${trigger}: request ${req} us, bus +${{ ${bus} - ${req} }} us, drive confirmation +${{ ${conf} - ${req} }} us
     ${tx_cancel_lost}=    Can Tx Record    cancel_lost_race
