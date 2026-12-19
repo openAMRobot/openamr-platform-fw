@@ -90,6 +90,7 @@ void board_motion_lift_view(uint64_t now_us, uint64_t max_age_us, board_motion_l
     (void)max_age_us;
     memset(out, 0, sizeof(*out));
     out->valid = true;
+    out->host_alive = true;
 }
 
 bool board_can3_start(void)

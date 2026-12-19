@@ -147,6 +147,7 @@ typedef struct {
   bool valid;
   bool supervisor_fault_latched;
   bool drive_fault;
+  bool host_alive; /* the host heartbeat observer, as of the same pass (never seen or older than its timeout = false); only meaningful when valid */
 } board_motion_lift_view_t;
 
 void board_motion_lift_view(uint64_t now_us, uint64_t max_age_us, board_motion_lift_view_t *out);

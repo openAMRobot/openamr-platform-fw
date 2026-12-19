@@ -18,6 +18,7 @@ uint32_t oamr_lift_blocking_causes(const oamr_lift_blocking_in_t *in)
     causes |= in->supervisor_latched ? OAMR_LIFT_BLOCK_SUPERVISOR : 0u;
     causes |= in->drive_fault ? OAMR_LIFT_BLOCK_DRIVE_FAULT : 0u;
     causes |= in->motion_view_valid ? 0u : OAMR_LIFT_BLOCK_MOTION_VIEW;
+    causes |= in->host_lost ? OAMR_LIFT_BLOCK_HOST : 0u;
     return causes;
 }
 

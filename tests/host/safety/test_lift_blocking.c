@@ -193,6 +193,31 @@ static void test_a_motion_view_that_cannot_be_read_blocks(void)
     one_input_blocks(b, OAMR_LIFT_BLOCK_MOTION_VIEW);
 }
 
+/* The eighth cause (Evans, 19 Dec): the host heartbeat observer of the current pass says the host is not alive (never seen, or older than its timeout). Alone, with every other
+ * grant condition true: withdrawn with BASE_FAULT, held while it lasts, granted again when the host is back (the evidence is complete). The observer itself (a changed counter, the
+ * 500 ms, never seen = not alive) is tested in tests/host/motion/test_host_if.c. */
+static void test_a_lost_host_blocks_and_its_return_grants_again(void)
+{
+    oamr_lift_blocking_in_t b = none();
+
+    b.host_lost = true;
+    one_input_blocks(b, OAMR_LIFT_BLOCK_HOST);
+}
+
+static void test_the_host_cause_is_independent_of_the_other_seven(void)
+{
+    oamr_lift_blocking_in_t b = none();
+
+    b.host_lost = true;
+    b.fw6_inhibit = true;
+    CHECK(oamr_lift_blocking_causes(&b) == (OAMR_LIFT_BLOCK_HOST | OAMR_LIFT_BLOCK_FW6));
+    b.fw6_inhibit = false;
+    b.motion_view_valid = false; /* an invalid view blocks by itself (and the host answer is then meaningless): both bits are reported */
+    CHECK(oamr_lift_blocking_causes(&b) == (OAMR_LIFT_BLOCK_HOST | OAMR_LIFT_BLOCK_MOTION_VIEW));
+    b = none();
+    CHECK(oamr_lift_blocking_causes(&b) == 0u); /* a live host blocks nothing */
+}
+
 static void test_the_drive_fault_evidence_is_the_fault_inhibit_or_a_code_and_nothing_else(void)
 {
     /* a statusword-only fault: the backend sets the fault inhibit bit, there is no EMCY and no fault code */
@@ -214,7 +239,7 @@ static void test_what_is_not_in_the_set_does_not_block(void)
 
     granted(&r);
     CHECK(oamr_lift_blocking_causes(&b) == 0u);
-    /* base "not enabled", a stale wheel command, a stopped supervisor, the host heartbeat and the node EMCY of the lift bus are not inputs of the set: nothing to give */
+    /* base "not enabled", a stale wheel command (/cmd_vel), the operator heartbeat, a stopped supervisor and the node EMCY of the lift bus are not inputs of the set: nothing to give */
     step(&r, &b);
     CHECK(r.p.permit);
     CHECK(oamr_lift_blocking_causes(NULL) == OAMR_LIFT_BLOCK_MOTION_VIEW);
@@ -239,6 +264,8 @@ int main(void)
     RUN(test_a_supervisor_fault_latch_blocks_after_the_live_fault_has_cleared);
     RUN(test_current_drive_fault_evidence_blocks);
     RUN(test_a_motion_view_that_cannot_be_read_blocks);
+    RUN(test_a_lost_host_blocks_and_its_return_grants_again);
+    RUN(test_the_host_cause_is_independent_of_the_other_seven);
     RUN(test_the_drive_fault_evidence_is_the_fault_inhibit_or_a_code_and_nothing_else);
     RUN(test_what_is_not_in_the_set_does_not_block);
     RUN(test_several_causes_are_all_reported);

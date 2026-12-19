@@ -15,6 +15,9 @@
  *   DRIVE_FAULT   the current drive fault evidence: the drive's fault inhibit (a statusword fault, an EMCY of the drive, or an invalid or stale statusword) or a drive fault code.
  *                 The status message's drive_fault alone is not enough: it leaves out the statusword.
  *   MOTION_VIEW   the supervisor's view could not be read in this pass (the state read failed, or the view is older than one permit period): the answer is "blocked"
+ *   HOST          the host heartbeat observer of the motion path says the host is not alive in this pass: never seen, or older than its timeout (500 ms by default; a CHANGED
+ *                 host_hb_seq within it). This is the eighth cause, an explicit owner decision (Evans, 19 Dec: lifting needs a live host). It is NOT the operator or UI heartbeat and
+ *                 NOT the freshness of /cmd_vel.
  * NOT in the set (and not to be added without the owners): "base enabled", stale wheel commands, the host heartbeat, the lift's own deny bit, the supervisor's state,
  * and the node EMCY of the lift bus (counted by the link, not examined: it is not a drive EMCY).
  */
@@ -32,6 +35,7 @@ extern "C" {
 #define OAMR_LIFT_BLOCK_SUPERVISOR 0x10u
 #define OAMR_LIFT_BLOCK_DRIVE_FAULT 0x20u
 #define OAMR_LIFT_BLOCK_MOTION_VIEW 0x40u
+#define OAMR_LIFT_BLOCK_HOST 0x80u
 
 /* OAMR_DRIVE_INHIBIT_FAULT of firmware/drive/include/oamr/drive_safety_hooks.h (the board asserts the two are equal at compile time). */
 #define OAMR_LIFT_DRIVE_FAULT_INHIBIT_BIT 0x0040u
@@ -44,6 +48,7 @@ typedef struct {
     bool supervisor_latched;  /* sup.fault_latched || sup.fr_pending */
     bool drive_fault;         /* oamr_lift_drive_fault_evidence() of the backend state */
     bool motion_view_valid;   /* the view of the motion path was read in this pass; false = blocked */
+    bool host_lost;           /* !host_alive of the current pass: the host heartbeat has never been seen, or is older than its timeout */
 } oamr_lift_blocking_in_t;
 
 /* Non-zero when something blocks; the bits say what (OAMR_LIFT_BLOCK_*). */

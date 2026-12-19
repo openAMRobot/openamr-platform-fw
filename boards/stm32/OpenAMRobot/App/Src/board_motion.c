@@ -42,6 +42,7 @@ static struct
   bool read_ok;
   bool latched;
   bool drive_fault;
+  bool host_alive;
   bool seen;
   uint64_t at_us;
 } lift_view;
@@ -444,6 +445,7 @@ void board_motion_lift_view(uint64_t now_us, uint64_t max_age_us, board_motion_l
 
   out->supervisor_fault_latched = lift_view.latched;
   out->drive_fault = lift_view.drive_fault;
+  out->host_alive = lift_view.host_alive;
   out->valid = lift_view.seen && lift_view.read_ok && age <= max_age_us;
 }
 
@@ -545,6 +547,7 @@ void board_motion_poll(uint64_t now_us)
   lift_view.read_ok = (read_status == OAMR_STATUS_OK);
   lift_view.latched = sup.fault_latched || sup.fr_pending;
   lift_view.drive_fault = oamr_lift_drive_fault_evidence(st.inhibit, (uint32_t)st.drive_fault_code);
+  lift_view.host_alive = host_alive; /* the 500 ms host heartbeat observer of this pass (the same predicate as BOARD_MOTION_REC_HOST_ALIVE), not /cmd_vel and not the UI heartbeat */
   lift_view.at_us = now_us;
   lift_view.seen = true;
 }

@@ -222,6 +222,7 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
   bi.supervisor_latched = mv.supervisor_fault_latched;
   bi.drive_fault = mv.drive_fault;
   bi.motion_view_valid = mv.valid;
+  bi.host_lost = !mv.host_alive;
   causes = oamr_lift_blocking_causes(&bi);
   blocking = causes != 0U;
   board_lift_record.blocking_mask = causes;

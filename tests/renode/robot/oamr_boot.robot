@@ -2698,13 +2698,15 @@ A Command Over ROS Reaches The CAN Frames
     Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
 
 The Real Agent Sees The Lift Permit Change
-    [Documentation]    The permit that /base/aux_status carries is the permit producer's, seen by a real micro-ROS agent and a ROS 2 node (Jazzy): with the drive configured, the base standing still and fresh
+    [Documentation]    The permit that /base/aux_status carries is the permit producer's, seen by a real micro-ROS agent and a ROS 2 node (Jazzy): with the drive configured, the base standing still, a live host heartbeat and fresh
     ...    STOWED arms the report is YES with reason NONE and an age bound of 400 ms (CTL-017's stale time 200 ms plus one aux period 200 ms); when the arms stop (the ArmStatus goes stale) it
     ...    becomes NO with the reason ARM_STATUS_STALE (5) within the freshness of the arm evidence and two aux periods; when the arms are back it is YES again.
     [Tags]    uros
     [Teardown]    Uros Test Teardown
     Require Motion Image
     Uros Test Setup
+    # A live host is the eighth cause of the lift permit (the host heartbeat observer): the ROS 2 node of the probe is the host and publishes the heartbeat.
+    Probe Control    heartbeat=true
     Run To Main Loop
     Uros Run    10.0
     Uros Record Should Be    sessions    1
