@@ -1657,7 +1657,8 @@ The Bus Load Of The Whole Drive Path Is Counted
     Log To Console    CAN1 in 2 s: ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
-    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
+    # The lower bound is a tolerance of the model: the tick is taken at the first main-loop pass after it is due, and a pass is long in virtual time (90 frames: a period up to 22.2 ms).
+    Should Be True    90 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
 
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
