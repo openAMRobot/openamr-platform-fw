@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_loop.h"
 
+#include "board_base_status.h"
+#include "board_bms.h"
 #include "board_clock.h"
 #include "board_debug.h"
+#include "board_drive.h"
 #include "board_io.h"
 #include "board_sense.h"
+#include "board_transport.h"
+#include "board_uros.h"
 #include "board_watchdog.h"
 #include "main.h"
 #include "oamr/loop_gate.h"
@@ -19,14 +24,31 @@ void board_loop_init(void)
 {
   oamr_loop_gate_init(&gate, OAMR_LOOP_REQUIRED_CHECKS);
   board_io_init();
+  board_transport_init();
+  board_drive_init();
+  {
+    uint64_t t = 0U;
+
+    (void)board_clock_now_us(&t);
+    board_base_status_init(t);
+  }
+  board_uros_init();
+  board_bms_init(); /* FDCAN2: the Daly BMS and FW-6 (step 2.3) */
   last_epoch = board_clock_epoch();
 }
 
+/* One pass of the loop with the micro-ROS client (board_uros.h) after it: the cycle of the loop gate, and its watchdog refresh as its last step, is complete before the client runs. */
 void board_loop_pass(void)
 {
+  board_loop_service();
+  board_uros_poll();
+}
+
+void board_loop_service(void)
+{
   uint64_t now_us = 0U;
-  bool inputs_ok = false;
   bool sense_ok = false;
+  bool inputs_ok = false;
   oamr_tick_status_t status;
   bool clock_ok;
 
@@ -43,6 +65,7 @@ void board_loop_pass(void)
     {
       /* The clock had a discontinuity: times kept so far prove nothing. */
       last_epoch = board_clock_epoch();
+      sense_taken = false;
       board_io_reset();
     }
     inputs_ok = board_io_poll(now_us);
@@ -53,6 +76,9 @@ void board_loop_pass(void)
       sense_taken = true;
     }
     sense_ok = board_sense_fresh(now_us);
+    board_bms_poll(now_us);   /* CAN2: the BMS replies, the query, FW-6 (before the drive path: the motion supervisor takes board_bms_motion_inhibit() in the same pass); not a loop-gate check */
+    board_drive_poll(now_us); /* CAN1: frames in, the drive configuration, the boot record, the motion supervisor; not a loop-gate check */
+    board_base_status_poll(now_us); /* /base/status and /base/aux_status content, the shared base_stopped rule; not a loop-gate check */
   }
   else
   {

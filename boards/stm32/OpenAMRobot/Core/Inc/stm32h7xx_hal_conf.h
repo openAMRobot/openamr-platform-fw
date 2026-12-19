@@ -106,7 +106,12 @@
   *        (when HSE is used as system clock source, directly or through the PLL).
   */
 #if !defined  (HSE_VALUE)
-#define HSE_VALUE    (8000000UL) /*!< Value of the External oscillator in Hz : FPGA case fixed to 60MHZ */
+/* The frequency of the clock source is a build option of the board
+ * (OAMR_HSE_SOURCE, Config/oamr_clock_config.h); CubeMX regeneration puts the
+ * literal 8000000UL back, and board_clock_hal.h fails the build for the 25 MHz
+ * option then. */
+#include "../../Config/oamr_clock_config.h"
+#define HSE_VALUE    (OAMR_HSE_HZ) /*!< Value of the External oscillator in Hz */
 #endif /* HSE_VALUE */
 
 #if !defined  (HSE_STARTUP_TIMEOUT)

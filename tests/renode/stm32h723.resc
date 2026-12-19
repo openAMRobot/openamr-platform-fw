@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT
+#
+# The NUCLEO-H723ZG base controller in Renode 1.17.1: the platform, the Release ELF, the board's
+# test instruments. Used by tests/renode/robot/oamr_boot.robot and usable by hand:
+#
+#   python3 tools/renode/gen_board_vars.py --hse-source <the one the ELF was built with> --out build/renode
+#   renode --console -e "$repo=@<repo root>; $elf=@<path>/OpenAMRobot.elf; $board=@<repo root>/build/renode/oamr_h723_board.repl; include @<repo root>/tests/renode/stm32h723.resc"
+#
+# Variables:
+#   $repo        repository root, with the @
+#   $elf         the ELF to run, with the @ (the same file that is flashed; nothing is built for Renode)
+#   $board       oamr_h723_board.repl made by tools/renode/gen_board_vars.py: tests/renode/platforms/stm32h723.repl
+#                with the HSE frequency of the clock source the ELF was built for, and the pin monitor wiring
+#                of every discrete output
+#   $mips        instructions per virtual second (default 20 million). Virtual time is exact for any value;
+#                only the wall time of a run changes. Every timing rule below (watchdog, debounce) is in
+#                virtual time. The sense pass of the main loop takes about 154000 instructions
+#                (7.7 ms at 20 MIPS), well inside the 45 ms stall budget and the 100 ms watchdog.
+#
+# Nothing here is firmware: no hook, flag or symbol is added to the image. Every gap of the models is handled
+# in the platform description, in this script, or in the test (docs/guides/renode-h723.md).
+
+$mips?=20
+
+include $repo/tests/renode/models/OamrPinMonitor.cs
+include $repo/tests/renode/models/OamrCanBusMonitor.cs
+include $repo/tests/renode/models/OamrZlacModel.cs
+include $repo/tests/renode/models/OamrDalyModel.cs
+
+mach create "oamr-h723"
+machine LoadPlatformDescription $board
+
+# The three CAN buses of the board, each on a hub with a monitor that counts every frame any node sends
+# (FDCAN1 ZLAC8015D, FDCAN2 Daly BMS, FDCAN3 CTL-017 lift node). The ZLAC8015D (tests/renode/models/OamrZlacModel.cs) and the Daly BMS
+# (tests/renode/models/OamrDalyModel.cs) have device models; the lift node has none.
+emulation CreateCANHub "can1hub"
+emulation CreateCANHub "can2hub"
+emulation CreateCANHub "can3hub"
+connector Connect sysbus.fdcan1 can1hub
+connector Connect sysbus.fdcan2 can2hub
+connector Connect sysbus.fdcan3 can3hub
+emulation CreateOamrCanBusMonitor "can1mon" can1hub
+emulation CreateOamrCanBusMonitor "can2mon" can2hub
+emulation CreateOamrCanBusMonitor "can3mon" can3hub
+
+# The ZLAC8015D of CAN1: a model of the drive's CANopen node (tests/renode/models/OamrZlacModel.cs), declared in the board
+# platform. The Daly BMS of CAN2 (tests/renode/models/OamrDalyModel.cs, board number of the firmware's header) answers only when it is
+# queried. FDCAN3 has no device on it.
+connector Connect sysbus.zlac can1hub
+connector Connect sysbus.daly can2hub
+
+sysbus LoadELF $elf
+cpu PerformanceInMips $mips

@@ -65,6 +65,10 @@ const char *oamr_zlac_cfg_phase_name(oamr_zlac_cfg_phase_t phase)
         return "FAILED";
     case OAMR_ZLAC_CFG_HELD:
         return "HELD";
+    case OAMR_ZLAC_CFG_HB_WRITE:
+        return "HB_WRITE";
+    case OAMR_ZLAC_CFG_HB_WAIT:
+        return "HB_WAIT";
     default:
         return "unknown";
     }
@@ -146,6 +150,8 @@ static bool config_valid(const oamr_zlac_config_t *cfg)
            oamr_drive_units_valid(&cfg->units) && cfg->sdo_timeout_us > 0u &&
            (cfg->sdo_retries == 0u ||
             (cfg->sdo_late_guard_us > 0u && cfg->sdo_late_guard_us < cfg->sdo_timeout_us)) &&
+           (!cfg->heartbeat_fallback ||
+            (cfg->heartbeat_fallback_ms >= 1u && cfg->heartbeat_fallback_ms <= 65535u)) &&
            cfg->readback_max_age_us > 0u && cfg->heartbeat_timeout_us > 0u &&
            cfg->feedback_max_age_us > 0u && isfinite(cfg->max_feedback_rpm) &&
            cfg->max_feedback_rpm > 0.0f && cfg->send != NULL;
@@ -283,6 +289,8 @@ static void cfg_reset(oamr_zlac_backend_t *b, oamr_zlac_cfg_phase_t phase)
     c->nmt_attempt_us = 0u;
     c->nmt_submitted_us = 0u;
     c->nmt_attempts = 0u;
+    c->fb_tried = false;
+    c->fb_wait_us = 0u;
 }
 
 static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
@@ -311,6 +319,52 @@ static oamr_status_t zlac_init(void *ctx, const void *config, uint64_t now_us)
             return OAMR_STATUS_INVALID;
         }
         (void)memcpy(b->pin_table, table, (size_t)b->n_pins * sizeof(table[0]));
+    }
+    if (cfg->n_extra_pins != 0u) {
+        uint8_t k;
+        const uint8_t n_base = b->n_pins; /* entries of the pinned table: only these can be replaced */
+
+        if (cfg->extra_pins == NULL) {
+            return OAMR_STATUS_INVALID;
+        }
+        for (k = 0u; k < cfg->n_extra_pins; ++k) {
+            const oamr_zlac_pin_t *e = &cfg->extra_pins[k];
+            uint8_t j;
+            bool replaced = false;
+
+            if (e->kind != OAMR_ZLAC_PIN_COMPARE && e->kind != OAMR_ZLAC_PIN_PENDING &&
+                e->kind != OAMR_ZLAC_PIN_REPORT) {
+                return OAMR_STATUS_INVALID;
+            }
+            if (e->kind == OAMR_ZLAC_PIN_COMPARE) {
+                if (!size_valid(e->size) || (e->expected & ~size_mask(e->size)) != 0u ||
+                    (e->mask & ~size_mask(e->size)) != 0u) {
+                    return OAMR_STATUS_INVALID;
+                }
+            } else if ((e->size != 0u && !size_valid(e->size)) || e->expected != 0u || e->mask != 0u || e->write) {
+                /* PENDING and REPORT entries are read and reported, never compared or written: they hold no value. */
+                return OAMR_STATUS_INVALID;
+            }
+            for (j = 0u; j < b->n_pins; ++j) {
+                if (b->pin_table[j].index == e->index && b->pin_table[j].subindex == e->subindex) {
+                    /* Only a PENDING entry of the pinned table is a ruling slot; a pinned COMPARE entry, and an entry
+                     * that an earlier extra already set, cannot be replaced. */
+                    if (j >= n_base || b->pin_table[j].kind != OAMR_ZLAC_PIN_PENDING) {
+                        return OAMR_STATUS_INVALID;
+                    }
+                    b->pin_table[j] = *e;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                if (b->n_pins >= OAMR_ZLAC_PINNED_MAX || b->n_pins >= OAMR_CO_UPL_MAX_ENTRIES) {
+                    return OAMR_STATUS_INVALID;
+                }
+                b->pin_table[b->n_pins] = *e;
+                b->n_pins = (uint8_t)(b->n_pins + 1u);
+            }
+        }
     }
     apply_rulings(b);
     b->pins = b->pin_table;
@@ -604,9 +658,15 @@ static bool ordered_tx_ready(const oamr_zlac_backend_t *b)
 
 static void tick_readback(oamr_zlac_backend_t *b, uint64_t now_us)
 {
-    if (ordered_tx_ready(b)) {
-        oamr_co_upl_tick(&b->sched, now_us);
+    if (!ordered_tx_ready(b)) {
+        return;
     }
+    /* The pause (option, off at 0) applies to starting the next request only; a request in flight keeps its timeout and retries. */
+    if (b->cfg.readback_min_interval_us != 0u && b->sched.state == OAMR_CO_UPL_IDLE && b->sched.sent_us != 0u &&
+        now_us >= b->sched.sent_us && now_us - b->sched.sent_us < b->cfg.readback_min_interval_us) {
+        return;
+    }
+    oamr_co_upl_tick(&b->sched, now_us);
 }
 
 static void cfg_send_current(oamr_zlac_backend_t *b, uint64_t now_us)
@@ -665,6 +725,12 @@ static void cfg_tick_writing(oamr_zlac_backend_t *b, uint64_t now_us)
         }
     }
     if (c->step >= c->n_steps) {
+        if (c->phase == OAMR_ZLAC_CFG_HB_WRITE) {
+            /* The heartbeat fallback's 1017h is written and read back: now the heartbeat has to start. */
+            c->phase = OAMR_ZLAC_CFG_HB_WAIT;
+            c->fb_wait_us = now_us;
+            return;
+        }
         /* Every write read back equal: read the whole table again. */
         c->phase = OAMR_ZLAC_CFG_READING;
         c->decided_cycle = 0u;
@@ -795,6 +861,79 @@ static void cfg_open_nmt_window(oamr_zlac_cfg_state_t *c, uint64_t now_us)
     c->nmt_submitted_us = 0u;
 }
 
+static bool find_pin(const oamr_zlac_backend_t *b, uint16_t index, uint8_t sub, uint8_t *at)
+{
+    uint8_t i;
+
+    for (i = 0u; i < b->n_pins; ++i) {
+        if (b->pins[i].index == index && b->pins[i].subindex == sub) {
+            *at = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The heartbeat fallback is wanted when the drive's heartbeat is absent or stale, or its 1017h differs from the period to write. */
+static bool fallback_wanted(const oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    uint8_t hb_pin;
+
+    if (!b->cfg.heartbeat_fallback || b->cfgseq.fb_tried) {
+        return false;
+    }
+    if (!b->hb.seen || now_us < b->hb.last_seen_us ||
+        now_us - b->hb.last_seen_us >= b->cfg.heartbeat_timeout_us) {
+        return true;
+    }
+    return find_pin(b, 0x1017u, 0u, &hb_pin) && b->pin_reports[hb_pin].result == OAMR_ZLAC_PIN_RESULT_MISMATCH;
+}
+
+/* (a) the identity must have read back as the expected device, (b) 1017h is written to RAM and read back, (c) see cfg_tick_hb_wait. */
+static void fallback_start(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+    uint8_t id_pin;
+    uint8_t hb_pin;
+
+    c->fb_tried = true;
+    if (!find_pin(b, 0x1018u, 1u, &id_pin) || b->pin_reports[id_pin].result != OAMR_ZLAC_PIN_RESULT_MATCH) {
+        cfg_fail(b, OAMR_ZLAC_CFG_FAIL_IDENTITY, 0x1018u, 1u, 0u,
+                 find_pin(b, 0x1018u, 1u, &id_pin) ? b->pin_reports[id_pin].value : 0u, now_us);
+        return;
+    }
+    if (!find_pin(b, 0x1017u, 0u, &hb_pin) || !b->pins[hb_pin].write || b->pins[hb_pin].size == 0u) {
+        cfg_fail(b, OAMR_ZLAC_CFG_FAIL_HB_FALLBACK, 0x1017u, 0u, 0u, 0u, now_us);
+        return;
+    }
+    c->n_steps = 0u;
+    if (!add_step(c, 0x1017u, 0u, b->pins[hb_pin].size, b->cfg.heartbeat_fallback_ms)) {
+        cfg_fail(b, OAMR_ZLAC_CFG_FAIL_STEPS, 0x1017u, 0u, 0u, 0u, now_us);
+        return;
+    }
+    c->step = 0u;
+    c->verifying = false;
+    cfg_step_done(c);
+    c->phase = OAMR_ZLAC_CFG_HB_WRITE;
+}
+
+/* (c) A heartbeat must arrive within 3 periods of the verified write; then the normal sequence goes on (a new read-back cycle and decision). */
+static void cfg_tick_hb_wait(oamr_zlac_backend_t *b, uint64_t now_us)
+{
+    oamr_zlac_cfg_state_t *c = &b->cfgseq;
+
+    if (b->hb.seen && b->hb.last_seen_us > c->fb_wait_us) {
+        c->phase = OAMR_ZLAC_CFG_READING;
+        c->decided_cycle = 0u;
+        (void)restart_readback(b, now_us);
+        return;
+    }
+    if (now_us < c->fb_wait_us ||
+        now_us - c->fb_wait_us >= (uint64_t)3u * (uint64_t)b->cfg.heartbeat_fallback_ms * 1000u) {
+        cfg_fail(b, OAMR_ZLAC_CFG_FAIL_HB_FALLBACK, 0x1017u, 0u, 0u, 0u, now_us);
+    }
+}
+
 /* After each completed full read-back cycle in READING: start, write or wait.
  * One write round per configuration; a mismatch after it fails. */
 static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
@@ -823,6 +962,10 @@ static void cfg_decide(oamr_zlac_backend_t *b, uint64_t now_us)
         return;
     }
     if (!build_steps(b, now_us) || c->n_steps == 0u) {
+        return;
+    }
+    if (fallback_wanted(b, now_us)) {
+        fallback_start(b, now_us);
         return;
     }
     c->write_rounds = (uint8_t)(c->write_rounds + 1u);
@@ -855,6 +998,12 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
         case OAMR_ZLAC_CFG_WAIT_PREOP:
             cfg_tick_nmt(b, false, now_us);
             break;
+        case OAMR_ZLAC_CFG_HB_WRITE:
+            cfg_tick_writing(b, now_us); /* no heartbeat needed: that is what this phase brings about */
+            break;
+        case OAMR_ZLAC_CFG_HB_WAIT:
+            cfg_tick_hb_wait(b, now_us);
+            break;
         case OAMR_ZLAC_CFG_CONFIG_VERIFIED:
             if (b->cfg.start_drive_nmt) {
                 cfg_tick_nmt(b, true, now_us);
@@ -870,7 +1019,8 @@ static oamr_status_t zlac_poll(void *ctx, uint64_t now_us)
             break;
         }
     }
-    if (b->cfgseq.phase != OAMR_ZLAC_CFG_WRITING) {
+    if (b->cfgseq.phase != OAMR_ZLAC_CFG_WRITING && b->cfgseq.phase != OAMR_ZLAC_CFG_HB_WRITE &&
+        b->cfgseq.phase != OAMR_ZLAC_CFG_HB_WAIT) {
         evaluate_readback(b, now_us);
         cfg_decide(b, now_us);
     }
@@ -1165,7 +1315,7 @@ bool oamr_zlac_backend_on_frame(oamr_zlac_backend_t *b, const oamr_co_frame_t *f
     }
     node = b->cfg.node_id;
     if (f->id == OAMR_CO_COB_SDO_TX_BASE + node) {
-        if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING) {
+        if (b->cfgseq.phase == OAMR_ZLAC_CFG_WRITING || b->cfgseq.phase == OAMR_ZLAC_CFG_HB_WRITE) {
             cfg_on_sdo(b, f, now_us);
         } else if (now_us >= b->sched.sent_us &&
                    now_us - b->sched.sent_us < b->cfg.sdo_timeout_us) {

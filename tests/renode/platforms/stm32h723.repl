@@ -1,0 +1,358 @@
+// STM32H723 (NUCLEO-H723ZG) platform for Renode 1.17.1.
+//
+// Renode 1.17.1 has no STM32H723 platform. This file is derived from these upstream files of Renode
+// release v1.17.1 (renode/renode commit e91f8232b77f0b73d8f0804da6d2b231be4af046):
+//   platforms/cpus/stm32h7.repl         peripheral models and wiring (copied, then changed as listed below)
+//   platforms/cpus/stm32h743.repl       (only a SysTick frequency; the RCC model sets it here)
+//   platforms/boards/nucleo_h753zi.repl HSE 8 MHz of the NUCLEO-144 MCO clock
+// Model classes come from renode-infrastructure commit 137582ff0564c25f0bf3ea24870018c87a66f88c
+// (the submodule of that release).
+//
+// What differs from the H743 description, and why (addresses: RM0468 Rev 3 Table 6 and Table 7;
+// vector table: RM0468 Table 140; cross-checked in docs/hardware/stm32h723/renode-map-check.md):
+//   - one flash bank of 1 MB (RM0468 Table 6: flash bank 1, 0x08000000 - 0x080FFFFF); no bank 2;
+//   - ITCM 64 KB and AXI SRAM 320 KB: the default of the TCM_AXI_SHARED option byte (RM0468 section 2.4,
+//     FLASH_OPTSR2_CUR: 00 = 64 KB ITCM / 320 KB AXI). A device with another setting has another map;
+//   - SRAM1 16 KB, SRAM2 16 KB, SRAM4 16 KB, backup SRAM 4 KB, no SRAM3 (RM0468 Table 6);
+//   - FDCAN3 at 0x4000D400 with IRQ lines 159 and 160 (RM0468 Table 7 and Table 140), sharing the
+//     message RAM 0x4000AC00 - 0x4000D3FF with FDCAN1 and FDCAN2;
+//   - GPIO MODER reset values of RM0468 Table 90 (all pins analog, except the debug pins of ports A and B);
+//   - IWDG1 clocked from the 32 kHz LSI (DS13313 Rev 5 Table 38), not the 56 kHz of the upstream file;
+//   - DMAMUX1 with 129 request inputs (Zephyr dts/arm/st/h7/stm32h723.dtsi); upstream has 115 (H743);
+//   - DBGMCU as a plain register block at 0x5C001000 (RM0468 section 65.x), device ID 0x483;
+//   - SPI4 interrupt connected to NVIC input 84 (RM0468 Table 140; Zephyr stm32h7.dtsi): the upstream file leaves it open;
+//   - USART/UART interrupts go straight to the NVIC (RM0468 Table 140), not through the EXTI wake-up model.
+// Not modelled, because the image does not use them: GPIOJ/K, TIM23/24, USART10, OCTOSPI, the
+// Ethernet MAC (the image never initialises it), USB, LTDC, SDMMC, HSEM, the system memory area and the
+// alternate-function pin matrix of the timers.
+//
+// The HSE frequency is the Renode-side equivalent of the clock source of the build (docs/guides/renode-h723.md):
+// tests/renode/stm32h723.resc overrides "rcc: hseFrequency" from the same board configuration the firmware
+// is built from. The value below is only the default of the NUCLEO-H723ZG (MCO of the ST-LINK, 8 MHz,
+// UM2407 Rev 6 section 7.5.1).
+
+// InitVectorTableOffset: the value of VTOR after every reset, here also after a watchdog reset. The boot
+// address 0 option byte BOOT_ADD0 is programmed by ST to flash at 0x08000000 (RM0468 Rev 3 section 2.6,
+// Table 9), and the vector table is read from there.
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m7"
+    numberOfMPURegions: 16
+    nvic: nvic
+    InitVectorTableOffset: 0x08000000
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xF0
+    -> cpu@0
+
+dwt: Miscellaneous.DWT @ sysbus 0xE0001000
+    frequency: 250000000
+
+rcc: Miscellaneous.STM32H7_RCC @ sysbus 0x58024400
+    nvic: nvic
+    dwt: dwt
+    hseFrequency: 8000000
+
+exti: IRQControllers.STM32H7_EXTI @ sysbus 0x58000000
+    [0-4] -> nvic@[6-10]
+    [5-9] -> nvicInput23@[0-4]
+    [10-15] -> nvicInput40@[0-5]
+
+nvicInput23: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 5
+    -> nvic@23
+
+nvicInput40: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 6
+    -> nvic@40
+
+syscfg: Miscellaneous.STM32_SYSCFG @ {
+        sysbus 0x58000400;
+        rcc RegistrationPeripheralAlias.SYSCFG
+    }
+    [0-15] -> exti@[0-15]
+
+// ---- Memories ----------------------------------------------------------------------------------
+
+flashBank1: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x100000
+
+// The flash controller model takes two banks. The H723 has one, so the second is a block that is not on the bus.
+flashBank2Unused: Memory.MappedMemory @ none
+    size: 0x1000
+
+flashController: MTD.STM32H7_FlashController @ sysbus 0x52002000
+    flash1: flashBank1
+    flash2: flashBank2Unused
+    -> nvic@4
+
+itcm: Memory.MappedMemory @ sysbus 0x00000000
+    size: 0x10000
+
+dtcm: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x20000
+
+axiSram: Memory.MappedMemory @ sysbus 0x24000000
+    size: 0x50000
+
+sram1: Memory.MappedMemory @ sysbus 0x30000000
+    size: 0x4000
+
+sram2: Memory.MappedMemory @ sysbus 0x30004000
+    size: 0x4000
+
+sram4: Memory.MappedMemory @ sysbus 0x38000000
+    size: 0x4000
+
+backupSram: Memory.MappedMemory @ sysbus 0x38800000
+    size: 0x1000
+
+dbgmcu: Memory.MappedMemory @ sysbus 0x5C001000
+    size: 0x1000
+    init:
+        WriteDoubleWord 0x0 0x10010483
+
+// ---- GPIO ports A to H ------------------------------------------------------------------------
+
+gpioPortA: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58020000, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOA
+    }
+    modeResetValue: 0xABFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#0@[0-15]
+
+gpioPortB: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58020400, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOB
+    }
+    modeResetValue: 0xFFFFFEBF
+    numberOfAFs: 16
+    [0-15] -> syscfg#1@[0-15]
+
+gpioPortC: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58020800, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOC
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#2@[0-15]
+
+gpioPortD: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58020C00, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOD
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#3@[0-15]
+
+gpioPortE: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58021000, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOE
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#4@[0-15]
+
+gpioPortF: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58021400, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOF
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#5@[0-15]
+
+gpioPortG: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58021800, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOG
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#6@[0-15]
+
+gpioPortH: GPIOPort.STM32_GPIOPort @ {
+        sysbus <0x58021C00, +0x400>;
+        rcc RegistrationPeripheralAlias.GPIOH
+    }
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 16
+    [0-15] -> syscfg#7@[0-15]
+
+// ---- Timer, watchdog -------------------------------------------------------------------------
+
+timer13: Timers.STM32_Timer @ {
+        sysbus 0x40001C00;
+        rcc RegistrationPeripheralAlias.TIM13
+    }
+    initialLimit: 0xffff
+    frequency: 250000000
+    -> nvic@44
+
+iwdg1: Timers.STM32_IndependentWatchdog @ sysbus 0x58004800
+    frequency: 32000
+
+// ---- Serial ports and SPI4 --------------------------------------------------------------------
+
+usart2: UART.STM32F7_USART @ {
+        sysbus 0x40004400;
+        rcc RegistrationPeripheralAlias.USART2
+    }
+    frequency: 125000000
+    IRQ -> nvic@38
+
+usart3: UART.STM32F7_USART @ {
+        sysbus 0x40004800;
+        rcc RegistrationPeripheralAlias.USART3
+    }
+    frequency: 125000000
+    IRQ -> nvic@39
+
+uart4: UART.STM32F7_USART @ {
+        sysbus 0x40004C00;
+        rcc RegistrationPeripheralAlias.UART4
+    }
+    frequency: 125000000
+    IRQ -> nvic@52
+
+uart5: UART.STM32F7_USART @ {
+        sysbus 0x40005000;
+        rcc RegistrationPeripheralAlias.UART5
+    }
+    frequency: 125000000
+    IRQ -> nvic@53
+
+usart6: UART.STM32F7_USART @ {
+        sysbus 0x40011400;
+        rcc RegistrationPeripheralAlias.USART6
+    }
+    frequency: 200000000
+    IRQ -> nvic@71
+
+// Renode 1.17.1's RCC model has no registration alias for UART9 (the list stops at USART6 and UART7/8), so this UART is
+// not registered with the RCC: it is not held in reset and not gated by RCC_APB2ENR bit 6 (UART9EN, RM0468 section 8.7).
+// The firmware's clock enable for it is therefore not checked by Renode.
+uart9: UART.STM32F7_USART @ sysbus 0x40011800
+    frequency: 200000000
+    IRQ -> nvic@155
+
+uart7: UART.STM32F7_USART @ {
+        sysbus 0x40007800;
+        rcc RegistrationPeripheralAlias.UART7
+    }
+    frequency: 125000000
+    IRQ -> nvic@82
+
+uart8: UART.STM32F7_USART @ {
+        sysbus 0x40007C00;
+        rcc RegistrationPeripheralAlias.UART8
+    }
+    frequency: 125000000
+    IRQ -> nvic@83
+
+spi4: SPI.STM32H7_SPI @ {
+        sysbus 0x40013400;
+        rcc RegistrationPeripheralAlias.SPI4
+    }
+    IRQ -> nvic@84
+    DMARecieve -> dmamux1@83
+
+// ---- ADC1 --------------------------------------------------------------------------------------
+
+adc1: Analog.STM32H7_ADC @ {
+        sysbus 0x40022000;
+        rcc RegistrationPeripheralAlias.ADC12
+    }
+    referenceVoltage: 3.3
+    externalEventFrequency: 1000
+    dmaPeripheral: dmamux1
+    dmaChannel: 9
+    -> nvic@18
+
+// ---- DMA1 and DMAMUX1 -------------------------------------------------------------------------
+
+dma1: DMA.STM32DMA @ {
+        sysbus 0x40020000;
+        rcc RegistrationPeripheralAlias.DMA1
+    }
+    [0-7] -> nvic@[11-17, 47]
+
+dmamux1: Miscellaneous.STM32_DMAMUX @ sysbus 0x40020800
+    numberOfInputRequestChannels: 129
+    numberOfOutputRequestChannels: 16
+    numberOfRequestGeneratorChannels: 8
+    [0-7] -> dma1@[0-7]
+
+// ---- FDCAN1, FDCAN2, FDCAN3 and the shared message RAM -----------------------------------------
+
+fdcan1: CAN.MCAN @ sysbus 0x4000A000
+    Line0 -> nvic@19
+    Line1 -> nvic@21
+    Calibration -> nvic@63
+    messageRAM: canMessageRAM
+
+fdcan2: CAN.MCAN @ sysbus 0x4000A400
+    Line0 -> nvic@20
+    Line1 -> nvic@22
+    Calibration -> nvic@63
+    messageRAM: canMessageRAM
+
+fdcan3: CAN.MCAN @ sysbus 0x4000D400
+    Line0 -> nvic@159
+    Line1 -> nvic@160
+    Calibration -> nvic@63
+    messageRAM: canMessageRAM
+
+canMessageRAM: Memory.ArrayMemory @ sysbus <0x4000AC00, +0x2800>
+    size: 0x2800
+
+// ---- FMC control registers ----------------------------------------------------------------------
+
+// The vendor SystemInit() writes FMC_BCR1 (Core/Src/system_stm32h7xx.c, "FMC_Bank1_R->BTCR[0] = 0x000030D2").
+// The FMC is not modelled; this block only takes the access (RM0468 Table 7: FMC control registers at
+// 0x52004000). Same stub as the upstream stm32h7.repl.
+fmc: Python.PythonPeripheral @ sysbus 0x52004000
+    size: 0x1000
+    initable: false
+    script: '''
+if request.Offset in (
+    0x0, # BCR0
+    0x140, # SDCR0
+    0x144, # SDCR1
+    0x148, # SDTR0
+    0x14C, # SDTR1
+    0x150, # SDCMR
+    0x154, # SDRTR
+):
+    request.Value = 0
+else:
+    self.WarningLog("Unhandled access to offset 0x{0:X}", request.Offset)
+'''
+
+// ---- Power controller --------------------------------------------------------------------------
+
+// Model gap handled here: the RCC model has no regulator, so the PWR flags the start-up waits for are
+// constants. Same script as the upstream stm32h7.repl of v1.17.1 (it already carries the ACTVOSRDY and
+// VOSRDY values that Renode 1.16.1 needed a stub for).
+pwr: Python.PythonPeripheral @ sysbus 0x58024800
+    size: 0x400
+    initable: false
+    script: '''
+if request.Offset == 0x00: # CR1
+    # Reset value + DBP (b8) to indicate that other registers are writable
+    request.Value = 0xF000C100
+elif request.Offset == 0x04: # CSR1
+   # Reset value + ACTVOSRDY (b13) indicates the voltage level is valid
+   request.Value = 0x6000
+elif request.Offset == 0x0C: # CR3
+    # USB33RDY flag (b26) indicates the USB supply is ready
+    request.Value = 0x4000000
+elif request.Offset == 0x18: # D3CR
+    # VOSRDY flag (b13) indicates the voltage was properly set.
+    request.Value = 0x2000
+else:
+    self.WarningLog("Unhandled access to offset 0x{0:X}", request.Offset)
+'''
+
+sysbus:
+    init:
+        Tag <0x4000A800, 0x4000ABFF> "CAN_CCU"
+        Tag <0x4000A804, 0x4000A807> "CCFG" 0x4 silent=True

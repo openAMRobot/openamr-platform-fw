@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #include "test_harness.h"
 
+#include "board_base_status.h"
+#include "board_bms.h"
 #include "board_clock.h"
+#include "board_drive.h"
 #include "board_io.h"
 #include "board_loop.h"
 #include "board_sense.h"
+#include "board_transport.h"
+#include "board_uros.h"
 #include "board_watchdog.h"
 #include "oamr_board_config.h"
 
@@ -91,6 +96,56 @@ void board_sense_invalidate(void)
     sense_invalidations++;
 }
 
+/* The modules of the drive path, the BMS, the status and the micro-ROS client: the loop calls them only on a trusted clock (findings H1: a stopped TIM13 withholds the refresh in THIS loop). */
+static unsigned int drive_polls;
+static unsigned int bms_polls;
+static unsigned int status_polls;
+static unsigned int uros_polls;
+
+void board_transport_init(void)
+{
+}
+
+void board_drive_init(void)
+{
+}
+
+void board_drive_poll(uint64_t now_us)
+{
+    (void)now_us;
+    drive_polls++;
+}
+
+void board_base_status_init(uint64_t now_us)
+{
+    (void)now_us;
+}
+
+void board_base_status_poll(uint64_t now_us)
+{
+    (void)now_us;
+    status_polls++;
+}
+
+void board_bms_init(void)
+{
+}
+
+void board_bms_poll(uint64_t now_us)
+{
+    (void)now_us;
+    bms_polls++;
+}
+
+void board_uros_init(void)
+{
+}
+
+void board_uros_poll(void)
+{
+    uros_polls++;
+}
+
 bool board_watchdog_refresh(void)
 {
     refreshes++;
@@ -104,6 +159,10 @@ static void sim_start(void)
     sim_ref = 1000u;
     refreshes = 0u;
     io_resets = 0u;
+    drive_polls = 0u;
+    bms_polls = 0u;
+    status_polls = 0u;
+    uros_polls = 0u;
     sense_invalidations = 0u;
     sense_valid = false;
     board_clock_init();
@@ -215,6 +274,16 @@ static void check_stop_is_caught(uint32_t (*step_ms)(unsigned int))
     /* Nothing refreshes any more, however long the loop keeps running. */
     refreshed_later = refreshes_after_stop(step_ms, 100000u);
     CHECK(refreshed_later == 0u);
+    /* The drive path (and with it the freshness of the host's command, the drive's feedback and the supervisor), the BMS and the status are not run on a time that cannot be trusted. */
+    {
+        const unsigned int drive_at_failure = drive_polls;
+        const unsigned int bms_at_failure = bms_polls;
+        const unsigned int status_at_failure = status_polls;
+
+        CHECK(drive_at_failure > 0u && bms_at_failure > 0u && status_at_failure > 0u);
+        (void)refreshes_after_stop(step_ms, 1000u);
+        CHECK(drive_polls == drive_at_failure && bms_polls == bms_at_failure && status_polls == status_at_failure);
+    }
 }
 
 static void test_stopped_timer_one_ms_per_pass(void)

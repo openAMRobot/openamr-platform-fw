@@ -30,7 +30,6 @@ add_library(oamr_base_io STATIC
     ${REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
     ${REPO_ROOT}/firmware/safety_io/src/reset_cause.c
     ${REPO_ROOT}/firmware/safety_io/src/loop_gate.c
-    ${REPO_ROOT}/firmware/safety_io/src/dry_contact.c
     ${REPO_ROOT}/firmware/safety_io/src/debounce.c
     ${REPO_ROOT}/firmware/safety_io/src/iwdg_timing.c
     ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/stm32h7_reset_flags.c
@@ -65,22 +64,65 @@ oamr_add_base_io_test(test_adc_average)
 oamr_add_base_io_test(test_output_safe_state)
 oamr_add_base_io_test(test_reset_cause)
 oamr_add_base_io_test(test_loop_gate)
-oamr_add_base_io_test(test_dry_contact)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
 oamr_add_base_io_test(test_early_wait)
 oamr_add_base_io_test(test_board_config)
+oamr_add_base_io_test(test_clock_config)
+# The same file again for the 25 MHz source: the header's static asserts and the
+# selected-source checks then run for it too.
+add_executable(test_clock_config_x3 test_clock_config.c)
+target_include_directories(test_clock_config_x3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_clock_config_x3 PRIVATE oamr_base_io m)
+target_compile_definitions(test_clock_config_x3 PRIVATE OAMR_HSE_SOURCE=OAMR_HSE_SOURCE_X3_25MHZ)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_clock_config_x3 PRIVATE -Wall -Wextra -Werror -Wconversion -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_clock_config_x3 COMMAND test_clock_config_x3)
 oamr_add_base_io_test(test_ioc_contract)
 target_compile_definitions(test_ioc_contract PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
     OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
+    OAMR_HAL_RCC_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.c"
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
+# The same two files again for the robot build (OAMR_MICROROS_UART=ROBOT, preset Release-Robot): the selected UART is UART9.
+foreach(robot_test test_board_config test_ioc_contract)
+    add_executable(${robot_test}_robot ${robot_test}.c)
+    target_include_directories(${robot_test}_robot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+    target_link_libraries(${robot_test}_robot PRIVATE oamr_base_io m)
+    target_compile_definitions(${robot_test}_robot PRIVATE OAMR_MICROROS_UART=OAMR_MICROROS_UART_ROBOT
+                               OAMR_TEST_EXPECT_ROBOT_UART)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${robot_test}_robot PRIVATE -Wall -Wextra -Werror -Wconversion -Wshadow
+                               -Wstrict-prototypes -Wpedantic)
+    endif()
+    add_test(NAME ${robot_test}_robot COMMAND ${robot_test}_robot)
+endforeach()
+target_compile_definitions(test_ioc_contract_robot PRIVATE
+    OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
+    OAMR_MAIN_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Core/Src/main.c"
+    OAMR_HAL_RCC_C_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.c"
+    OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/")
+oamr_add_base_io_test(test_image_rules)
+target_compile_definitions(test_image_rules PRIVATE
+    OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
+    OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/"
+    OAMR_REPO_DIR="${REPO_ROOT}/")
 
 add_executable(test_board_loop_clock test_board_loop_clock.c
     ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_loop.c)
 target_include_directories(test_board_loop_clock PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../common"
-    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+    ${REPO_ROOT}/firmware/base_status/include
+    ${REPO_ROOT}/firmware/bms_daly/include
+    ${REPO_ROOT}/firmware/transport/include
+    ${REPO_ROOT}/firmware/canopen/include
+    ${REPO_ROOT}/firmware/drive/include
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/include
+    ${REPO_ROOT}/firmware/drive_core/include
+    ${REPO_ROOT}/firmware/motion_safety/include)
 target_link_libraries(test_board_loop_clock PRIVATE oamr_base_io m)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_board_loop_clock PRIVATE -Wall -Wextra -Werror -Wconversion

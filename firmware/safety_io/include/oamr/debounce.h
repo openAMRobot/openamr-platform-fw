@@ -13,13 +13,13 @@ extern "C" {
 
 /*
  * Debouncer for one digital input, driven by the main loop with a boot-relative
- * microsecond time (the board's monotonic clock). It reads levels, not
- * "pressed": the contact sense (NO or NC) is applied afterwards.
+ * microsecond time (the board's monotonic clock). It reads levels: what a
+ * level means is applied afterwards by the caller.
  *
  * A level is accepted only when it has been seen on every sample for at least
  * stable_us. Until the first level has been stable once, the state is UNKNOWN;
- * an input that is UNKNOWN must be treated as the safe side by the caller (an
- * E-stop as pressed, RESET as not pressed; see dry_contact.h).
+ * an input that is UNKNOWN must be treated as the safe side by the caller (the
+ * PNOZ s3 Y32 diagnostic input, for example, as "stop": low or unknown is stop).
  *
  * Sampling gap: if two samples are more than max_gap_us apart the main loop
  * was not watching, so the time between them cannot count as stable time. The

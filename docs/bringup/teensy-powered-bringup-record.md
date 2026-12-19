@@ -7,7 +7,7 @@ Host tests and compilation do not authorise or prove powered motion.
 
 - UTC date / session: **planned bench session Tue 15 Dec 2026 — not yet approved for power**
 - Pre-flash evidence prepared: 14 Dec 2026 (UTC), Stage 1 motion-limit rebuild
-- Robot and configuration: existing Teensy robot; **arm-free base-only** proposed. If arms are fitted, do not proceed without a fresh accepted STOWED or CARRY chain.
+- Robot and configuration: existing Teensy robot; **arm-free base-only** proposed. If arms are fitted, do not proceed without a fresh accepted STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, chain.
 - PR branch / firmware source commit: `feat/teensy-portable-zd-bringup` / `8006fa19ce0933bf28e38cc37c2edca7666886e4` (draft PR #95, Stage 1 limits). A later commit that changes only `docs/` leaves the image unchanged; any other change needs a rebuild and a new hash.
 - Source manifest of the PR-changed files at that commit (same method as the 11 Dec manifest): `9e8b565779e84365fc1b4594e15975047a6944553f0a3433f3ffdc5653130647`
 - Firmware HEX SHA-256: `a7ef160032ecc87587a6c34adabd68abaf5b096d50ffdf93d3376dfa7a4d0390`
@@ -87,7 +87,7 @@ motion commands and record the actual command rate and maximum values.
 ## Loaded bench (L4) and on-robot (L5)
 
 Separate signed record required for each stage. Include load/support, arms configuration,
-valid STOWED/CARRY producer if arms are fitted, speed limits, route/space, observer, stop
+valid STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, producer if arms are fitted, speed limits, route/space, observer, stop
 performance actually observed, failures and explicit continuation approval. Never mark L4 or
 L5 from host, Renode, Gazebo or an L3 result.
 

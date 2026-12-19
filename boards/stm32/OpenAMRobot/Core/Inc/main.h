@@ -55,29 +55,21 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-extern DMA_HandleTypeDef hdma_usart2_rx;
-extern DMA_HandleTypeDef hdma_usart6_rx;
 extern UART_HandleTypeDef huart3;
 extern ADC_HandleTypeDef hadc1;
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define CYCLE_OUT_Pin GPIO_PIN_0
-#define CYCLE_OUT_GPIO_Port GPIOG
-#define MAKE_OUT_Pin GPIO_PIN_1
-#define MAKE_OUT_GPIO_Port GPIOG
-#define RESET_DIAG_IN_Pin GPIO_PIN_3
-#define RESET_DIAG_IN_GPIO_Port GPIOF
-#define RESET_DIAG_IN_EXTI_IRQn EXTI3_IRQn
-#define STOP_CH1_IN_Pin GPIO_PIN_14
-#define STOP_CH1_IN_GPIO_Port GPIOD
-#define STOP_CH1_IN_EXTI_IRQn EXTI15_10_IRQn
-#define STOP_CH2_IN_Pin GPIO_PIN_15
-#define STOP_CH2_IN_GPIO_Port GPIOD
-#define STOP_CH2_IN_EXTI_IRQn EXTI15_10_IRQn
+#define RESERVED_OUT_PG0_Pin GPIO_PIN_0
+#define RESERVED_OUT_PG0_GPIO_Port GPIOG
+#define RESERVED_OUT_PG1_Pin GPIO_PIN_1
+#define RESERVED_OUT_PG1_GPIO_Port GPIOG
 #define IMU_INT1_IN_Pin GPIO_PIN_12
 #define IMU_INT1_IN_GPIO_Port GPIOG
 #define IMU_INT1_IN_EXTI_IRQn EXTI15_10_IRQn
+#define Y32_IN_Pin GPIO_PIN_8
+#define Y32_IN_GPIO_Port GPIOC
+#define Y32_IN_EXTI_IRQn EXTI9_5_IRQn
 #define IMU_CS_Pin GPIO_PIN_11
 #define IMU_CS_GPIO_Port GPIOE
 #define SWDIO_Pin GPIO_PIN_13

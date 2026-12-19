@@ -11,10 +11,9 @@ extern ADC_HandleTypeDef hadc1;
 static uint16_t samples[OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS];
 static board_sense_t latest;
 
-static bool board_sense_run_sequences(void)
+static bool board_sense_run_conversions(void)
 {
   uint32_t n;
-  uint32_t ch;
 
   for (n = 0U; n < OAMR_SENSE_AVG_SAMPLES; n++)
   {
@@ -22,14 +21,11 @@ static bool board_sense_run_sequences(void)
     {
       return false;
     }
-    for (ch = 0U; ch < OAMR_SENSE_CHANNELS; ch++)
+    if (HAL_ADC_PollForConversion(&hadc1, OAMR_SENSE_CONVERSION_TIMEOUT_MS) != HAL_OK)
     {
-      if (HAL_ADC_PollForConversion(&hadc1, OAMR_SENSE_CONVERSION_TIMEOUT_MS) != HAL_OK)
-      {
-        return false;
-      }
-      samples[(n * OAMR_SENSE_CHANNELS) + ch] = (uint16_t)HAL_ADC_GetValue(&hadc1);
+      return false;
     }
+    samples[n] = (uint16_t)HAL_ADC_GetValue(&hadc1);
   }
   return true;
 }
@@ -39,15 +35,11 @@ bool board_sense_sample(uint64_t now_us)
   const oamr_adc_divider_t divider = {OAMR_SENSE_R_TOP_OHM, OAMR_SENSE_R_BOTTOM_OHM, OAMR_ADC_VREF_MV,
                                       OAMR_ADC_RESOLUTION_BITS};
   uint32_t a_mv = 0U;
-  uint32_t m_mv = 0U;
   bool a_sat = false;
-  bool m_sat = false;
 
-  if (!board_sense_run_sequences() ||
+  if (!board_sense_run_conversions() ||
       oamr_adc_average_to_input_mv(&divider, &samples[0], OAMR_SENSE_AVG_SAMPLES, OAMR_SENSE_CHANNELS, &a_mv,
-                                   &a_sat) != OAMR_STATUS_OK ||
-      oamr_adc_average_to_input_mv(&divider, &samples[1], OAMR_SENSE_AVG_SAMPLES, OAMR_SENSE_CHANNELS, &m_mv,
-                                   &m_sat) != OAMR_STATUS_OK)
+                                   &a_sat) != OAMR_STATUS_OK)
   {
     (void)HAL_ADC_Stop(&hadc1);
     latest.failures++;
@@ -56,9 +48,7 @@ bool board_sense_sample(uint64_t now_us)
   latest.valid = true;
   latest.time_us = now_us;
   latest.a_mv = a_mv;
-  latest.m_mv = m_mv;
   latest.a_saturated = a_sat;
-  latest.m_saturated = m_sat;
   return true;
 }
 

@@ -1,0 +1,74 @@
+# H723 base controller, integration step 2: the decisions and the audit fixes of 18 December, evidence
+
+Branch `feat/h723-phase2` (#97), after `6e2cb96` (integration step 1, all 20 CI jobs green). The decisions of the owner of 18 Dec (answers A1 to A8, D19 to D25, E28, E33, C17) and the independent firmware audit of the same day
+(cited as "independent firmware audit, 18 Dec, finding Hn"). One push per finding; this page is extended by each push. Actual hardware results are recorded separately from CI: **no hardware result exists yet** in this page.
+
+## Push 1: the owner's decisions (code, tests, documents)
+
+| Item | Change | Test |
+|---|---|---|
+| A1, stale BMS with A normal | confirmed, no code change: FW-6 quick-stops an enabled drive for any fault bit | host `test_bms_motion_chain` (3 tests: stale with A normal, stale with A low, low on both); Robot "A Stale BMS With A Normal Quick Stops The Moving Robot And Nothing Restarts" |
+| A2 | feedback loss, bus failure, enable-step failure stay disable voltage | the stop table test (`test_the_stop_type_table_is_the_owners`) |
+| A3, A4, A5, A7, A8 | documents and checklist only: item 45 record-first, the BaseFault proposal ([fw6-basefault-proposal](../hardware/stm32h723/fw6-basefault-proposal.md)), the flash procedure (release-robot-uros), the I8 and #51 wording, rows 28 and 29 | none (documents) |
+| A6, EMCY | a fault reset is refused and consumed while an EMCY is active; a pending reset does not finish as a success while the fault persists; the EMCY is checked apart from a fault 0x0080 can clear (`emcy_active`, `OAMR_REJECT_EMCY_ACTIVE`) | host: six tests in `test_motion_supervisor` (active EMCY, cleared EMCY, a fault without an EMCY, a pending reset, a fault code, an enable) |
+| C17, base_stopped | the first valid sample at time zero starts the hold (a flag, not the value 0); the tri-state `oamr_base_stopped_obs()` | host: `test_the_first_sample_at_time_zero_starts_the_hold`, `test_the_three_states_of_the_stopped_rule` |
+| D19 to D25 | documents and checklist items 33 to 40 only (poll period 1000 ms kept, Life rule off, plausibility 400 dV, a rejected reading is not an overvoltage protection) | none |
+| E28, trial regen values | a release image (`OAMR_RELEASE_IMAGE=1`) refuses the trial defaults 286/282 unless `OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1` or approved values; warning in the documents; checklist item 51 | `tools/renode/test_gen_board_vars.py` (`test_a_release_image_refuses_the_trial_regen_defaults_unless_acknowledged`); the dry run of the release pipeline |
+| E33 | documents: release-x3 is a bench image; X3 + UART9 + micro-ROS needs its own tested, tagged image | none |
+
+**Conflict with the release pipeline (E28), resolved by proposal.** The release workflow builds without test values and with empty settings, so the check would stop it. The workflow now passes `-DOAMR_RELEASE_IMAGE=1` and
+`tools/release/settings.args` carries the line `OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1` with a comment: it is the acknowledgement of the trial (arms disconnected), not an approval for an arm-connected robot. Evans keeps or
+removes it (TODO(Evans)).
+
+## Local checks of push 1
+gcc-13 13.3.0 with ASan and UBSan: every project under `tests/host` passed (motion, bms with the new chain test, base_status). arm-none-eabi-gcc 13.2.1 (Arm GNU Toolchain 13.2.rel1): the four images with the CI settings built, memory, DMA
+and FDCAN checks and the tools unit tests passed. Robot Framework 6.1.1 `--dryrun` of both suites passed against a stub of the Renode keywords; Renode ran in CI only.
+
+## The merge of feat/h723-base-port (#96) at d7bf88b
+
+One merge commit, both sides kept: H1 (ad2d58b, the cumulative clock-health window), H4 (23aaac0, the bounded regulator-ready wait) and H7 (d7bf88b, stdio fails with ENOSYS).
+
+| File | Resolution |
+|---|---|
+| boards/stm32/OpenAMRobot/CMakeLists.txt | the sources of both sides (`board_stdio.c` added to the sources and to the warnings-as-errors list); the `STM32_Drivers` include block of H4 came without a conflict |
+| tests/host/base_io/CMakeLists.txt | the tests of both sides (the robot-UART tests and `test_image_rules` of this branch, `test_board_loop_clock`, `test_board_stdio`, `test_early_wait` of #96) |
+| docs/bringup/h723-cubemx-checklist.md | the rows of this branch for the .ioc and the board CMake file, and the three rows of #96 (`syscalls.c`, `system_stm32h7xx.c`, the `STM32_Drivers` include) |
+| docs/bringup/h723-phase1-bench-checklist.md | stays deleted here (this branch merged it into the first power-up checklist); its new items 17 to 20 are carried as items 55 to 58 of [the first power-up checklist](h723-first-power-up-checklist.md) |
+| boards/stm32/OpenAMRobot/App/Src/board_loop.c | merged without a conflict: the gate of this branch with the `oamr_tick_status_ok()` test and the "invalidate on not OK" branch of #96 (the inputs and the A reading are dropped, the refresh is withheld) |
+
+**What was added to make H1 hold in THIS loop.** On a clock that is not OK this loop does not run the drive path, the BMS, the status or the micro-ROS client (they are inside the trusted-clock branch), so the supervisor, the freshness of the host's command and of the drive's feedback and the
+BMS/FW-6 state are not advanced on an untrusted time; and the watchdog is withheld, so the controller resets. When the clock changes epoch the modules of this branch that keep receipt times drop them: the host observer (the heartbeat is not alive and the command is cleared until new ones arrive: `oamr_host_observer_forget_times`), the base_stopped hold
+(`oamr_base_stopped_reset`: UNKNOWN until a new valid sample) and the BMS (`oamr_bms_daly_restart`, already there). Tests: `test_board_loop_clock` of #96 ported to this loop (with stand-ins for the drive path, the BMS, the status and the micro-ROS client) and extended: after the stopped TIM13 is caught nothing of
+those is polled again and nothing refreshes the watchdog; `test_a_clock_discontinuity_forgets_the_receipt_times`, `test_a_clock_discontinuity_makes_the_stopped_state_unknown`.
+
+## H2: the follow-up fixes, and a PROVISIONAL rule
+
+The push of finding H2 (4f411e0) needed three follow-up fixes before the Renode boot job was green (the brief allows two; the design question is passed to the owner):
+
+| Commit | Change | Result of the Renode boot job |
+|---|---|---|
+| 497ef5d | `not ready to switch on` counts as the drive's answer to a stop (the drive restarted after a read-back mismatch) | failed: row "readback" in Release and Release-Robot, `confirm_us` 0 |
+| f91706c | the confirmation is also recorded where the drive's statusword ends the disable; the Robot failure message names the states | failed: the same row in the same two images |
+| bc82a6e | a supervisor that is DISABLED with a first frame and no confirmation records the confirmation at that tick; the failure message carries the stop time, cause and controlword count | all green (16 of 16 check runs of the dispatched run) |
+
+**PROVISIONAL.** The rule of bc82a6e ("DISABLED reached after the first frame counts as the drive's confirmation") is not understood: **the root cause of the two earlier failures was not found.** In the failing rows the supervisor was DISABLED (state 0) and the model's statusword showed switch on disabled (state 1), the first frame had been sent, and `confirm_us` was still 0. The paths that move the supervisor to DISABLED all need the drive's statusword, and each of them was changed to record the confirmation, so the failures should not have survived the second fix; they did, in two of the six images and in none of the other four. The rule may therefore record a confirmation that the drive never sent. It is marked PROVISIONAL in `motion_supervisor.c`, `motion_supervisor.h`, [fdcan-frame-handling](../hardware/stm32h723/fdcan-frame-handling.md) and first power-up item 52, and the Robot failure message of the row keeps the extra fields. It is not iterated on further; the decision is the owner's (TODO(Evans): keep the rule, replace it by a check of the statusword frame on the bus, or find the cause in the Renode run).
+
+## H5: the entity timeouts of the micro-ROS library
+
+**Finding.** The header said the creation of the session and of the entities waits at most 200 ms (`OAMR_UROS_SESSION_TIMEOUT_MS`); nothing used the macro, and the library was built with its default of 1000 ms for the creation and the destroy of an entity and for a reliable publish. Nothing compared the two.
+
+**Change.** (1) `tools/uros/colcon.meta` names `RMW_UXRCE_ENTITY_CREATION_TIMEOUT`, `RMW_UXRCE_ENTITY_DESTROY_TIMEOUT` and `RMW_UXRCE_PUBLISH_RELIABLE_TIMEOUT` one by one, all 1000 (the old combined key `RMW_UXRCE_ENTITY_CREATION_DESTROY_TIMEOUT` is a valid key of the Jazzy library that sets the first two, so the old build was not "ignoring" it: it was never checked, which is the finding). (2) `OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS` and `OAMR_UROS_ENTITY_DESTROY_BUILD_MS` (1000) replace the unused macro; `board_uros.c` has a `_Static_assert` against the generated `config.h`. (3) `tools/ci/check_uros_rmw_config.py` (with a unit test) compares colcon.meta, the generated `config.h` and the firmware header; the library workflow runs it on the generated file. (4) `board_uros_record` version 2: words 22 to 28 (`handshake_us`, `support_init_us`, `entities_us`, `create_max_gap_us`, `create_stage_now`, `create_us_max`, `attempts`). (5) the board-number dump prints `microros_entity_creation_timeout_ms`. (6) two Robot tests (see micro-ros-status.md section 6). The effective value is **kept at 1000 ms**; whether it should be 200 ms is an open question for Evans (TODO(Evans) in `oamr_base_config.h`).
+
+**CI.** The push (2fd5638) ran the two new Robot tests green in both micro-ROS images. Figures: creation 39.3 to 40.0 ms in parts (ping 1.4 ms, session 1.7 ms, entities 37.6 to 38.3 ms), longest gap between two loop passes 9.8 and 15.3 ms, a creation stuck in the first publisher ended after 1014 ms with a longest gap of 5.1 to 5.3 ms. The bounds I had guessed (90 ms, one timeout plus three seconds) held with margin.
+
+**Local checks.** gcc-13 13.3.0: host projects pass; the new Python test and the existing CI tool tests pass; arm-none-eabi-gcc 13.2.1: the four images and the three micro-ROS images (Release-Robot, Release-Robot-921600, Debug) build without warnings against the libmicroros of the CI artifact of 6db0e52, the `_Static_assert` holds. The Robot suites pass `--dryrun` against a stub of the Renode keywords; **the two new Robot tests have not been run anywhere before the CI**: their bounds (90 ms for the gap between two loop passes, one timeout plus three seconds for a failed creation) are my estimates.
+
+
+
+## The additional items of H5 (stages, slots, the watchdog freeze policy)
+
+- **Partial creation.** `oamr_stage_seq` (`firmware/transport`, host test `test_stage_seq`: order of creation, reverse teardown, every partial length from 0 to 9 releases only what exists, a failing release counted and the rest released, a second teardown releases nothing) replaces the flag that made the teardown call every finaliser. Record words 29 (`stages_created`) and 30 (`teardowns`). The Robot tests check the mask of a creation that failed in a given stage (agent stopped mid-creation) and 0x1FF after a good one.
+- **Slots.** `board_uros.c` asserts the node, publisher and subscription slots against the generated `config.h`; [micro-ros-status section 7b](../hardware/stm32h723/micro-ros-status.md) records that there is no spare slot (an ArmStatus subscription needs a rebuilt library). TODO(Evans): the subscription budget.
+- **The watchdog while a debugger halts the core.** [iwdg-debug-freeze-policy](../hardware/stm32h723/iwdg-debug-freeze-policy.md): today's behaviour (frozen in every build), what it implies for a robot, and four options. Nothing is changed. TODO(Evans).
+- **First power-up items.** 42 (a halted-debugger reset, the freeze) and 43 (the creation record after the hour) are extended; 41 got the creation record in the H5 push.
+\n

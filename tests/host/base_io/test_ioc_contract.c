@@ -21,8 +21,16 @@
 #ifndef OAMR_MAIN_C_PATH
 #error "OAMR_MAIN_C_PATH must name the generated main.c"
 #endif
+#ifndef OAMR_HAL_RCC_C_PATH
+#error "OAMR_HAL_RCC_C_PATH must name the vendored stm32h7xx_hal_rcc.c"
+#endif
 #ifndef OAMR_BOARD_DIR
 #error "OAMR_BOARD_DIR must name boards/stm32/OpenAMRobot with a trailing slash"
+#endif
+
+/* The .ioc holds the default clock source only (the 25 MHz option is a CubeMX item). */
+#if OAMR_HSE_SOURCE != OAMR_HSE_SOURCE_STLINK_MCO_8MHZ
+#error "test_ioc_contract compares the .ioc with the default clock source; build it without OAMR_HSE_SOURCE"
 #endif
 
 typedef struct {
@@ -266,7 +274,7 @@ static void test_outputs_match_ioc_and_boot_level(void)
         }
         CHECK(strcmp(p->signal, outs[i].signal) == 0);
         if (strcmp(outs[i].signal, "GPIO_Output") == 0) {
-            /* The internal pull-down in the .ioc matches the table: on for CYCLE and MAKE, never otherwise. */
+            /* The internal pull-down in the .ioc matches the table: on for the reserved outputs PG0 and PG1, never otherwise. */
             (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", outs[i].port, outs[i].pin);
             if (outs[i].pull_down == 1u) {
                 CHECK(ioc_get(key, state, sizeof(state)) && strcmp(state, "GPIO_PULLDOWN") == 0);
@@ -292,6 +300,14 @@ static void test_clock_tree_matches_header(void)
     CHECK(ioc_num("RCC.DIVM1") == OAMR_PLL1_DIVM);
     CHECK(ioc_num("RCC.DIVN1") == OAMR_PLL1_DIVN);
     CHECK(ioc_num("RCC.DIVQ1") == OAMR_PLL1_DIVQ);
+    CHECK(ioc_num("RCC.PLLFRACN") == OAMR_PLL1_FRACN);
+    CHECK(ioc_num("RCC.VCOInput1Freq_Value") == OAMR_PLL1_VCI_HZ);
+    CHECK(ioc_num("RCC.VCO1OutputFreq_Value") == OAMR_PLL1_VCO_HZ);
+    CHECK(ioc_num("RCC.DIVP1Freq_Value") == OAMR_SYSCLK_HZ);
+    /* Source of the HSE: bypass (an external clock) for the default option, which is the 8 MHz ST-LINK MCO. */
+    CHECK(OAMR_HSE_BYPASS == 1u);
+    CHECK(ioc_is("PH0-OSC_IN.Mode", "HSE-External-Clock-Source"));
+    CHECK(ioc_is("PH0-OSC_IN.Signal", "RCC_OSC_IN"));
     CHECK(ioc_is("RCC.SYSCLKSource", "RCC_SYSCLKSOURCE_PLLCLK"));
     CHECK(ioc_num("RCC.SYSCLKFreq_VALUE") == OAMR_SYSCLK_HZ);
     CHECK(ioc_is("RCC.HPRE", "RCC_HCLK_DIV2"));
@@ -300,6 +316,39 @@ static void test_clock_tree_matches_header(void)
     CHECK(ioc_num("RCC.APB1Freq_Value") == OAMR_PCLK1_HZ);
     CHECK(ioc_num("RCC.FDCANFreq_Value") == OAMR_FDCAN_KERNEL_HZ);
     CHECK(ioc_num("RCC.DIVQ1Freq_Value") == OAMR_FDCAN_KERNEL_HZ);
+}
+
+/* The fractional PLL setting of the 25 MHz source (RM0468 section 8.5.5, "PLL initialization phase"): FRACEN cleared,
+ * FRACN1 written, FRACEN set, and only then PLL1ON. The vendored HAL does it in that order for the PLL1 block of
+ * HAL_RCC_OscConfig; main.c hands it OAMR_PLL1_FRACN. A HAL update that changed the order would fail here. */
+static void test_pll_fraction_sequence(void)
+{
+    char *rcc = read_file(OAMR_HAL_RCC_C_PATH);
+    const char *on = NULL;
+    const char *dis = NULL;
+    const char *cfg = NULL;
+    const char *en = NULL;
+    const char *pll_on = NULL;
+
+    CHECK(rcc != NULL);
+    if (rcc == NULL) {
+        return;
+    }
+    on = strstr(rcc, "(RCC_OscInitStruct->PLL.PLLState) == RCC_PLL_ON");
+    CHECK(on != NULL);
+    if (on != NULL) {
+        dis = strstr(on, "__HAL_RCC_PLLFRACN_DISABLE();");
+        cfg = dis != NULL ? strstr(dis, "__HAL_RCC_PLLFRACN_CONFIG(RCC_OscInitStruct->PLL.PLLFRACN);") : NULL;
+        en = cfg != NULL ? strstr(cfg, "__HAL_RCC_PLLFRACN_ENABLE();") : NULL;
+        pll_on = en != NULL ? strstr(en, "__HAL_RCC_PLL_ENABLE();") : NULL;
+    }
+    CHECK(dis != NULL && cfg != NULL && en != NULL && pll_on != NULL);
+    if (dis != NULL && pll_on != NULL) {
+        CHECK(dis < cfg && cfg < en && en < pll_on);
+        CHECK((size_t)(pll_on - dis) < 1500u);
+    }
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLFRACN = OAMR_PLL1_FRACN;") != NULL);
+    free(rcc);
 }
 
 static void check_can(unsigned int bus, unsigned long prescaler, unsigned long seg1,
@@ -363,7 +412,7 @@ static void test_watchdog_matches_header_and_init(void)
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
     CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
     /* The generated IWDG call stays last in the sequence, after ADC1. */
-    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
+    CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_UART9_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
     {
         const char *after_iwdg = strstr(main_text, "MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */");
 
@@ -603,17 +652,27 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
         const char *refresh = strstr(loop, "board_watchdog_refresh(");
         const char *gate = strstr(loop, "oamr_loop_gate_may_refresh(");
         const char *clock = strstr(loop, "board_clock_now_us(");
-        const char *poll = strstr(loop, "board_io_poll(");
         const char *sense = strstr(loop, "board_sense_sample(");
         const char *fresh = strstr(loop, "board_sense_fresh(");
         const char *report_sense = strstr(loop, "OAMR_LOOP_CHECK_SENSE, sense_ok");
+        const char *poll = strstr(loop, "inputs_ok = board_io_poll(now_us);");
+        const char *report_inputs = strstr(loop, "OAMR_LOOP_CHECK_INPUTS, inputs_ok");
+        const char *reset = strstr(loop, "board_io_reset();");
 
-        CHECK(refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+        /* Y32: the debouncer is set up in the loop init, reset on a clock discontinuity, sampled in every pass with the
+         * loop's own time after the clock check, and its result is reported before the gate. */
+        CHECK(strstr(loop, "  board_io_init();") != NULL);
+        CHECK(poll != NULL && report_inputs != NULL && reset != NULL && clock != NULL);
+        if (poll != NULL && report_inputs != NULL && reset != NULL && clock != NULL && report_sense != NULL && gate != NULL) {
+            CHECK(clock < reset && reset < poll && poll < report_inputs && report_inputs < gate);
+        }
+
+        CHECK(refresh != NULL && gate != NULL && clock != NULL && sense != NULL && fresh != NULL &&
               report_sense != NULL);
-        if (refresh != NULL && gate != NULL && clock != NULL && poll != NULL && sense != NULL && fresh != NULL &&
+        if (refresh != NULL && gate != NULL && clock != NULL && sense != NULL && fresh != NULL &&
             report_sense != NULL) {
             /* Every check of the pass, and its report, comes before the gate, and the refresh is behind the gate. */
-            CHECK(clock < poll && poll < sense && sense < fresh && fresh < report_sense);
+            CHECK(clock < sense && sense < fresh && fresh < report_sense);
             CHECK(report_sense < gate && gate < refresh);
         }
         /* After the refresh nothing else happens in the pass: only the closing braces remain. */
@@ -663,8 +722,11 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_Label", ins[i].port, ins[i].pin);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, ins[i].name) == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_PuPd", ins[i].port, ins[i].pin);
-        CHECK(ins[i].pull == OAMR_PIN_PULL_UP);
-        CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_PULLUP") == 0);
+        CHECK(ins[i].pull == OAMR_PIN_PULL_UP || ins[i].pull == OAMR_PIN_PULL_NONE || ins[i].pull == OAMR_PIN_PULL_DOWN);
+        CHECK(ioc_get(key, v, sizeof(v)) &&
+              strcmp(v, ins[i].pull == OAMR_PIN_PULL_UP     ? "GPIO_PULLUP"
+                        : ins[i].pull == OAMR_PIN_PULL_DOWN ? "GPIO_PULLDOWN"
+                                                            : "GPIO_NOPULL") == 0);
         (void)snprintf(key, sizeof(key), "P%c%u.GPIO_ModeDefaultEXTI", ins[i].port, ins[i].pin);
         CHECK(ins[i].exti == OAMR_EXTI_RISING_FALLING);
         CHECK(ioc_get(key, v, sizeof(v)) && strcmp(v, "GPIO_MODE_IT_RISING_FALLING") == 0);
@@ -672,15 +734,37 @@ static void test_inputs_match_ioc(void)
         (void)snprintf(key, sizeof(key), "%s_Pin", ins[i].name);
         CHECK(strstr(main_text, key) != NULL);
     }
-    CHECK(strstr(main_text, "GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
-    /* The EXTI interrupts are enabled in the .ioc and in MX_GPIO_Init(): lines 3 and 10-15. */
-    CHECK(ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
+    /* IMU INT1 (PG12): both edges, internal pull-up. Y32 (PC8, behind an optocoupler, closed level 0): both edges, internal
+     * pull-up as a backup of the external 10 kohm (OAMR_Y32_PULL follows OAMR_Y32_CONTACTS_CLOSED_LEVEL). */
+    CHECK(OAMR_Y32_PULL == OAMR_PIN_PULL_UP);
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = IMU_INT1_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = Y32_IN_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;\n  GPIO_InitStruct.Pull = GPIO_PULLUP;") != NULL);
+    /* The EXTI interrupts of the IMU INT1 line (EXTI12, vector EXTI15_10) and of Y32 (EXTI8, vector EXTI9_5) are enabled
+     * in the .ioc and in MX_GPIO_Init(); the EXTI3 line of the removed RESET input is not. */
+    CHECK(!ioc_get("NVIC.EXTI3_IRQn", (char[64]){0}, 64u));
     CHECK(ioc_get("NVIC.EXTI15_10_IRQn", (char[64]){0}, 64u));
-    CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI3_IRQn);") != NULL);
+    CHECK(ioc_get("NVIC.EXTI9_5_IRQn", (char[64]){0}, 64u));
+    CHECK(ioc_is("NVIC.EXTI9_5_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
+    CHECK(strstr(main_text, "EXTI3_IRQn") == NULL);
     CHECK(strstr(main_text, "HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);") != NULL);
-    /* The pull-down pins of CYCLE and MAKE in the generated init. */
-    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = CYCLE_OUT_Pin|MAKE_OUT_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
-    CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, CYCLE_OUT_Pin|MAKE_OUT_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);
+    CHECK(strstr(main_text, "HAL_NVIC_SetPriority(EXTI9_5_IRQn, 5, 0);\n  HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);") != NULL);
+    /* Y32: EXTI line 8 in the vector EXTI9_5 and the handler passes Y32_IN_Pin; main.h names the pin. */
+    {
+        char *it = read_board_file("Core/Src/stm32h7xx_it.c");
+        char *mh = read_board_file("Core/Inc/main.h");
+
+        CHECK(it != NULL && mh != NULL);
+        if (it != NULL && mh != NULL) {
+            CHECK(strstr(it, "void EXTI9_5_IRQHandler(void)\n{") != NULL);
+            CHECK(strstr(it, "HAL_GPIO_EXTI_IRQHandler(Y32_IN_Pin);") != NULL);
+            CHECK(strstr(mh, "#define Y32_IN_Pin GPIO_PIN_8\n#define Y32_IN_GPIO_Port GPIOC\n#define Y32_IN_EXTI_IRQn EXTI9_5_IRQn") != NULL);
+        }
+        free(it);
+        free(mh);
+    }
+    /* The pull-down pins of the reserved outputs PG0 and PG1 in the generated init. */
+    CHECK(strstr(main_text, "GPIO_InitStruct.Pin = RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin;\n  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;\n  GPIO_InitStruct.Pull = GPIO_PULLDOWN;") != NULL);
+    CHECK(strstr(main_text, "HAL_GPIO_WritePin(GPIOG, RESERVED_OUT_PG0_Pin|RESERVED_OUT_PG1_Pin|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);") != NULL);
 }
 
 static void test_adc_matches_ioc_and_init(void)
@@ -703,7 +787,8 @@ static void test_adc_matches_ioc_and_init(void)
 
     CHECK(ioc_is("ADC1.Resolution", "ADC_RESOLUTION_12B"));
     CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
-    CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_ENABLE"));
+    /* One channel, one conversion: no scan sequence. */
+    CHECK(ioc_is("ADC1.ScanConvMode", "ADC_SCAN_DISABLE"));
     CHECK(ioc_num("ADC1.NbrOfConversion") == OAMR_SENSE_CHANNELS);
     CHECK(ioc_is("ADC1.ClockPrescaler", "ADC_CLOCK_SYNC_PCLK_DIV4"));
     CHECK(OAMR_ADC_CLOCK_HZ == OAMR_HCLK_HZ / 4u);
@@ -712,6 +797,12 @@ static void test_adc_matches_ioc_and_init(void)
     CHECK(main_c_has("hadc1.Init.NbrOfConversion = %lu;", OAMR_SENSE_CHANNELS));
     CHECK(strstr(main_text, "hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;") != NULL);
     CHECK(strstr(main_text, "hadc1.Init.ContinuousConvMode = DISABLE;") != NULL);
+    CHECK(strstr(main_text, "hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;") != NULL);
+    CHECK(strstr(main_text, "ADC_CHANNEL_10") == NULL); /* the M input is gone */
+    CHECK(find_ioc_pin('C', 0u) == NULL);             /* PC0 stays in its reset (analog) state */
+    /* PD14 and PD15 carry no contact input any more (UART9 uses them as the robot micro-ROS UART), PF3 is free. */
+    CHECK(find_ioc_pin('F', 3u) == NULL);
+    CHECK(strncmp(find_ioc_pin('D', 14u)->signal, "UART9_", 6u) == 0 && strncmp(find_ioc_pin('D', 15u)->signal, "UART9_", 6u) == 0);
     for (i = 0u; i < sizeof(adcs) / sizeof(adcs[0]); i++) {
         const ioc_pin_t *p = find_ioc_pin(adcs[i].port, adcs[i].pin);
 
@@ -762,12 +853,15 @@ static void test_reserved_pins_stay_free(void)
         }
     }
     CHECK(usb == 6u);
-    /* And no peripheral of the USB OTG kind is enabled yet: the port is for a later phase. */
+    /* And no peripheral of the USB OTG kind is enabled: micro-ROS runs over a UART. */
     CHECK(strstr(ioc_text, "USB_OTG") == NULL);
-    /* The transport behind the one selection point is USART3 on PD8/PD9 for the bench. */
-    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
+    /* Both micro-ROS UARTs are configured in every build: USART3 on PD8/PD9 for the bench (ST-LINK VCP) and UART9 on
+     * PD14 (RX) and PD15 (TX) for the robot (DS13313 Rev 5 Table 8: AF11). The selection point decides which one has the
+     * receive path (test_transport_selection, test_uart9_robot_transport). */
     CHECK(strcmp(find_ioc_pin('D', 8u)->signal, "USART3_TX") == 0);
     CHECK(strcmp(find_ioc_pin('D', 9u)->signal, "USART3_RX") == 0);
+    CHECK(strcmp(find_ioc_pin('D', 14u)->signal, "UART9_RX") == 0);
+    CHECK(strcmp(find_ioc_pin('D', 15u)->signal, "UART9_TX") == 0);
 }
 
 static void test_main_c_matches_header(void)
@@ -778,10 +872,19 @@ static void test_main_c_matches_header(void)
     CHECK(main_c_has("hfdcan3.Init.NominalPrescaler = %lu;", OAMR_FDCAN3_PRESCALER));
     CHECK(main_c_has("hfdcan1.Init.NominalTimeSeg1 = %lu;", OAMR_FDCAN1_SEG1));
     CHECK(main_c_has("hfdcan2.Init.NominalTimeSeg2 = %lu;", OAMR_FDCAN2_SEG2));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLM = %lu;", OAMR_PLL1_DIVM));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLN = %lu;", OAMR_PLL1_DIVN));
-    CHECK(main_c_has("RCC_OscInitStruct.PLL.PLLQ = %lu;", OAMR_PLL1_DIVQ));
-    CHECK(strstr(main_text, "RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;") != NULL);
+    /* SystemClock_Config() takes every clock number from oamr_clock_config.h (the HSE source is a build option),
+     * so the values are checked against the .ioc through the header (test_clock_tree_matches_header), and here
+     * that main.c really uses the header's names. */
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLM = OAMR_PLL1_DIVM;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLN = OAMR_PLL1_DIVN;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLP = OAMR_PLL1_DIVP;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLQ = OAMR_PLL1_DIVQ;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLR = OAMR_PLL1_DIVR;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLFRACN = OAMR_PLL1_FRACN;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLRGE = OAMR_HAL_PLL1_VCI_RANGE;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.HSEState = OAMR_HAL_HSE_STATE;") != NULL);
+    CHECK(strstr(main_text, "RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;") != NULL);
+    CHECK(strstr(main_text, "#include \"board_clock_hal.h\"") != NULL);
     /* No part of the application glue of later phases is linked into this image. */
     CHECK(strstr(main_text, "HAL_FDCAN_Start") == NULL);
     CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);
@@ -796,8 +899,10 @@ static void test_timer_and_uart_policy(void)
 
     CHECK(ioc_num("TIM13.Prescaler") == OAMR_TIM13_PRESCALER);
     CHECK(ioc_num("TIM13.Period") == OAMR_TIM13_PERIOD);
-    CHECK(ioc_num("USART3.BaudRate") == 115200ul);
+    CHECK(ioc_num("USART3.BaudRate") == OAMR_MICROROS_UART_BAUD_DEFAULT);
     CHECK(ioc_is("USART3.Mode", "MODE_TX_RX"));
+    CHECK(ioc_num("UART9.BaudRate") == OAMR_MICROROS_UART_BAUD_DEFAULT);
+    CHECK(ioc_is("UART9.Mode", "MODE_TX_RX"));
     /* 7.17-K takes wheel speed from the ZLAC over CAN1: no encoder timers. TIM13 is the only timer. */
     for (i = 0u; i < 64u; i++) {
         char key[32];
@@ -811,6 +916,105 @@ static void test_timer_and_uart_policy(void)
     CHECK(timers == 1u);
     /* Ethernet stays configured in the .ioc and is not started by any code in this phase. */
     CHECK(ioc_is("ETH.MediaInterface", "HAL_ETH_RMII_MODE"));
+}
+
+static void test_uart9_robot_transport(void)
+{
+    char *it = read_board_file("Core/Src/stm32h7xx_it.c");
+    char *msp = read_board_file("Core/Src/stm32h7xx_hal_msp.c");
+    char *transport = read_board_file("App/Src/board_transport.c");
+    const char *u9;
+    const char *u9_end;
+
+    CHECK(it != NULL && msp != NULL && transport != NULL);
+    if (it == NULL || msp == NULL || transport == NULL) {
+        free(it);
+        free(msp);
+        free(transport);
+        return;
+    }
+    /* .ioc: UART9 is enabled, asynchronous, 8N1 at the named baud, no flow control, IRQ at the priority of the others. */
+    CHECK(strstr(ioc_text, "Mcu.IP22=UART9\n") != NULL);
+    CHECK(ioc_is("PD14.Mode", "Asynchronous") && ioc_is("PD15.Mode", "Asynchronous"));
+    CHECK(ioc_is("UART9.VirtualMode-Asynchronous", "VM_ASYNC"));
+    CHECK(ioc_is("NVIC.UART9_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
+    CHECK(ioc_is("NVIC.USART3_IRQn", "true\\:5\\:0\\:true\\:false\\:true\\:true\\:true\\:true"));
+    /* Generated init: the same parameters as USART3, the baud from the config header's number. */
+    CHECK(main_c_has("huart9.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD_DEFAULT));
+    CHECK(main_c_has("huart3.Init.BaudRate = %lu;", OAMR_MICROROS_UART_BAUD_DEFAULT));
+    u9 = strstr(main_text, "static void MX_UART9_Init(void)\n{");
+    CHECK(u9 != NULL);
+    if (u9 != NULL) {
+        u9_end = strstr(u9, "\n}\n");
+        CHECK(u9_end != NULL);
+        if (u9_end != NULL) {
+            char body[2048];
+            size_t n = (size_t)(u9_end - u9);
+
+            if (n >= sizeof(body)) {
+                n = sizeof(body) - 1u;
+            }
+            (void)memcpy(body, u9, n);
+            body[n] = '\0';
+            CHECK(strstr(body, "huart9.Instance = UART9;") != NULL);
+            CHECK(strstr(body, "huart9.Init.WordLength = UART_WORDLENGTH_8B;") != NULL);
+            CHECK(strstr(body, "huart9.Init.StopBits = UART_STOPBITS_1;") != NULL);
+            CHECK(strstr(body, "huart9.Init.Parity = UART_PARITY_NONE;") != NULL);
+            CHECK(strstr(body, "huart9.Init.Mode = UART_MODE_TX_RX;") != NULL);
+            CHECK(strstr(body, "huart9.Init.HwFlowCtl = UART_HWCONTROL_NONE;") != NULL);
+            CHECK(strstr(body, "HAL_UART_Init(&huart9)") != NULL);
+        }
+    }
+    CHECK(strstr(main_text, "  MX_UART9_Init();\n") != NULL);
+    /* MSP: clock, PD14 and PD15 as alternate function 11 with no pull, the interrupt enabled. */
+    u9 = strstr(msp, "  else if(huart->Instance==UART9)\n  {");
+    CHECK(u9 != NULL);
+    if (u9 != NULL) {
+        u9_end = strstr(u9, "/* USER CODE END UART9_MspInit 1 */");
+        CHECK(u9_end != NULL);
+        CHECK(strstr(u9, "__HAL_RCC_UART9_CLK_ENABLE();") != NULL && strstr(u9, "__HAL_RCC_UART9_CLK_ENABLE();") < u9_end);
+        CHECK(strstr(u9, "__HAL_RCC_GPIOD_CLK_ENABLE();") != NULL && strstr(u9, "__HAL_RCC_GPIOD_CLK_ENABLE();") < u9_end);
+        CHECK(strstr(u9, "GPIO_InitStruct.Pin = GPIO_PIN_14|GPIO_PIN_15;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Pull = GPIO_NOPULL;") != NULL);
+        CHECK(strstr(u9, "GPIO_InitStruct.Alternate = GPIO_AF11_UART9;") != NULL);
+        CHECK(strstr(u9, "HAL_NVIC_SetPriority(UART9_IRQn, 5, 0);") != NULL);
+        CHECK(strstr(u9, "HAL_NVIC_EnableIRQ(UART9_IRQn);") != NULL);
+    }
+    /* The adapter binds the selected UART, and each handler calls the receive path only if its UART is the selected one. */
+    CHECK(strstr(transport, "#define OAMR_TRANSPORT_USART USART3") != NULL);
+    CHECK(strstr(transport, "#define OAMR_TRANSPORT_USART UART9") != NULL);
+    CHECK(strstr(it, "void UART9_IRQHandler(void)\n{\n#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT\n") != NULL);
+    CHECK(strstr(it, "void USART3_IRQHandler(void)\n{\n#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH\n") != NULL);
+    CHECK(count_substr(it, "board_transport_uart_irq();") == 2u);
+    CHECK(strstr(it, "HAL_UART_IRQHandler(&huart9);") != NULL && strstr(it, "HAL_UART_IRQHandler(&huart3);") != NULL);
+    /* No DMA and no IDLE interrupt for UART9 either (test_image_rules covers the .ioc and the sources). */
+    CHECK(strstr(ioc_text, "UART9.DMA") == NULL && strstr(ioc_text, "DMA_UART9") == NULL);
+    free(it);
+    free(msp);
+    free(transport);
+}
+
+static void test_baud_is_a_build_setting(void)
+{
+    char *cmake = read_board_file("CMakeLists.txt");
+    char *presets = read_board_file("CMakePresets.json");
+    char *transport = read_board_file("App/Src/board_transport.c");
+
+    CHECK(cmake != NULL && presets != NULL && transport != NULL);
+    if (cmake != NULL && presets != NULL && transport != NULL) {
+        /* The CMake cache variable feeds the named parameter; the generated init keeps the default. */
+        CHECK(strstr(cmake, "set(OAMR_MICROROS_UART_BAUD \"115200\" CACHE STRING") != NULL);
+        CHECK(strstr(cmake, "add_compile_definitions(OAMR_MICROROS_UART_BAUD_BUILD=") != NULL);
+        CHECK(strstr(presets, "\"OAMR_MICROROS_UART_BAUD\": \"921600\"") != NULL);
+        CHECK(strstr(transport, "WRITE_REG(OAMR_TRANSPORT_USART->BRR, brr);") != NULL);
+        CHECK(strstr(transport, "UART_DIV_SAMPLING16(kernel_hz, OAMR_MICROROS_UART_BAUD, UART_PRESCALER_DIV1)") != NULL);
+        CHECK(strstr(transport, "  board_transport_apply_baud();") != NULL);
+    }
+    CHECK(OAMR_MICROROS_UART_BAUD_DEFAULT == 115200u);
+    free(cmake);
+    free(presets);
+    free(transport);
 }
 
 static void test_ethernet_is_kept_but_not_initialised(void)
@@ -926,6 +1130,7 @@ int main(void)
     RUN(test_every_pin_matches_in_both_directions);
     RUN(test_outputs_match_ioc_and_boot_level);
     RUN(test_clock_tree_matches_header);
+    RUN(test_pll_fraction_sequence);
     RUN(test_can_matches_header);
     RUN(test_watchdog_matches_header_and_init);
     RUN(test_watchdog_starts_after_hal_init_and_switches_before_the_loop);
@@ -937,6 +1142,8 @@ int main(void)
     RUN(test_reserved_pins_stay_free);
     RUN(test_main_c_matches_header);
     RUN(test_timer_and_uart_policy);
+    RUN(test_uart9_robot_transport);
+    RUN(test_baud_is_a_build_setting);
     RUN(test_ethernet_is_kept_but_not_initialised);
     RUN(test_early_power_wait_is_bounded);
     RUN(test_stdio_has_no_absent_hook_path);

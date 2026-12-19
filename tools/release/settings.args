@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# The settings of the RELEASE images of the H723 base controller (workflow firmware-release.yml): one NAME=VALUE per line, whole numbers, the CMake cache variables of
+# boards/stm32/OpenAMRobot/Config/oamr_drive_config.h and oamr_base_config.h. Each line is passed to CMake as -DNAME=VALUE and to the Renode tests as the build definition
+# of the image, so that the tests read the numbers the image was built with. Lines starting with # are comments.
+#
+# EMPTY ON PURPOSE. A release built from this file has no wheel radius, track or counts per revolution, no acceleration or angular limit, and the owner's rulings are not
+# approved: the drive configures and reads back and **refuses every enable** (reason CONFIG, RULINGS). That is the state of the project until the owner has measured and ruled:
+#
+#   OAMR_WHEEL_RADIUS_UM=              TODO(Evans): measured (first power-up checklist, items 16 and 32)
+#   OAMR_TRACK_UM=                     TODO(Evans): measured
+#   OAMR_ENCODER_COUNTS_PER_REV=       TODO(Evans): measured wheels up (item 27)
+#   OAMR_WHEEL_LEFT_SIGN=              TODO(Evans): bench (item 27)
+#   OAMR_WHEEL_RIGHT_SIGN=             TODO(Evans): bench
+#   OAMR_LINEAR_ACCEL_MMPS2=           TODO(Evans)
+#   OAMR_MAX_ANGULAR_MRPS=             TODO(Evans)
+#   OAMR_ANGULAR_ACCEL_MRPS2=          TODO(Evans)
+#   OAMR_ANGULAR_DECEL_MRPS2=          TODO(Evans)
+#   OAMR_ZLAC_RULINGS_APPROVED=1       only after the rulings of 2026h:03, 2030h:02, 2030h:07/:08 are entered in oamr_drive_config.h
+#
+# OAMR_BRINGUP_TEST_VALUES must never appear in this file: it is for the Renode test images only.
+#
+# The regen thresholds of the drive (2027h:03 and :04) are the H-06b TRIAL values 286 and 282 (28.6 V ON, 28.2 V OFF): BOTH exceed the 28 V maximum of the 24 V Damiao arms.
+# A release image refuses to build with them unless the line below says that it is a trial image for a robot whose arms are ELECTRICALLY DISCONNECTED. This line is that
+# acknowledgement for the trial; it is NOT an approval for an arm-connected robot: for that, remove it and set explicitly approved OAMR_ZLAC_REGEN_3_DV and
+# OAMR_ZLAC_REGEN_4_DV (TODO(Evans): keep or remove this line; it was added so that the dry run of the release pipeline can still build the empty-settings images).
+OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1

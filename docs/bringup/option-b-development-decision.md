@@ -61,13 +61,13 @@ stop method, speed/duty limits and the electrical owner's written session approv
 path implementation still requires two human approvals including the platform lead.
 
 For an on-robot run with arms present, both arms must have a fresh, valid accepted state of
-**STOWED or CARRY** before base movement. Missing, stale, invalid, UNKNOWN or OTHER blocks
+**STOWED only (Alex, 12 Dec, OD-6); CARRY is future work** before base movement. Missing, stale, invalid, UNKNOWN or OTHER blocks
 motion. There is no automatic resume after STOP. ArmStatus remains Proposed until its
 producer, consumer and software-lead acceptance exist; a test substitute must not be called
 an accepted deployed ArmStatus chain. An arm-free base-only rig must be identified as such
 in the session record rather than pretending the arm check passed.
 
-CARRY limits and footprint remain unapproved. The first powered tests do not approve them.
+CARRY is future work (OD-6); its limits and footprint remain unapproved and unused. The first powered tests do not approve them.
 
 ## RC.2 evidence levels
 
