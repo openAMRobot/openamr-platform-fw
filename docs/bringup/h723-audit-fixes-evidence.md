@@ -226,6 +226,34 @@ Image of this commit (Release / Debug, text data bss): 31432 16 7504 / 65444 16 
 0 compiler warnings; the DMA, memory-policy and FDCAN checks pass. The H7 images in the section below are those of
 the commit before this one; every later image hash is in the section of its commit.
 
+## H4, third round: the early-boot checker fails closed
+
+Independent firmware audit, 19 Dec round-4 spot-check, row "H4 static checker". The audit's verdict on the **binaries** was
+"none of these sequences", and on the **checker** "no as an exhaustive rule": it looked for known-bad patterns, stopped at the first
+matching call, tracked literals linearly and did not model writeback or control flow. Four listings that the checker accepted are now
+unit tests that must fail (red on 083b195 in 53f934a, run 50552707112): a `bl helper` in `Reset_Handler` before the call, a
+`bx r4` in the early routine, a stack load, and a writeback store followed by a store at an unintended offset.
+
+The class is "a check that enumerates what is forbidden": it is replaced by one that enumerates what is allowed.
+
+| Rule | Check |
+|---|---|
+| The exact reset prefix | the first instruction of `Reset_Handler` loads SP from a flash literal equal to 0x20020000 (the top of RAM), the second is `bl ExitRun0Mode`; nothing else runs before it |
+| An allow-list of instructions | register moves, arithmetic and shifts on r0 to r12, compares, conditional and unconditional branches to an instruction of the function, `bx lr`, barriers, `nop`, `wfi`, `wfe`, `ldr` and `str` of the form `[rB]` or `[rB, #imm]`; every other mnemonic (including `push`, `pop`, `bl`, `blx`, `bx rN`, `ldm`, `stm`, `mrs`, `msr`, `svc`) is an error |
+| No stack, no pc, no lr as operand | any sp, lr or pc operand other than `ldr rN, [pc, #imm]` and `bx lr` is an error; no writeback, post-index, register offset |
+| Constant bases on every path | a forward data-flow over the control-flow graph (merge: equal constants stay, anything else becomes unknown) gives every load and store a base that is a flash literal on every path to it |
+| Listed addresses only | loads: PWR_CR1, PWR_CSR1, PWR_CR3, RCC_RSR, RTC_BKP0R; stores: PWR_CR1, PWR_CR3, RCC_RSR, RTC_BKP0R, SCB_AIRCR; at least PWR_CR3 and SCB_AIRCR are stored |
+| Closed control flow | no branch out of the function (a tail call), none into the literal pool, no unreachable instruction, the function cannot fall off its end |
+
+The real binaries of this commit pass (Debug and Release). `test_a_join_of_a_constant_and_an_unknown_register_is_unknown_in_either_order`,
+`test_the_sp_literal_must_be_the_top_of_ram` and the form tests (`test_indirect_and_stack_forms_are_errors`,
+`test_an_unknown_instruction_is_an_error`) are the new regression tests. Mutations of the checker (allow-list ignored, join that keeps the last
+path, the prefix not required, writeback accepted) turn 1, 1, 3 and 2 tests red.
+
+**Unconfirmed.** The allow-list is a set of instruction forms in objdump text, not a model of the Cortex-M7: it does not know that `ldr rN, [rB, #imm]`
+with a constant base reads a device register without side effects, and it does not cover an exception taken in the early path (a
+fault would stack; no pre-ready NMI or fault was qualified, as the audit says). It checks the images of this build with GNU Arm 13.2.rel1.
+
 ## H7: stdio hooks that nothing defines
 
 The commit that adds this section. The generated `Core/Src/syscalls.c` has weak `_read` and `_write` that call
