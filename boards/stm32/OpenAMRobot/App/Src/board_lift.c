@@ -28,6 +28,10 @@ _Static_assert(sizeof(oamr_arm_status_if_t) == 17U * sizeof(uint32_t), "ArmStatu
 /* The snapshot of the host interface is read with the odd / even generation protocol of oamr/lift_permit.h (finding H8 of the independent firmware audit,
  * 18 Dec): a copy is taken only between two reads of the same even generation, so a producer that is not synchronised with this loop (the micro-ROS adapter,
  * a debugger, a test) can never give a mixed message. A failed read is counted, and the evidence is simply not refreshed. */
+/* Limit (independent firmware audit, 19 Dec spot-check, finding H8): this reads a plain struct through a volatile word pointer, which is right for a producer that is
+ * stopped or interleaved at word boundaries (the model's writer, the host tests) and is not a memory model for a concurrent C producer: fences do not make racing
+ * accesses to the payload atomic. Before an asynchronous subscriber is wired, give the interface serialised ownership or real atomic words with ordered publication at
+ * both ends (docs/safety/h723-lift-permit.md section 5). */
 static uint32_t arm_word(void *ctx, unsigned index)
 {
   (void)ctx;

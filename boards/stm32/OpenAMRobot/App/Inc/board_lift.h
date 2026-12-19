@@ -25,7 +25,11 @@ extern "C" {
  * this order (the Renode tests read them by offset).
  */
 #define BOARD_LIFT_RECORD_MAGIC UINT32_C(0x4C494654) /* "LIFT" */
-#define BOARD_LIFT_RECORD_VERSION UINT32_C(1)
+/* The version changes whenever a field is added, removed or changes meaning, so that a tool that reads the record by offset can refuse a layout it does not know.
+ *   1  the layout of integration step 2 (216 bytes); the word at byte 200 was aux_known (1 = the permit is YES or NO, 0 = UNKNOWN) in the first commits of #99
+ *   2  aux_known became aux_permit (OBS_YES 2 or OBS_NO 1: the report of a running producer is never UNKNOWN, independent firmware audit, 19 Dec spot-check, B12), and the
+ *      words permit_withdraw_transmitted ... tx_unknown_completions and blocking_mask were appended (256 bytes) */
+#define BOARD_LIFT_RECORD_VERSION UINT32_C(2)
 
 typedef struct {
   uint32_t magic;

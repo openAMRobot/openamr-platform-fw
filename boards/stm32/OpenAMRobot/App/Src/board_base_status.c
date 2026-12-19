@@ -225,5 +225,5 @@ bool board_base_stopped(void)
 
 bool board_base_stopped_below(void)
 {
-  return stopped.below_since_us != 0U;
+  return stopped.qualifying;
 }

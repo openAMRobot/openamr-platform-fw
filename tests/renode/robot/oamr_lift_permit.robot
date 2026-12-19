@@ -350,6 +350,13 @@ Host Run
         Run For    ${HOST_STEP}
     END
 
+Motion Record Word
+    [Documentation]    A word of board_motion_record by its index (BOARD_MOTION_REC_* of board_motion.h).
+    [Arguments]    ${index}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_motion_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + 4 * ${index} }}
+    RETURN    ${value}
+
 Supervisor State
     ${base}=    Set Variable    ${BOARD['symbols']['board_motion_record']['address']}
     ${value}=    Read Word    ${{ ${base} + ${MOTION_SUP_STATE_AT} }}
@@ -482,7 +489,7 @@ Boot Denies The Permit With UNKNOWN And Sends A Frame Every 50 Ms
     Run To Main Loop
     Run For    0.05
     Lift Record Should Be    magic    ${0x4C494654}
-    Lift Record Should Be    version    1
+    Lift Record Should Be    version    2
     Lift Record Should Be    node_id    ${BOARD['lift_node_id']}
     Lift Record Should Be    permit_cob_id    ${BOARD['lift_permit_cob_id']}
     Lift Record Should Be    permit_period_ms    ${BOARD['lift_permit_period_ms']}
@@ -898,10 +905,15 @@ A Fault Inhibit Of The Drive Withdraws The Permit And The Supervisor's Latch Hol
     Blocking Cause Should Be Set    ${BLOCK_DRIVE_FAULT}
     Run For    0.2
     Blocking Cause Should Be Set    ${BLOCK_SUPERVISOR}
+    # The view of the lift permit says what the (committed) record of the motion path says: BOARD_MOTION_REC_FAULT_LATCHED, word 54.
+    ${latched}=    Motion Record Word    54
+    Should Be Equal As Integers    ${latched}    1
     Execute Command    zlac WriteObject 0x6040 0 0x80
     Run For    0.5
     Blocking Cause Should Be Clear    ${BLOCK_DRIVE_FAULT}
     Blocking Cause Should Be Set    ${BLOCK_SUPERVISOR}
+    ${latched}=    Motion Record Word    54
+    Should Be Equal As Integers    ${latched}    1
     Lift Record Should Be    permit    0
     Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
     The Base Sent No Lift Command

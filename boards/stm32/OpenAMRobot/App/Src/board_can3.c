@@ -55,6 +55,12 @@ bool board_can3_start(void)
   {
     return false;
   }
+  /* The shared pop helper (board_fdcan_rx.c) is checked in blocking mode, where the get index is the controller's own. The overwrite mode is not enabled anywhere and
+   * must not be: the copied HAL branch for it wraps with the FIFO size as a mask, not modulo it (independent firmware audit, 19 Dec spot-check, finding H6). */
+  if (((hfdcan3.Instance->RXF0C & FDCAN_RXF0C_F0OM) >> FDCAN_RXF0C_F0OM_Pos) != FDCAN_RX_FIFO_BLOCKING)
+  {
+    return false;
+  }
   if (HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0U) != HAL_OK)
   {
     return false;

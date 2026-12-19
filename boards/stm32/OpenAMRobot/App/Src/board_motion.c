@@ -508,11 +508,6 @@ void board_motion_poll(uint64_t now_us)
   in.drive_configured = board_drive_configured();
   in.wheels_stopped = board_base_stopped(); /* the one base_stopped rule (firmware/base_status), the same value as the status record */
   oamr_motion_tick(&sup, &in);
-  lift_view.read_ok = (read_status == OAMR_STATUS_OK);
-  lift_view.latched = sup.fault_latched || sup.fr_pending;
-  lift_view.drive_fault = oamr_lift_drive_fault_evidence(st.inhibit, (uint32_t)st.drive_fault_code);
-  lift_view.at_us = now_us;
-  lift_view.seen = true;
   if (!oamr_motion_permit(&sup))
   {
     board_can1_cancel_obsolete_targets(); /* a target that was queued before the permit was withdrawn is obsolete: ask the controller to cancel it (finding H2) */
@@ -545,4 +540,11 @@ void board_motion_poll(uint64_t now_us)
   }
   observe(now_us, &st, host_alive, cmd_fresh, y32);
   write_record(now_us, &st, host_alive, cmd_fresh, y32);
+  /* The view for the lift permit is published AFTER the record of this pass is committed (the generation word of the record, version 2), from the same state: the latch it
+   * says is the word BOARD_MOTION_REC_FAULT_LATCHED of that record, and a reader of the view never sees a pass that the record does not show yet. */
+  lift_view.read_ok = (read_status == OAMR_STATUS_OK);
+  lift_view.latched = sup.fault_latched || sup.fr_pending;
+  lift_view.drive_fault = oamr_lift_drive_fault_evidence(st.inhibit, (uint32_t)st.drive_fault_code);
+  lift_view.at_us = now_us;
+  lift_view.seen = true;
 }
