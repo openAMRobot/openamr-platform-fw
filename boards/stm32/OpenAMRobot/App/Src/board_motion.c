@@ -148,14 +148,17 @@ static oamr_motion_tx_t ops_controlword_tx(void *ctx, uint32_t request, uint64_t
 static bool ops_send_zero_targets(void *ctx)
 {
   const oamr_wheel_speeds_t zero = {0.0f, 0.0f};
+  bool accepted;
 
   (void)ctx;
-  if (control.backend.ops->set_wheel_velocities(control.backend.ctx, &zero, current_us) == OAMR_STATUS_OK)
+  board_can1_mark_stop_zero(true); /* the frame that the backend sends now is the zero of a stop */
+  accepted = (control.backend.ops->set_wheel_velocities(control.backend.ctx, &zero, current_us) == OAMR_STATUS_OK);
+  board_can1_mark_stop_zero(false);
+  if (accepted)
   {
     zero_sent++;
-    return true;
   }
-  return false;
+  return accepted;
 }
 
 /* ---- configuration -------------------------------------------------------------------------------------------------------------------- */

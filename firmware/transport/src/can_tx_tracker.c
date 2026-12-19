@@ -6,7 +6,7 @@
 
 static bool is_stop_class(oamr_can_tx_class_t c)
 {
-    return c == OAMR_CAN_TX_CLASS_CONTROL || c == OAMR_CAN_TX_CLASS_ZERO;
+    return c == OAMR_CAN_TX_CLASS_CONTROL || c == OAMR_CAN_TX_CLASS_STOP_ZERO;
 }
 
 bool oamr_can_tx_init(oamr_can_tx_t *t, const oamr_can_tx_hw_t *hw, void *ctx, uint32_t reserve_target, uint32_t reserve_other)
@@ -38,7 +38,12 @@ oamr_can_tx_class_t oamr_can_tx_classify_canopen(uint32_t id, uint8_t dlc, const
         return zero ? OAMR_CAN_TX_CLASS_ZERO : OAMR_CAN_TX_CLASS_TARGET;
     }
     if (id == (0x600u + (uint32_t)node) && dlc == 8u && data[0] == 0x2Bu && data[1] == 0x40u && data[2] == 0x60u && data[3] == 0x00u) {
-        return OAMR_CAN_TX_CLASS_CONTROL; /* an expedited download of two bytes to 6040h:00 */
+        const uint16_t cw = (uint16_t)((uint16_t)data[4] | ((uint16_t)data[5] << 8));
+
+        if (cw == 0x0000u || cw == 0x0002u) {
+            return OAMR_CAN_TX_CLASS_CONTROL; /* an expedited download of two bytes to 6040h:00 that is a STOP: disable voltage or quick stop */
+        }
+        return OAMR_CAN_TX_CLASS_OTHER; /* the enable sequence (06h, 07h, 0Fh) and the fault reset (80h) are not stop commands: they get no stop priority */
     }
     return OAMR_CAN_TX_CLASS_OTHER;
 }
@@ -53,6 +58,35 @@ static void remember_done(oamr_can_tx_t *t, const oamr_can_tx_element_t *e, uint
     d->seq = e->seq;
     d->cls = e->cls;
     t->done_next++;
+}
+
+/* The outcome of one tracked element, accounted once. The controller clears TXBTO and TXBCF of a buffer when a new request is made for it (TXBAR), so the flags that are set for a tracked
+ * element are its own: but they are read BEFORE the buffer is reused (see oamr_can_tx_send_ex), never after the request that reuses it. */
+static void complete_element(oamr_can_tx_t *t, uint32_t i, bool occurred_flag, bool cancelled_flag, uint64_t now_us)
+{
+    oamr_can_tx_element_t *e = &t->element[i];
+
+    if (occurred_flag) {
+        t->transmitted++;
+        if (e->cancel_requested) {
+            t->cancel_lost_race++; /* TX won: the frame was on the wire (or arbitrated) before the cancellation took effect */
+        }
+        if (is_stop_class(e->cls)) {
+            remember_done(t, e, now_us);
+        }
+    } else if (cancelled_flag) {
+        if (e->cls == OAMR_CAN_TX_CLASS_TARGET) {
+            t->targets_cancelled++;
+        }
+    } else {
+        t->unknown_completions++; /* neither flag: no claim is made about the bus time */
+        if (is_stop_class(e->cls)) {
+            remember_done(t, e, 0u);
+        }
+    }
+    t->tracked &= ~(UINT32_C(1) << i);
+    e->cls = OAMR_CAN_TX_CLASS_NONE;
+    e->cancel_requested = false;
 }
 
 void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us)
@@ -70,32 +104,11 @@ void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us)
     cancelled = t->hw.cancelled(t->ctx);
     for (i = 0u; i < OAMR_CAN_TX_MAX_ELEMENTS; ++i) {
         const uint32_t bit = UINT32_C(1) << i;
-        oamr_can_tx_element_t *e = &t->element[i];
 
         if ((t->tracked & bit) == 0u || (pending & bit) != 0u) {
             continue; /* not tracked, or still waiting for the bus */
         }
-        if ((occurred & bit) != 0u) {
-            t->transmitted++;
-            if (e->cancel_requested) {
-                t->cancel_lost_race++; /* TX won: the frame was on the wire (or arbitrated) before the cancellation took effect */
-            }
-            if (is_stop_class(e->cls)) {
-                remember_done(t, e, now_us);
-            }
-        } else if ((cancelled & bit) != 0u) {
-            if (e->cls == OAMR_CAN_TX_CLASS_TARGET) {
-                t->targets_cancelled++;
-            }
-        } else {
-            t->unknown_completions++; /* neither flag: no claim is made about the bus time */
-            if (is_stop_class(e->cls)) {
-                remember_done(t, e, 0u);
-            }
-        }
-        t->tracked &= ~bit;
-        e->cls = OAMR_CAN_TX_CLASS_NONE;
-        e->cancel_requested = false;
+        complete_element(t, i, (occurred & bit) != 0u, (cancelled & bit) != 0u, now_us);
     }
 }
 
@@ -135,31 +148,63 @@ oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint3
     return oamr_can_tx_send_ex(t, frame, id, cls, now_us, NULL);
 }
 
+/* A waiting (requested, not finished) frame of one of the classes, or NULL. */
+static const oamr_can_tx_element_t *waiting_zero(const oamr_can_tx_t *t, bool accept_routine)
+{
+    const uint32_t pending = t->hw.pending(t->ctx);
+    uint32_t i;
+
+    for (i = 0u; i < OAMR_CAN_TX_MAX_ELEMENTS; ++i) {
+        const uint32_t bit = UINT32_C(1) << i;
+        const oamr_can_tx_element_t *e = &t->element[i];
+
+        if ((t->tracked & bit) != 0u && (pending & bit) != 0u && !e->cancel_requested &&
+            (e->cls == OAMR_CAN_TX_CLASS_STOP_ZERO || (accept_routine && e->cls == OAMR_CAN_TX_CLASS_ZERO))) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
 oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us, uint32_t *seq)
 {
     uint32_t free_level;
     uint32_t need = 1u;
     uint32_t index = 0u;
+    uint32_t pre_occurred;
+    uint32_t pre_cancelled;
+    uint32_t bit;
 
     if (seq != NULL) {
         *seq = 0u;
     }
-    if (t == NULL || frame == NULL || cls == OAMR_CAN_TX_CLASS_NONE || (unsigned)cls > (unsigned)OAMR_CAN_TX_CLASS_OTHER) {
+    if (t == NULL || frame == NULL || cls == OAMR_CAN_TX_CLASS_NONE || (unsigned)cls > (unsigned)OAMR_CAN_TX_CLASS_STOP_ZERO) {
         if (t != NULL) {
             t->errors++;
         }
         return OAMR_CAN_TX_ERROR;
     }
     oamr_can_tx_poll(t, now_us);
-    if (is_stop_class(cls)) {
-        if (oamr_can_tx_cancel_targets(t, now_us) != 0u) { /* the targets that are still queued are obsolete the moment the stop traffic starts */
-            oamr_can_tx_poll(t, now_us); /* account the cancelled elements before their buffer indexes are reused */
+    if (is_stop_class(cls) || cls == OAMR_CAN_TX_CLASS_ZERO) {
+        if (oamr_can_tx_cancel_targets(t, now_us) != 0u) { /* the targets that are still queued are obsolete the moment a stop, or a zero, is queued behind them */
+            oamr_can_tx_poll(t, now_us);                   /* account the cancelled elements before their buffer indexes are reused */
+        }
+    }
+    if (cls == OAMR_CAN_TX_CLASS_ZERO || cls == OAMR_CAN_TX_CLASS_STOP_ZERO) {
+        const oamr_can_tx_element_t *w = waiting_zero(t, cls == OAMR_CAN_TX_CLASS_ZERO);
+
+        if (w != NULL) {
+            t->coalesced++; /* a zero is waiting: it serves this one, no element is used */
+            if (seq != NULL) {
+                *seq = w->seq;
+            }
+            return OAMR_CAN_TX_COALESCED;
         }
     }
     free_level = t->hw.free_level(t->ctx);
     if (cls == OAMR_CAN_TX_CLASS_TARGET) {
         need = t->reserve_target + 1u;
-    } else if (cls == OAMR_CAN_TX_CLASS_OTHER) {
+    } else if (cls == OAMR_CAN_TX_CLASS_OTHER || cls == OAMR_CAN_TX_CLASS_ZERO) {
         need = t->reserve_other + 1u;
     }
     if (free_level < need) {
@@ -170,9 +215,17 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
         t->refused_reserved++;
         return OAMR_CAN_TX_REFUSED_RESERVED;
     }
+    pre_occurred = t->hw.occurred(t->ctx); /* the completion flags as they are the moment before the controller may reuse a buffer */
+    pre_cancelled = t->hw.cancelled(t->ctx);
     if (!t->hw.add(t->ctx, frame, &index) || index >= OAMR_CAN_TX_MAX_ELEMENTS) {
         t->errors++;
         return OAMR_CAN_TX_ERROR;
+    }
+    bit = UINT32_C(1) << index;
+    if ((t->tracked & bit) != 0u) {
+        /* The element that used this buffer finished after the last poll and the controller has reused the buffer already: its outcome is accounted now, from the flags as they were before the reuse. */
+        complete_element(t, index, (pre_occurred & bit) != 0u, (pre_cancelled & bit) != 0u, now_us);
+        t->retired_before_reuse++;
     }
     t->element[index].cls = cls;
     t->element[index].id = id;
@@ -183,7 +236,7 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
         t->next_seq = 1u;
     }
     t->element[index].seq = t->next_seq;
-    t->tracked |= UINT32_C(1) << index;
+    t->tracked |= bit;
     t->sent[cls]++;
     if (seq != NULL) {
         *seq = t->next_seq;

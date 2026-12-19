@@ -1166,6 +1166,32 @@ static const char *debug_halt_statements(const char *text, int debug_build)
     return buffer;
 }
 
+/* The receive FIFOs of FDCAN stay in blocking mode (finding H6, dormant defect): the overwrite branch of the receive path wrapped its index wrongly and has no test, so nothing may enable the mode. */
+static void test_the_receive_fifos_stay_in_blocking_mode(void)
+{
+    static const char *const files[] = {"Core/Src/main.c", "App/Src/board_can.c", "App/Src/board_can2.c", "App/Src/board_fdcan_rx.c"};
+    unsigned int i;
+    char *rx = read_board_file("App/Src/board_fdcan_rx.c");
+
+    for (i = 0u; i < sizeof files / sizeof files[0]; i++) {
+        char *text = read_board_file(files[i]);
+
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "HAL_FDCAN_ConfigRxFifoOverwrite") == NULL); /* the only call that selects the overwrite mode */
+            CHECK(strstr(text, "RXF0C =") == NULL && strstr(text, "RXF0C |=") == NULL && strstr(text, "RXF1C =") == NULL && strstr(text, "RXF1C |=") == NULL); /* nor a register write */
+            CHECK(strstr(text, "FDCAN_RX_FIFO_OVERWRITE") == NULL || strcmp(files[i], "App/Src/board_fdcan_rx.c") == 0); /* the name appears only in the dormant test of the receive path */
+        }
+        free(text);
+    }
+    CHECK(rx != NULL);
+    if (rx != NULL) {
+        CHECK(strstr(rx, "(get_index + 1U) & (") == NULL); /* the HAL's wrap with "& size" is not used */
+        CHECK(strstr(rx, "% ((hfdcan->Instance->RXF0C & FDCAN_RXF0C_F0S) >> FDCAN_RXF0C_F0S_Pos)") != NULL);
+    }
+    free(rx);
+}
+
 static void test_iwdg_debug_halt_policy_depends_on_the_build_type(void)
 {
     char *wd = read_board_file("App/Src/board_watchdog.c");
@@ -1229,6 +1255,7 @@ int main(void)
     RUN(test_early_power_wait_is_bounded);
     RUN(test_stdio_has_no_absent_hook_path);
     RUN(test_iwdg_debug_halt_policy_depends_on_the_build_type);
+    RUN(test_the_receive_fifos_stay_in_blocking_mode);
     free(ioc_text);
     free(main_text);
     return TEST_END();

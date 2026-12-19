@@ -35,9 +35,16 @@ and **ahead** of the quick-stop controlword, and a FIFO full of such frames refu
 A frame that is already on the wire cannot be recalled.
 
 **What the firmware does now** (`firmware/transport/src/can_tx_tracker.c` on the registers of FDCAN1, `App/Src/board_can.c`):
-- every frame has a **class**: TARGET (a non-zero velocity RPDO 0x300 + node), ZERO (an all-zero velocity RPDO), CONTROL (the controlword SDO to 6040h) or OTHER (SDO reads and writes, NMT);
-- **room is reserved**: a TARGET is accepted only while **more than 2** of the 4 elements are free (at most 2 targets outstanding), an OTHER frame only while **more than 1** is free, CONTROL and ZERO may take the last
-  element (`OAMR_CAN1_TX_RESERVE_TARGET`, `_OTHER` in `oamr_drive_config.h`). A refusal is counted (`refused_reserved`, `refused_full`), never hidden;
+- every frame has a **class**: TARGET (a non-zero velocity RPDO 0x300 + node), ZERO (the ROUTINE all-zero velocity RPDO of a disabled drive), STOP_ZERO (the zero RPDO that the supervisor sends as part of a stop: the caller says so,
+  the classifier cannot tell it from the routine one), CONTROL (a **stop** controlword: the SDO download of 6040h with 0x0000, disable voltage, or 0x0002, quick stop) or OTHER (SDO reads and writes, NMT, and the enable-sequence
+  and fault-reset controlwords 0x06, 0x07, 0x0F, 0x80, which are not stop commands);
+- **room is reserved for actual stop commands** (round 3, 19 Dec: until then every 6040h write and every zero RPDO, the routine cyclic zeros included, had stop priority, and the host test filled all four elements with zeros): a TARGET is
+  accepted only while **more than 2** of the 4 elements are free (at most 2 targets outstanding), an OTHER frame and a routine ZERO only while **more than 1** is free; **only CONTROL and STOP_ZERO may take the last element**
+  (`OAMR_CAN1_TX_RESERVE_TARGET`, `_OTHER` in `oamr_drive_config.h`). A routine zero that finds a zero frame waiting is **coalesced** into it (`coalesced`, no element used, it gets that frame's identity), a STOP_ZERO only into a
+  waiting STOP_ZERO, so that cyclic zeros can never fill the FIFO: with nothing but routine traffic in it, an element is always left for a stop controlword (the host test runs 2000 random steps and checks it). A refusal is counted
+  (`refused_reserved`, `refused_full`), never hidden;
+- every accepted request has an **identity** (a sequence number); the transmission is credited to **that request** (`oamr_can_tx_outcome`), never to a later frame of the same class, and a request whose element the controller reuses
+  before the tracker polled it is accounted at that moment from the flags as they were before the reuse (`retired_before_reuse`; the controller clears TXBTO and TXBCF of a buffer when it takes a new request for it);
 - the **buffer index** of every accepted element is kept (the mask that the HAL reports for the latest request), and the controller's registers say what became of it: `TXBRP` pending, `TXBTO` transmitted, `TXBCF` cancelled;
 - **cancel obsolete targets**: before a CONTROL or ZERO frame is queued, and every pass in which the supervisor has withdrawn the permit, the cancellation (`TXBCR` through `HAL_FDCAN_AbortTxRequest`) of every pending TARGET is requested.
   A cancel on an element that is not yet on the wire finishes (`targets_cancelled`); a cancel that **loses to the bus** (the frame was already in transmission) is seen as a transmission and counted (`cancel_lost_race`): that is the

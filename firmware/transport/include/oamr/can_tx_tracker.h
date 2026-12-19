@@ -17,9 +17,13 @@ extern "C" {
  * ENQUEUE, not the delivery; a full FIFO refuses the first stop frame. A frame that is already on the wire cannot be recalled.
  *
  * What this module does, on top of the controller's registers (TXBRP request pending, TXBTO transmission occurred, TXBCF cancellation finished, TXBCR cancel):
- *   - every frame is of a CLASS: TARGET (a non-zero velocity RPDO), ZERO (an all-zero velocity RPDO), CONTROL (the controlword SDO 6040h) or OTHER;
- *   - ROOM is reserved for the stop traffic: a TARGET is accepted only while more than reserve_target elements are free, an OTHER frame only while more than reserve_other
- *     are free; CONTROL and ZERO may use the last element. A refusal is counted (reserved or full) and returned, never hidden;
+ *   - every frame is of a CLASS: TARGET (a non-zero velocity RPDO), ZERO (a ROUTINE all-zero velocity RPDO: the cyclic zero of a disabled drive), STOP_ZERO (the zero RPDO of a stop,
+ *     marked by the caller), CONTROL (a STOP controlword: 6040h written with 0x0000, disable voltage, or 0x0002, quick stop) or OTHER (everything else, the enable sequence and the
+ *     fault reset controlwords included);
+ *   - ROOM is reserved for ACTUAL stop commands (independent firmware audit, 19 Dec spot-check, finding H2): a TARGET is accepted only while more than reserve_target elements are
+ *     free; an OTHER frame and a routine ZERO only while more than reserve_other are free; only CONTROL and STOP_ZERO may use the last element. A routine zero that finds a zero
+ *     frame already waiting is COALESCED into it (counted, no element used), so that cyclic zeros can never fill the FIFO; a STOP_ZERO is coalesced only into a waiting STOP_ZERO.
+ *     A refusal is counted (reserved or full) and returned, never hidden;
  *   - the elements of pending TARGETs are tracked by their buffer index; oamr_can_tx_cancel_targets() requests the cancellation of every pending TARGET (the obsolete
  *     targets of a motion that was just inhibited). It is called before a CONTROL or ZERO frame is queued, and by the board whenever the supervisor withdraws the permit;
  *   - the outcome of each tracked element is read from the controller: transmitted (TXBTO), cancelled (TXBCF), or - for a cancel that lost the race to the bus - transmitted
@@ -31,16 +35,18 @@ extern "C" {
 typedef enum {
     OAMR_CAN_TX_CLASS_NONE = 0,
     OAMR_CAN_TX_CLASS_TARGET,  /* a velocity RPDO with a non-zero target */
-    OAMR_CAN_TX_CLASS_ZERO,    /* a velocity RPDO with all targets zero */
-    OAMR_CAN_TX_CLASS_CONTROL, /* the controlword SDO (6040h) */
-    OAMR_CAN_TX_CLASS_OTHER
+    OAMR_CAN_TX_CLASS_ZERO,    /* a velocity RPDO with all targets zero: the ROUTINE zero (the classifier gives this; the caller marks the zero of a stop as STOP_ZERO) */
+    OAMR_CAN_TX_CLASS_CONTROL, /* a STOP controlword: the SDO download of 6040h with 0x0000 (disable voltage) or 0x0002 (quick stop) */
+    OAMR_CAN_TX_CLASS_OTHER,
+    OAMR_CAN_TX_CLASS_STOP_ZERO /* the zero velocity RPDO that the supervisor sends as part of a stop */
 } oamr_can_tx_class_t;
 
 typedef enum {
     OAMR_CAN_TX_SENT = 0,
-    OAMR_CAN_TX_REFUSED_RESERVED, /* a TARGET or OTHER frame while the reserved elements are all that is free */
+    OAMR_CAN_TX_REFUSED_RESERVED, /* a TARGET, OTHER or routine ZERO frame while the reserved elements are all that is free */
     OAMR_CAN_TX_REFUSED_FULL,     /* no element free (after the obsolete targets were cancelled) */
-    OAMR_CAN_TX_ERROR
+    OAMR_CAN_TX_ERROR,
+    OAMR_CAN_TX_COALESCED /* a zero frame that is already waiting serves this one: nothing was queued, *seq is the identity of the waiting frame */
 } oamr_can_tx_result_t;
 
 #define OAMR_CAN_TX_MAX_ELEMENTS 32u
@@ -89,7 +95,9 @@ typedef struct {
     uint32_t done_next;
     uint32_t next_seq; /* the identity of the next accepted request (never 0) */
     /* counters */
-    uint32_t sent[5];                 /* by class */
+    uint32_t sent[6];                 /* by class */
+    uint32_t coalesced;               /* zero frames that a waiting zero frame served */
+    uint32_t retired_before_reuse;    /* elements whose completion was accounted at the moment the controller reused their buffer */
     uint32_t refused_reserved;        /* TARGET and OTHER refused to keep the room for the stop */
     uint32_t refused_full;            /* a stop-class frame that found no free element */
     uint32_t errors;

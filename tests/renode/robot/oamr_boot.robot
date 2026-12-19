@@ -166,6 +166,7 @@ ${CAN_STATS_SIZE}       52
 # board_can_tx_record (App/Inc/board_can.h, finding H2): byte offsets of the words.
 &{CAN_TX_AT}            sent_target=0    sent_zero=4    sent_control=8    sent_other=12    refused_reserved=16    refused_full=20    errors=24    cancel_requests=28
 ...                     targets_cancelled=32    cancel_lost_race=36    transmitted=40    unknown_completions=44    reserve_target=48    reserve_other=52
+...                     sent_stop_zero=72    coalesced=76    retired_before_reuse=80
 &{CAN_AT}               started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
 ...                     bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44    rx_malformed=48
 # board_drive_state_t and board_drive_fault_t (board_drive.h).
@@ -1041,6 +1042,8 @@ A Stop Stays A Stop
     END
     ${tx_cancel_lost}=    Can Tx Record    cancel_lost_race
     Should Be Equal As Integers    ${tx_cancel_lost}    0    a velocity target went out although its cancellation had been requested
+    ${tx_refused_full}=    Can Tx Record    refused_full
+    Should Be Equal As Integers    ${tx_refused_full}    0    a stop frame found no element in the transmit FIFO
     ${nonzero}=    Zlac Value    RpdoNonZeroFrames
     ${writes}=    Zlac Value    ControlwordWrites
     ${accepted}=    Motion Record    enables_accepted
@@ -2313,10 +2316,13 @@ The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets
     Can Tx Record Should Be    reserve_target    2
     Can Tx Record Should Be    reserve_other    1
     ${zero}=    Can Tx Record    sent_zero
+    ${stop_zero}=    Can Tx Record    sent_stop_zero
     ${control}=    Can Tx Record    sent_control
     ${other}=    Can Tx Record    sent_other
-    ${sent}=    Evaluate    ${targets} + ${zero} + ${control} + ${other}
+    ${coalesced}=    Can Tx Record    coalesced
+    ${sent}=    Evaluate    ${targets} + ${zero} + ${stop_zero} + ${control} + ${other}
     ${done}=    Can Tx Record    transmitted
+    Log To Console    transmit tracker in two seconds: ${targets} targets, ${zero} routine zeros (${coalesced} coalesced), ${stop_zero} stop zeros, ${control} stop controlwords, ${other} others, ${done} seen transmitted
     Should Be True    ${done} >= ${sent} - 4    the tracker saw only ${done} of ${sent} frames transmitted
 
 A Latched Drive Fault Is Reset Only By Its Own Request
@@ -2706,7 +2712,8 @@ The Session Is Created In Parts With The Loop Serviced Between Them
     Should Be Equal As Integers    ${{ ${support} + ${entities} }}    ${total}    the two parts are the whole creation
     Should Be True    ${support} < ${timeout_us}    the session took longer than the entity timeout of the library
     Should Be True    ${total} < 5000000    the creation took ${total} us
-    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation (the watchdog window is about 100 ms)
+    # The design budget of a stall of the main loop is 45 ms (h723-phase1-baseline, the run watchdog of 95.2 ms at the fastest LSI less the margin). The first CI runs measured 5 to 18 ms with an agent that answers and one loaded runner 22 ms: 45 ms is kept with that margin.
+    Should Be True    ${gap} < 45000    the main loop was not serviced for ${gap} us during the creation (the design budget of a stall is 45 ms)
 
 A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
     [Documentation]    The agent is stopped (SIGSTOP to its process group) while the client waits for it in the middle of the creation of the entities (a stage after the session). The wait for that one entity ends at the
@@ -2748,7 +2755,7 @@ A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
     Uros Record Should Be    state    1
     Should Be True    ${total} >= ${timeout_us} * 0.9    the creation ended after ${total} us, before the entity timeout
     Should Be True    ${total} <= ${timeout_us} + 3000000    the creation took ${total} us: more than one entity timeout and the stages before it
-    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation
+    Should Be True    ${gap} < 45000    the main loop was not serviced for ${gap} us during the creation (the design budget of a stall is 45 ms)
     ${tick_after}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
     Should Be True    ${tick_after} > ${tick_before} + 3000    the controller was reset or the loop stopped (uwTick ${tick_before} to ${tick_after})
     Motion Record Should Be    sup_state    ${SUP_DISABLED}

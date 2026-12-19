@@ -37,9 +37,13 @@ typedef struct {
     unsigned n_wire;
     unsigned cancel_ignored_in_flight;
     bool refuse_add;
+    bool finish_on_free; /* the bus finishes the oldest frame between the tracker's poll and its add (the controller is faster than the main loop) */
 } hw_t;
 
 static hw_t hw;
+
+static bool bus_start(void);
+static void bus_finish(void);
 
 static void reclaim(void)
 {
@@ -55,6 +59,12 @@ static uint32_t m_free(void *c)
     uint32_t i;
 
     (void)c;
+    if (hw.finish_on_free) {
+        hw.finish_on_free = false;
+        if (bus_start()) {
+            bus_finish();
+        }
+    }
     reclaim();
     for (i = 0u; i < DEPTH; ++i) {
         n += hw.slot[i].used ? 0u : 1u;
@@ -230,6 +240,14 @@ static oamr_can_tx_result_t send(frame_t f, uint64_t now)
     return oamr_can_tx_send(&tx, &f, f.id, cls, now);
 }
 
+/* The zero velocity frame of a STOP: the caller says so (the classifier cannot tell it from the routine zero of a disabled drive). */
+static oamr_can_tx_result_t send_stop_zero(uint64_t now)
+{
+    frame_t f = zero_frame();
+
+    return oamr_can_tx_send(&tx, &f, f.id, OAMR_CAN_TX_CLASS_STOP_ZERO, now);
+}
+
 static void test_the_classes_of_the_drive_frames(void)
 {
     frame_t f;
@@ -266,7 +284,7 @@ static void test_an_old_target_in_the_fifo_does_not_go_out_after_the_stop_decisi
     CHECK(bus_start()); /* target 1 is on the wire (the bus is slow: a missing acknowledgement, arbitration lost) */
     /* the stop decision: the supervisor sends the quick-stop controlword and the zero targets */
     CHECK(send(cw_frame(2u), 1100u) == OAMR_CAN_TX_SENT);
-    CHECK(send(zero_frame(), 1110u) == OAMR_CAN_TX_SENT);
+    CHECK(send_stop_zero(1110u) == OAMR_CAN_TX_SENT);
     CHECK(tx.cancel_requests == 2u);        /* both queued targets were asked to cancel */
     CHECK(hw.cancel_ignored_in_flight == 1u); /* the one on the wire could not be recalled */
     bus_finish();                             /* target 1 completes: it wins the race */
@@ -324,7 +342,7 @@ static void test_a_full_queue_that_cannot_be_cancelled_refuses_the_stop_and_the_
     CHECK(send(sdo_read(2u), 110u) == OAMR_CAN_TX_SENT);
     CHECK(send(sdo_read(3u), 120u) == OAMR_CAN_TX_SENT);
     CHECK(send(sdo_read(4u), 130u) == OAMR_CAN_TX_SENT);
-    CHECK(send(zero_frame(), 200u) == OAMR_CAN_TX_REFUSED_FULL); /* nothing to cancel: refused, and counted, never hidden */
+    CHECK(send_stop_zero(200u) == OAMR_CAN_TX_REFUSED_FULL); /* nothing to cancel: refused, and counted, never hidden */
     CHECK(send(cw_frame(2u), 210u) == OAMR_CAN_TX_REFUSED_FULL);
     CHECK(tx.refused_full == 2u);
     CHECK(bus_start());
@@ -353,11 +371,13 @@ static void test_a_cancel_that_wins_and_a_cancel_that_loses_are_both_counted(voi
 static void test_zero_targets_and_the_controller_refusing_are_handled(void)
 {
     setup(2u, 1u);
-    CHECK(send(zero_frame(), 100u) == OAMR_CAN_TX_SENT); /* the zero velocity frame is a stop-class frame: never held back for the targets' room */
-    CHECK(send(zero_frame(), 110u) == OAMR_CAN_TX_SENT);
-    CHECK(send(zero_frame(), 120u) == OAMR_CAN_TX_SENT);
-    CHECK(send(zero_frame(), 130u) == OAMR_CAN_TX_SENT);
-    CHECK(send(zero_frame(), 140u) == OAMR_CAN_TX_REFUSED_FULL);
+    /* The STOP frames may use the last element: four stop controlwords fill the FIFO, the fifth is refused as full. (Until 19 Dec every zero frame, the routine cyclic ones included, had this
+     * priority and this test filled the four elements with zeros: a stop controlword could find no element.) */
+    CHECK(send(cw_frame(2u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(cw_frame(0u), 110u) == OAMR_CAN_TX_SENT);
+    CHECK(send(cw_frame(0u), 120u) == OAMR_CAN_TX_SENT);
+    CHECK(send(cw_frame(0u), 130u) == OAMR_CAN_TX_SENT);
+    CHECK(send(cw_frame(0u), 140u) == OAMR_CAN_TX_REFUSED_FULL);
     while (bus_start()) {
         bus_finish();
     }
@@ -381,7 +401,11 @@ static void test_a_request_has_an_identity_and_a_later_frame_is_never_credited_t
     uint64_t t = 99u;
 
     setup(2u, 1u);
-    CHECK(send_ex(zero_frame(), 100u, &a) == OAMR_CAN_TX_SENT && a != 0u);
+    {
+        frame_t z = zero_frame();
+
+        CHECK(oamr_can_tx_send_ex(&tx, &z, z.id, OAMR_CAN_TX_CLASS_STOP_ZERO, 100u, &a) == OAMR_CAN_TX_SENT && a != 0u);
+    }
     CHECK(send_ex(cw_frame(2u), 100u, &b) == OAMR_CAN_TX_SENT && b != 0u && b != a); /* the same time: the time is no identity */
     CHECK(oamr_can_tx_outcome(&tx, a, &t) == OAMR_CAN_TX_OUTCOME_PENDING && t == 0u);
     CHECK(oamr_can_tx_outcome(&tx, b, &t) == OAMR_CAN_TX_OUTCOME_PENDING);
@@ -426,8 +450,152 @@ static void test_a_refused_frame_has_no_identity_and_old_evidence_is_gone_not_in
     CHECK(oamr_can_tx_outcome(&tx, s, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED);
 }
 
+static void test_routine_zeros_are_coalesced_and_never_take_the_last_element(void)
+{
+    uint32_t first = 0u;
+    uint32_t again = 0u;
+    unsigned i;
+
+    setup(2u, 1u);
+    CHECK(send_ex(zero_frame(), 100u, &first) == OAMR_CAN_TX_SENT && first != 0u);
+    for (i = 0u; i < 20u; ++i) { /* 20 cyclic zeros while the bus is slow */
+        CHECK(send_ex(zero_frame(), 110u + i, &again) == OAMR_CAN_TX_COALESCED && again == first);
+    }
+    CHECK(tx.coalesced == 20u && tx.sent[OAMR_CAN_TX_CLASS_ZERO] == 1u && m_free(NULL) == 3u); /* one element, however many zeros */
+    CHECK(send(sdo_read(1u), 200u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(2u), 205u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(3u), 210u) == OAMR_CAN_TX_REFUSED_RESERVED); /* one element is left and it is the stop's */
+    CHECK(send(target_frame(1u), 220u) == OAMR_CAN_TX_REFUSED_RESERVED);
+    CHECK(send(cw_frame(2u), 230u) == OAMR_CAN_TX_SENT); /* the stop controlword has its element */
+    CHECK(m_free(NULL) == 0u && tx.refused_full == 0u);
+    while (bus_start()) {
+        bus_finish();
+    }
+    oamr_can_tx_poll(&tx, 900u);
+    CHECK(send(zero_frame(), 1000u) == OAMR_CAN_TX_SENT); /* the zero that was waiting is gone: the next one is queued again */
+}
+
+static void test_a_stop_controlword_has_an_element_whatever_the_routine_traffic_is(void)
+{
+    unsigned seed = 12345u;
+    unsigned step;
+
+    setup(2u, 1u);
+    for (step = 0u; step < 2000u; ++step) {
+        uint32_t i;
+        bool stop_waiting = false;
+        const uint64_t now = 1000u + step;
+
+        seed = seed * 1103515245u + 12345u;
+        switch ((seed >> 16) % 7u) {
+        case 0:
+            (void)send(zero_frame(), now);
+            break;
+        case 1:
+            (void)send(target_frame((uint8_t)(1u + (seed >> 24) % 200u)), now);
+            break;
+        case 2:
+            (void)send(sdo_read((uint8_t)(seed >> 24)), now);
+            break;
+        case 3:
+            (void)send(cw_frame(0x0Fu), now); /* an enable controlword is not a stop */
+            break;
+        case 4:
+            (void)send(cw_frame(0x80u), now); /* nor is the fault reset */
+            break;
+        default:
+            if (bus_start()) {
+                bus_finish();
+            }
+            oamr_can_tx_poll(&tx, now);
+            break;
+        }
+        for (i = 0u; i < OAMR_CAN_TX_MAX_ELEMENTS; ++i) {
+            if ((tx.tracked & (UINT32_C(1) << i)) != 0u && (tx.element[i].cls == OAMR_CAN_TX_CLASS_CONTROL || tx.element[i].cls == OAMR_CAN_TX_CLASS_STOP_ZERO)) {
+                stop_waiting = true;
+            }
+        }
+        if (!stop_waiting) {
+            CHECK(m_free(NULL) >= 1u); /* with nothing but routine traffic in the FIFO, an element is always left for the stop */
+        }
+    }
+    CHECK(send(cw_frame(2u), 9000u) == OAMR_CAN_TX_SENT);
+}
+
+static void test_only_stop_commands_get_stop_priority(void)
+{
+    frame_t f;
+
+    f = cw_frame(0x00u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_CONTROL); /* disable voltage */
+    f = cw_frame(0x02u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_CONTROL); /* quick stop */
+    f = cw_frame(0x06u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* shutdown */
+    f = cw_frame(0x07u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* switch on */
+    f = cw_frame(0x0Fu);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* enable operation */
+    f = cw_frame(0x80u);
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* fault reset */
+    setup(2u, 1u);
+    CHECK(send(sdo_read(1u), 100u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(2u), 105u) == OAMR_CAN_TX_SENT);
+    CHECK(send(sdo_read(3u), 110u) == OAMR_CAN_TX_SENT);
+    CHECK(send(cw_frame(0x0Fu), 120u) == OAMR_CAN_TX_REFUSED_RESERVED); /* the enable sequence waits for room like any other frame */
+    CHECK(send(cw_frame(0x80u), 130u) == OAMR_CAN_TX_REFUSED_RESERVED);
+    CHECK(send(cw_frame(0x00u), 140u) == OAMR_CAN_TX_SENT);             /* a stop does not */
+}
+
+static void test_a_stop_zero_is_served_only_by_a_waiting_stop_zero(void)
+{
+    uint32_t a = 0u;
+    uint32_t b = 0u;
+    uint32_t c = 0u;
+    frame_t z = zero_frame();
+
+    setup(2u, 1u);
+    CHECK(send_ex(zero_frame(), 100u, &a) == OAMR_CAN_TX_SENT);                    /* a routine zero is waiting */
+    CHECK(oamr_can_tx_send_ex(&tx, &z, z.id, OAMR_CAN_TX_CLASS_STOP_ZERO, 110u, &b) == OAMR_CAN_TX_SENT && b != a); /* the zero of a stop is its own element */
+    CHECK(oamr_can_tx_send_ex(&tx, &z, z.id, OAMR_CAN_TX_CLASS_STOP_ZERO, 120u, &c) == OAMR_CAN_TX_COALESCED && c == b);
+    CHECK(send_ex(zero_frame(), 130u, &c) == OAMR_CAN_TX_COALESCED); /* a routine zero is served by either */
+    CHECK(tx.sent[OAMR_CAN_TX_CLASS_STOP_ZERO] == 1u && tx.sent[OAMR_CAN_TX_CLASS_ZERO] == 1u && tx.coalesced == 2u);
+}
+
+static void test_the_completion_of_a_frame_is_accounted_when_the_controller_reuses_its_buffer(void)
+{
+    uint32_t old_seq = 0u;
+    uint32_t new_seq = 0u;
+    uint32_t s = 0u;
+    uint64_t t = 0u;
+    unsigned i;
+
+    setup(0u, 0u);
+    CHECK(send_ex(cw_frame(0u), 100u, &old_seq) == OAMR_CAN_TX_SENT);
+    for (i = 0u; i < 3u; ++i) {
+        CHECK(send_ex(cw_frame(0u), 110u + i, &s) == OAMR_CAN_TX_SENT);
+    }
+    CHECK(m_free(NULL) == 0u);
+    /* The oldest frame goes out after the poll of the tracker and before its request for a new element: the controller reuses that buffer at once. */
+    hw.finish_on_free = true;
+    CHECK(send_ex(cw_frame(2u), 500u, &new_seq) == OAMR_CAN_TX_SENT);
+    CHECK(tx.retired_before_reuse == 1u && tx.transmitted == 1u);
+    CHECK(oamr_can_tx_outcome(&tx, old_seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 500u); /* the old request kept its outcome ... */
+    CHECK(oamr_can_tx_outcome(&tx, new_seq, &t) == OAMR_CAN_TX_OUTCOME_PENDING && t == 0u);        /* ... and the new one is not credited with it */
+    while (bus_start()) {
+        bus_finish();
+    }
+    oamr_can_tx_poll(&tx, 900u);
+    CHECK(oamr_can_tx_outcome(&tx, new_seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 900u && tx.unknown_completions == 0u);
+}
+
 int main(void)
 {
+    RUN(test_routine_zeros_are_coalesced_and_never_take_the_last_element);
+    RUN(test_a_stop_controlword_has_an_element_whatever_the_routine_traffic_is);
+    RUN(test_only_stop_commands_get_stop_priority);
+    RUN(test_a_stop_zero_is_served_only_by_a_waiting_stop_zero);
+    RUN(test_the_completion_of_a_frame_is_accounted_when_the_controller_reuses_its_buffer);
     RUN(test_a_request_has_an_identity_and_a_later_frame_is_never_credited_to_it);
     RUN(test_a_refused_frame_has_no_identity_and_old_evidence_is_gone_not_invented);
     RUN(test_the_classes_of_the_drive_frames);
