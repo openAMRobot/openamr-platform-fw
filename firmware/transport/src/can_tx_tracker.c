@@ -50,6 +50,7 @@ static void remember_done(oamr_can_tx_t *t, const oamr_can_tx_element_t *e, uint
     d->request_us = e->request_us;
     d->bus_us = bus_us;
     d->id = e->id;
+    d->seq = e->seq;
     d->cls = e->cls;
     t->done_next++;
 }
@@ -131,10 +132,18 @@ uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
 
 oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us)
 {
+    return oamr_can_tx_send_ex(t, frame, id, cls, now_us, NULL);
+}
+
+oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us, uint32_t *seq)
+{
     uint32_t free_level;
     uint32_t need = 1u;
     uint32_t index = 0u;
 
+    if (seq != NULL) {
+        *seq = 0u;
+    }
     if (t == NULL || frame == NULL || cls == OAMR_CAN_TX_CLASS_NONE || (unsigned)cls > (unsigned)OAMR_CAN_TX_CLASS_OTHER) {
         if (t != NULL) {
             t->errors++;
@@ -169,9 +178,48 @@ oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint3
     t->element[index].id = id;
     t->element[index].request_us = now_us;
     t->element[index].cancel_requested = false;
+    t->next_seq++;
+    if (t->next_seq == 0u) {
+        t->next_seq = 1u;
+    }
+    t->element[index].seq = t->next_seq;
     t->tracked |= UINT32_C(1) << index;
     t->sent[cls]++;
+    if (seq != NULL) {
+        *seq = t->next_seq;
+    }
     return OAMR_CAN_TX_SENT;
+}
+
+oamr_can_tx_outcome_t oamr_can_tx_outcome(const oamr_can_tx_t *t, uint32_t seq, uint64_t *bus_us)
+{
+    uint32_t i;
+
+    if (bus_us != NULL) {
+        *bus_us = 0u;
+    }
+    if (t == NULL || seq == 0u) {
+        return OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED;
+    }
+    for (i = 0u; i < OAMR_CAN_TX_MAX_ELEMENTS; ++i) {
+        if ((t->tracked & (UINT32_C(1) << i)) != 0u && t->element[i].seq == seq) {
+            return OAMR_CAN_TX_OUTCOME_PENDING;
+        }
+    }
+    for (i = 0u; i < OAMR_CAN_TX_DONE_RING; ++i) {
+        const oamr_can_tx_done_t *d = &t->done[i];
+
+        if (d->cls != OAMR_CAN_TX_CLASS_NONE && d->seq == seq) {
+            if (d->bus_us != 0u) {
+                if (bus_us != NULL) {
+                    *bus_us = d->bus_us;
+                }
+                return OAMR_CAN_TX_OUTCOME_TRANSMITTED;
+            }
+            return OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED;
+        }
+    }
+    return (seq > t->next_seq) ? OAMR_CAN_TX_OUTCOME_PENDING : OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED; /* never issued yet, or finished and no longer kept: the evidence is gone */
 }
 
 uint64_t oamr_can_tx_first_bus_time_since(const oamr_can_tx_t *t, uint64_t request_us)

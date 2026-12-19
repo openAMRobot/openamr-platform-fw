@@ -72,13 +72,24 @@ extern volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
 
 /* Request the cancellation of the velocity targets that are still queued (the permit was withdrawn). Main loop only. */
 void board_can1_cancel_obsolete_targets(void);
-/* The bus time (a main-loop poll) of the first stop-class frame requested at or after request_us (the supervisor's first_frame_us), 0 when not known yet. */
+/* The bus time (a main-loop poll) of the first stop-class frame requested at or after request_us (the supervisor's first_frame_us), 0 when not known yet. Not an identity of a request: kept for the
+ * record of the tracker only; the supervisor follows its controlword by the identity that board_can1_send_ex() returns. */
 uint64_t board_can1_bus_time_of(uint64_t request_us);
+
+/* What became of the request seq (the identity board_can1_send_ex returned): the tracker is polled first. bus_us is the poll that saw THAT request transmitted (an upper bound). */
+typedef enum {
+  BOARD_CAN1_TX_PENDING = 0,
+  BOARD_CAN1_TX_DONE = 1,
+  BOARD_CAN1_TX_LOST = 2
+} board_can1_tx_t;
+board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us);
 
 /* Configure the acceptance filter, enable the receive interrupt, start the controller. false on a HAL error. */
 bool board_can1_start(void);
 
 bool board_can1_send(void *ctx, const oamr_co_frame_t *frame);
+/* The same, and the accepted frame gets an identity (*seq, never 0; 0 when it was not accepted). */
+bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq);
 bool board_can1_tx_ready(void *ctx);
 
 /* Oldest queued frame and its receive time; false when the queue is empty. Main loop only. */

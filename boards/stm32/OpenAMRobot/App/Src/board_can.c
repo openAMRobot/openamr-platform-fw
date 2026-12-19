@@ -263,11 +263,44 @@ bool board_can1_tx_ready(void *ctx)
 
 bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
 {
+  (void)ctx;
+  return board_can1_send_ex(frame, NULL);
+}
+
+board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us)
+{
+  uint64_t now_us = 0U;
+  uint64_t t = 0U;
+  oamr_can_tx_outcome_t outcome;
+
+  if (can1_stats.started == 0U)
+  {
+    return BOARD_CAN1_TX_LOST;
+  }
+  (void)board_clock_now_us(&now_us);
+  oamr_can_tx_poll(&can1_tx, now_us);
+  outcome = oamr_can_tx_outcome(&can1_tx, seq, &t);
+  if (outcome == OAMR_CAN_TX_OUTCOME_TRANSMITTED)
+  {
+    if (bus_us != NULL)
+    {
+      *bus_us = t;
+    }
+    return BOARD_CAN1_TX_DONE;
+  }
+  return (outcome == OAMR_CAN_TX_OUTCOME_PENDING) ? BOARD_CAN1_TX_PENDING : BOARD_CAN1_TX_LOST;
+}
+
+bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq)
+{
   uint64_t now_us = 0U;
   oamr_can_tx_class_t cls;
   oamr_can_tx_result_t result;
 
-  (void)ctx;
+  if (seq != NULL)
+  {
+    *seq = 0U;
+  }
   if (can1_stats.started == 0U || frame == NULL || frame->extended || frame->dlc > 8U)
   {
     can1_stats.tx_error++;
@@ -275,7 +308,7 @@ bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
   }
   (void)board_clock_now_us(&now_us);
   cls = oamr_can_tx_classify_canopen(frame->id, frame->dlc, frame->data, OAMR_ZLAC_NODE_ID);
-  result = oamr_can_tx_send(&can1_tx, frame, frame->id, cls, now_us); /* a stop-class frame first cancels the targets that are still queued */
+  result = oamr_can_tx_send_ex(&can1_tx, frame, frame->id, cls, now_us, seq); /* a stop-class frame first cancels the targets that are still queued */
   if (result == OAMR_CAN_TX_SENT)
   {
     if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_ZERO)

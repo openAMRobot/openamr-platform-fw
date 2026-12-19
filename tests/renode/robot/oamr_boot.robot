@@ -106,7 +106,7 @@ ${DRIVE_RECORD_SIZE}    160
 # board_drive_readback_t (App/Inc/board_drive.h), 32 entries of six words: key, expected, value, size, result, abort code.
 ${READBACK_ENTRIES}     32
 # board_motion_record (App/Inc/board_motion.h): one 32-bit word per BOARD_MOTION_REC_* entry; the indexes are read from the header itself.
-${MOTION_RECORD_BYTES}  272
+${MOTION_RECORD_BYTES}  320
 # board_base_record (App/Inc/board_base_status.h) and board_uros_record (App/Inc/board_uros.h): 32 words each; the indexes are read from the headers.
 ${BASE_RECORD_BYTES}    128
 ${UROS_RECORD_BYTES}    128
@@ -786,6 +786,37 @@ Motion Time
     ${hi}=    Motion Record    ${name}_hi
     RETURN    ${{ ${hi} * 4294967296 + ${lo} }}
 
+Committed Stop Record
+    [Documentation]    The stop record of ONE committed publication (independent firmware audit, 19 Dec spot-check, finding H2). The firmware writes the motion record in the middle of its pass, with the
+    ...    commit marker (the word generation) odd while it writes and even when it is done; this test reads the record while the CPU is paused, and a pause can fall inside the writing, so that the state
+    ...    word is new and the time words are old (the "confirmation 0 with the supervisor disabled" of the Release images). The words are therefore taken between two readings of the marker: when the marker
+    ...    is odd or has changed the virtual time advances by half a millisecond (the firmware finishes the writing) and the words are read again. The 64-bit times are returned under their base names,
+    ...    the stop episode is one number. A drive that never answers is not waited for here: the caller compares what a committed record says, a time of 0 included.
+    @{words}=    Create List    sup_state    stop_episode    stop_cause    stop_type    stop_confirm_block    disable_confirm_block    last_cw    quick_stops_sent    controlwords_sent
+    @{times}=    Create List    stop_us    first_frame_us    stop_cw_us    stop_bus_us    confirm_us    disable_cw_us    disable_bus_us    disable_confirm_us
+    FOR    ${attempt}    IN RANGE    200
+        ${g1}=    Motion Record    generation
+        IF    ${g1} % 2 == 1
+            Run For    0.0005
+            CONTINUE
+        END
+        ${rec}=    Create Dictionary    generation=${g1}
+        FOR    ${name}    IN    @{words}
+            ${value}=    Motion Record    ${name}
+            Set To Dictionary    ${rec}    ${name}=${value}
+        END
+        FOR    ${name}    IN    @{times}
+            ${value}=    Motion Time    ${name}
+            Set To Dictionary    ${rec}    ${name}=${value}
+        END
+        ${g2}=    Motion Record    generation
+        IF    ${g1} == ${g2}
+            RETURN    ${rec}
+        END
+        Run For    0.0005
+    END
+    Fail    no committed motion record in 200 attempts (the generation word kept changing or stayed odd)
+
 Motion Record Should Be
     [Arguments]    ${field}    ${expected}
     ${value}=    Motion Record    ${field}
@@ -957,6 +988,7 @@ A Stop Stays A Stop
         ${seen}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
         Motion Record Should Be    stop_type    ${STOP_TYPE_DISABLE}
     END
+    Run For    0.1    # the confirmation is the receipt time of a statusword that comes after the transmission (every 20 ms): it is not there in the pass that disables
     Motion Record Should Be    stop_cause    ${cause}
     Motion Record Should Be    stop_first_cause    ${cause}
     IF    '${kind}' == 'unconfirmed'
@@ -977,23 +1009,36 @@ A Stop Stays A Stop
         ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
         Should Be Empty    ${late}    a velocity target followed the first frame of the stop
     END
-    # The first frame of the stop in three times (finding H2): the request (the enqueue), the bus (the poll that saw the controller transmit it) and the confirmation by the drive.
-    ${req}=    Motion Time    first_frame_us
-    ${bus}=    Motion Time    stop_bus_us
-    ${conf}=    Motion Time    confirm_us
-    Should Be True    ${req} > 0    the request time of the first frame was not recorded
-    Should Be True    ${bus} >= ${req}    the bus time (${bus}) is before the request (${req})
-    Should Be True    ${bus} - ${req} < 20000    the controller transmitted the first frame ${{ ${bus} - ${req} }} us after the request
-    ${state_now}=    Zlac Value    Cia402State
-    ${sup_now}=    Motion Record    sup_state
-    ${stop_us}=    Motion Time    stop_us
-    ${cause_now}=    Motion Record    stop_cause
-    ${last_cw_now}=    Motion Record    last_cw
-    ${cw_sent_now}=    Motion Record    controlwords_sent
-    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, stop ${stop_us} cause ${cause_now}, last controlword ${last_cw_now}, controlwords sent ${cw_sent_now}, supervisor state ${sup_now}, model state ${state_now}
-    Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req}): ${why}
-    Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request
-    Log To Console    ${trigger}: request ${req} us, bus +${{ ${bus} - ${req} }} us, drive confirmation +${{ ${conf} - ${req} }} us
+    # The stop in four times (finding H2, independent firmware audit, 19 Dec spot-check), all from ONE committed record of ONE episode: the decision, the enqueue of the first frame and of the controlword,
+    # the transmission of THAT controlword as the controller reported it (a poll: an upper bound) and the confirmation, the RECEIPT time of a statusword that came after the transmission and shows the state the
+    # command causes. A fault that is the cause of the stop is never a confirmation: the drive was already in it.
+    ${rec}=    Committed Stop Record
+    ${decision}=    Set Variable    ${rec}[stop_us]
+    ${req}=    Set Variable    ${rec}[first_frame_us]
+    ${cwq}=    Set Variable    ${rec}[stop_cw_us]
+    ${bus}=    Set Variable    ${rec}[stop_bus_us]
+    ${conf}=    Set Variable    ${rec}[confirm_us]
+    ${why}=    Set Variable    episode ${rec}[stop_episode], decision ${decision}, request ${req}, controlword enqueue ${cwq}, bus ${bus}, confirmation ${conf}, block ${rec}[stop_confirm_block], disable enqueue ${rec}[disable_cw_us] bus ${rec}[disable_bus_us] confirmation ${rec}[disable_confirm_us] block ${rec}[disable_confirm_block], cause ${rec}[stop_cause], last controlword ${rec}[last_cw], controlwords sent ${rec}[controlwords_sent], supervisor state ${rec}[sup_state]
+    Should Be True    ${rec}[stop_episode] >= 1 and ${decision} > 0 and ${req} >= ${decision}    the decision and the request of the stop are not in order: ${why}
+    Should Be True    ${cwq} >= ${req}    the controlword was enqueued before the first frame: ${why}
+    IF    '${trigger}' == 'drive_fault'
+        Should Be Equal As Integers    ${conf}    0    the drive was already in a fault: its statusword is not the answer to the stop: ${why}
+        Should Be True    ${rec}[stop_confirm_block] != 0    the record does not say why the confirmation is unset: ${why}
+        Log To Console    ${trigger}: request ${req} us, no confirmation (the fault was the cause), block ${rec}[stop_confirm_block]
+    ELSE
+        Should Be True    ${bus} >= ${cwq}    the bus time (${bus}) is before the enqueue of the controlword (${cwq}): ${why}
+        Should Be True    ${bus} - ${cwq} < 20000    the controller transmitted the controlword ${{ ${bus} - ${cwq} }} us after the enqueue: ${why}
+        Should Be True    ${conf} > ${bus}    the confirmation by the drive (${conf}) is not after the transmission (${bus}): ${why}
+        Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request: ${why}
+        Should Be Equal As Integers    ${rec}[stop_confirm_block]    0    ${why}
+        IF    '${kind}' == 'controlled'
+            # the quick stop and the final disable are two milestones with two times
+            Should Be True    ${rec}[disable_cw_us] > ${conf} and ${rec}[disable_bus_us] >= ${rec}[disable_cw_us] and ${rec}[disable_confirm_us] > ${rec}[disable_bus_us]    the final disable is not in order after the quick stop: ${why}
+        ELSE
+            Should Be Equal As Integers    ${rec}[disable_confirm_us]    ${conf}    an immediate stop is one controlword: ${why}
+        END
+        Log To Console    ${trigger}: request ${req} us, enqueue +${{ ${cwq} - ${req} }} us, bus +${{ ${bus} - ${cwq} }} us, drive confirmation +${{ ${conf} - ${bus} }} us after the bus time
+    END
     ${tx_cancel_lost}=    Can Tx Record    cancel_lost_race
     Should Be Equal As Integers    ${tx_cancel_lost}    0    a velocity target went out although its cancellation had been requested
     ${nonzero}=    Zlac Value    RpdoNonZeroFrames
@@ -1035,6 +1080,10 @@ Unconfirmed Stop Stays Disabling
     ...    target, and refuses a new request (the last disable is not confirmed, the drive path is not configured).
     [Arguments]    ${reject_bit}
     Motion Record Should Be    sup_state    ${SUP_DISABLING}
+    # No answer from the drive: the confirmation stays unset in a committed record (it is not waited for, and it is not made up).
+    ${rec}=    Committed Stop Record
+    Should Be Equal As Integers    ${rec}[confirm_us]    0    a drive that never answered confirmed the stop: episode ${rec}[stop_episode], block ${rec}[stop_confirm_block]
+    Should Be Equal As Integers    ${rec}[disable_confirm_us]    0
     ${repeated}=    Motion Record    disables_repeated
     Should Be True    ${repeated} >= 5    the disable was not repeated (${repeated})
     Zlac Value Should Be    BrakeReleased    0

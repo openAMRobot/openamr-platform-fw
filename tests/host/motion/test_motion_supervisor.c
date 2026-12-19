@@ -24,6 +24,18 @@ typedef struct {
     bool quick_stop_ends_disabled; /* the drive leaves quick stop by itself */
     bool fault_reset_works;
     uint64_t now;
+    /* The transmit side of the controller and the receive path (finding H2): every accepted controlword is a request with an identity. */
+    uint32_t next_req;
+    uint32_t last_req;
+    uint64_t req_enq[128];
+    uint64_t req_tx[128];
+    bool req_lost[128];
+    bool hold_tx;       /* the controller reports no request transmitted */
+    uint32_t hold_id;   /* this request is never reported transmitted (the others are) */
+    bool cached;        /* the statusword that the drive shows carries an OLD receipt time */
+    uint64_t cached_us;
+    uint32_t session;   /* the drive's session */
+    bool refuse_zero;   /* the zero targets are refused */
 } sim_t;
 
 static sim_t sim;
@@ -39,6 +51,11 @@ static bool sim_cw(void *ctx, uint16_t cw) {
         sim.cw[sim.n_cw] = cw;
         sim.cw_us[sim.n_cw] = sim.now;
         sim.n_cw++;
+    }
+    if (sim.next_req < 127u) {
+        sim.next_req++;
+        sim.last_req = sim.next_req;
+        sim.req_enq[sim.last_req] = sim.now;
     }
     if (sim.drive_follows) {
         switch (cw) {
@@ -75,8 +92,28 @@ static bool sim_cw(void *ctx, uint16_t cw) {
 
 static bool sim_zero(void *ctx) {
     (void)ctx;
+    if (sim.refuse_zero) {
+        return false;
+    }
     sim.zero_targets++;
     return true;
+}
+
+static uint32_t sim_last_req(void *ctx) {
+    (void)ctx;
+    return sim.last_req;
+}
+
+static oamr_motion_tx_t sim_tx(void *ctx, uint32_t id, uint64_t *tx_us) {
+    (void)ctx;
+    if (id == 0u || id >= 128u || sim.req_lost[id]) {
+        return OAMR_MOTION_TX_LOST;
+    }
+    if (sim.req_tx[id] != 0u) {
+        *tx_us = sim.req_tx[id];
+        return OAMR_MOTION_TX_DONE;
+    }
+    return OAMR_MOTION_TX_PENDING;
 }
 
 static const oamr_motion_config_t cfg = {200u * MS, 400u * MS, 100u * MS};
@@ -98,7 +135,7 @@ static void healthy(void) {
 }
 
 static void setup(void) {
-    const oamr_motion_ops_t ops = {sim_cw, sim_zero, NULL};
+    const oamr_motion_ops_t ops = {sim_cw, sim_zero, NULL, sim_last_req, sim_tx};
     (void)memset(&sim, 0, sizeof(sim));
     sim.accept_cw = true;
     sim.drive_follows = true;
@@ -111,10 +148,20 @@ static void setup(void) {
 
 /* One pass: the time advances by dt_ms, the inputs get the drive's statusword and the edge given. */
 static void pass(unsigned dt_ms, bool edge) {
+    uint32_t id;
     sim.now += (uint64_t)dt_ms * MS;
+    /* The poll of the controller of this pass: a request accepted before is reported transmitted now (an upper bound of its transmission). The statusword of the drive is
+     * received after that poll (500 us later) unless the test says it is an old one. */
+    for (id = 1u; id <= sim.next_req && id < 128u; ++id) {
+        if (sim.req_tx[id] == 0u && !sim.req_lost[id] && !sim.hold_tx && id != sim.hold_id && sim.req_enq[id] < sim.now) {
+            sim.req_tx[id] = sim.now;
+        }
+    }
     in.now_us = sim.now;
     in.statusword = sim.statusword;
     in.statusword_valid = true;
+    in.statusword_us = sim.cached ? sim.cached_us : sim.now + 500u;
+    in.drive_session = sim.session;
     in.enable_edge = edge;
     oamr_motion_tick(&m, &in);
 }
@@ -354,6 +401,7 @@ static void test_the_stop_type_table_is_the_owners(void) {
 
 static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
     uint64_t t_cause;
+    uint32_t episode;
     setup();
     enable_to_enabled();
     sim.drive_follows = false; /* the drive does not react at once: it keeps showing operation enabled */
@@ -361,13 +409,15 @@ static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
     in.wheels_stopped = false;
     pass(1u, false);
     t_cause = m.first_frame_us; /* the REQUEST of the first frame (the enqueue) */
-    CHECK(t_cause != 0u && m.confirm_us == 0u); /* no confirmation yet: the statusword still shows operation enabled */
+    episode = m.stop_episode;
+    CHECK(t_cause != 0u && m.confirm_us == 0u && m.stop_tx_us == 0u); /* no transmission reported yet, no confirmation */
     pass(30u, false);
-    CHECK(m.confirm_us == 0u);
+    CHECK(m.confirm_us == 0u && m.stop_tx_us != 0u && m.stop_tx_us >= t_cause); /* it went out, and the statusword still shows operation enabled */
     sim.statusword = 0x0017u; /* the drive reaches quick stop active 40 ms later */
     pass(10u, false);
-    CHECK(m.confirm_us == sim.now && m.confirm_us >= t_cause + 40u * MS); /* the confirmation is its own time, later than the request */
-    CHECK(m.first_frame_us == t_cause);
+    CHECK(m.confirm_us == sim.now + 500u && m.confirm_us > m.stop_tx_us && m.confirm_us >= t_cause + 40u * MS); /* the RECEIPT time of the statusword: its own time, later than the request and the transmission */
+    CHECK(m.first_frame_us == t_cause && m.stop_cw_us == t_cause && m.confirm_block == OAMR_CONFIRM_NONE);
+    CHECK(m.stop_us <= m.first_frame_us && m.first_frame_us <= m.stop_tx_us && m.stop_tx_us < m.confirm_us); /* decision, enqueue, transmission, confirmation in that order */
     /* a new stop starts a new record */
     sim.statusword = 0x0050u;
     sim.drive_follows = true;
@@ -378,10 +428,10 @@ static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
     enable_to_enabled();
     in.host_alive = false;
     pass(1u, false);
-    CHECK(m.confirm_us == 0u || m.confirm_us > t_cause);
+    CHECK(m.stop_episode == episode + 1u && (m.confirm_us == 0u || m.confirm_us > t_cause));
 }
 
-static void test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on(void) {
+static void test_a_drive_that_restarts_after_the_stop_does_not_confirm_it(void) {
     setup();
     enable_to_enabled();
     in.readback_match = false; /* a read-back mismatch: an immediate stop, and the drive restarts */
@@ -391,8 +441,180 @@ static void test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready
     CHECK(m.state == OAMR_MOTION_DISABLING && m.first_frame_us != 0u && m.confirm_us == 0u);
     sim.statusword = 0x0000u; /* the drive shows "not ready to switch on" */
     pass(5u, false);
-    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == sim.now); /* a confirmation, however the drive got there */
+    /* The supervisor is disabled (the drive is not enabled), but a restart is not the answer to our command: no confirmation, and the record says why. */
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.disable_confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE);
     in.readback_match = true;
+}
+
+static void test_a_new_drive_session_between_the_request_and_the_statusword_does_not_confirm(void) {
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    sim.drive_follows = false;
+    pass(1u, false);
+    CHECK(m.first_frame_us != 0u && m.confirm_us == 0u);
+    sim.session += 1u; /* the drive started again (a boot-up) ... */
+    sim.statusword = 0x0050u; /* ... and shows switch on disabled */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_SESSION_CHANGED);
+}
+
+static void test_a_statusword_received_before_the_transmission_does_not_confirm(void) {
+    unsigned i;
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN; /* an immediate stop: the disable voltage */
+    sim.hold_tx = true;
+    pass(1u, false);
+    CHECK(m.first_frame_us != 0u && m.state == OAMR_MOTION_DISABLING);
+    /* The drive shows switch on disabled and its frames are fresh, but the controller has not reported the request transmitted: nothing can be an answer to it. */
+    for (i = 0u; i < 10u; ++i) {
+        sim.statusword = 0x0050u;
+        pass(3u, false);
+    }
+    CHECK(m.confirm_us == 0u && m.stop_tx_us == 0u && m.confirm_block == OAMR_CONFIRM_NONE && m.state == OAMR_MOTION_DISABLED);
+    /* The request is reported transmitted, and the statusword that is shown is an old one (received before): still nothing. */
+    sim.hold_tx = false;
+    sim.cached = true;
+    sim.cached_us = sim.now;
+    pass(3u, false);
+    CHECK(m.stop_tx_us != 0u && m.stop_tx_us > sim.cached_us && m.confirm_us == 0u);
+    pass(3u, false);
+    CHECK(m.confirm_us == 0u);
+    /* A statusword received after the transmission confirms, at its own time. */
+    sim.cached = false;
+    pass(3u, false);
+    CHECK(m.confirm_us == sim.now + 500u && m.confirm_us > m.stop_tx_us && m.disable_confirm_us == m.confirm_us);
+}
+
+static void test_a_stop_frame_that_was_never_transmitted_does_not_confirm_and_its_retry_does(void) {
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    sim.drive_follows = false; /* the drive keeps showing operation enabled while nothing reaches it */
+    pass(1u, false);
+    CHECK(m.first_frame_us != 0u && sim.last_req == sim.next_req);
+    sim.req_lost[sim.last_req] = true; /* cancelled, or finished with no flag */
+    pass(10u, false);
+    CHECK(m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_NO_TX_EVIDENCE);
+    sim.statusword = 0x0050u; /* a matching statusword now proves nothing about that request */
+    pass(5u, false);
+    CHECK(m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_NO_TX_EVIDENCE);
+    /* The disable is repeated while the supervisor is not confirmed: here the drive is already disabled and the supervisor is DISABLED, so no retry is made; the evidence is not invented. */
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+}
+
+static void test_the_retry_of_a_lost_stop_frame_is_followed_and_confirms(void) {
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    sim.drive_follows = false;
+    pass(1u, false);
+    sim.req_lost[sim.last_req] = true;
+    pass(10u, false);
+    CHECK(m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_NO_TX_EVIDENCE && m.state == OAMR_MOTION_DISABLING);
+    pass(100u, false); /* the disable controlword is sent again: a new request that is followed */
+    CHECK(m.confirm_block == OAMR_CONFIRM_NONE && m.disables_unconfirmed >= 1u);
+    pass(5u, false); /* the retry is reported transmitted */
+    CHECK(m.stop_tx_us != 0u && m.confirm_us == 0u);
+    sim.statusword = 0x0050u;
+    pass(5u, false);
+    CHECK(m.confirm_us == sim.now + 500u && m.confirm_us > m.stop_tx_us);
+}
+
+static void test_a_later_request_of_the_same_command_does_not_stand_in_for_the_one_that_is_followed(void) {
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    sim.drive_follows = false;
+    pass(1u, false);
+    sim.hold_id = sim.last_req; /* the first request is never reported transmitted (it is still in the FIFO) */
+    pass(100u, false);          /* the retry is a second request ... */
+    pass(5u, false);            /* ... transmitted at the next poll */
+    CHECK(sim.next_req >= 2u && sim.req_tx[sim.last_req] != 0u && m.confirm_us == 0u);
+    sim.statusword = 0x0050u; /* the drive shows what a disable gives, after the transmission of the retry */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.stop_tx_us == 0u && m.confirm_block == OAMR_CONFIRM_NONE);
+}
+
+static void test_a_wrong_state_does_not_confirm(void) {
+    /* the quick stop that the drive ends by itself (switch on disabled): not quick stop active */
+    setup();
+    sim.quick_stop_ends_disabled = true;
+    enable_to_enabled();
+    in.cmd_fresh = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE);
+    /* the disable voltage that the drive does not obey (it still shows operation enabled) */
+    setup();
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    sim.drive_follows = false;
+    pass(1u, false);
+    pass(30u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.stop_tx_us != 0u && m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_NONE);
+    /* the disable voltage and a drive in fault */
+    sim.statusword = 0x0018u;
+    pass(5u, false);
+    CHECK(m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE);
+}
+
+static void test_the_matching_response_confirms_and_the_two_milestones_of_a_controlled_stop_are_apart(void) {
+    setup();
+    enable_to_enabled();
+    in.cmd_fresh = false; /* a controlled stop: the quick stop first */
+    in.wheels_stopped = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && sim.cw[sim.n_cw - 1u] == OAMR_CW_QUICK_STOP);
+    pass(5u, false); /* the quick stop was transmitted; the drive shows quick stop active */
+    CHECK(m.confirm_us == sim.now + 500u && m.disable_confirm_us == 0u && m.disable_cw_us == 0u && m.stop_tx_us != 0u);
+    {
+        const uint64_t quick_stop_confirmed = m.confirm_us;
+
+        in.wheels_stopped = true; /* standstill: the final disable */
+        pass(5u, false);
+        CHECK(m.disable_cw_us == sim.now && m.state == OAMR_MOTION_DISABLING);
+        pass(5u, false);
+        CHECK(m.state == OAMR_MOTION_DISABLED);
+        CHECK(m.disable_tx_us >= m.disable_cw_us && m.disable_confirm_us == sim.now + 500u && m.disable_confirm_us > m.disable_tx_us);
+        CHECK(m.confirm_us == quick_stop_confirmed && m.disable_confirm_us > m.confirm_us); /* two milestones, two times */
+    }
+    CHECK(m.confirm_block == OAMR_CONFIRM_NONE && m.disable_block == OAMR_CONFIRM_NONE);
+}
+
+static void test_a_fault_that_caused_the_stop_is_not_a_confirmation(void) {
+    unsigned i;
+    setup();
+    enable_to_enabled();
+    sim.statusword = 0x0018u; /* the drive faults by itself: the cause of the stop and the cached state */
+    pass(1u, false);
+    CHECK(m.first_frame_us != 0u && m.confirm_us == 0u);
+    for (i = 0u; i < 10u; ++i) {
+        pass(10u, false);
+    }
+    CHECK(m.confirm_us == 0u && m.disable_confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE); /* the old behaviour recorded confirm_us == first_frame_us here */
+    /* neither send operation available, a cached fault: nothing was sent and nothing is confirmed (the old behaviour made the next pass a confirmation) */
+    setup();
+    enable_to_enabled();
+    sim.accept_cw = false;
+    sim.refuse_zero = true;
+    sim.statusword = 0x0018u;
+    pass(1u, false);
+    pass(1u, false);
+    CHECK(m.first_frame_us == 0u && m.confirm_us == 0u && m.state == OAMR_MOTION_DISABLED);
+}
+
+static void test_a_supervisor_without_transmission_evidence_never_confirms(void) {
+    const oamr_motion_ops_t ops = {sim_cw, sim_zero, NULL, NULL, NULL};
+    setup();
+    oamr_motion_init(&m, &cfg, &ops);
+    enable_to_enabled();
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    pass(1u, false);
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_NO_TX_EVIDENCE);
 }
 
 static void test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled(void) {
@@ -845,7 +1067,16 @@ int main(void) {
     RUN(test_every_stop_cause_has_its_response_and_nothing_re_enables);
     RUN(test_the_stop_type_table_is_the_owners);
     RUN(test_the_confirmation_by_the_drive_is_a_time_of_its_own);
-    RUN(test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on);
+    RUN(test_a_drive_that_restarts_after_the_stop_does_not_confirm_it);
+    RUN(test_a_new_drive_session_between_the_request_and_the_statusword_does_not_confirm);
+    RUN(test_a_statusword_received_before_the_transmission_does_not_confirm);
+    RUN(test_a_stop_frame_that_was_never_transmitted_does_not_confirm_and_its_retry_does);
+    RUN(test_the_retry_of_a_lost_stop_frame_is_followed_and_confirms);
+    RUN(test_a_later_request_of_the_same_command_does_not_stand_in_for_the_one_that_is_followed);
+    RUN(test_a_wrong_state_does_not_confirm);
+    RUN(test_the_matching_response_confirms_and_the_two_milestones_of_a_controlled_stop_are_apart);
+    RUN(test_a_fault_that_caused_the_stop_is_not_a_confirmation);
+    RUN(test_a_supervisor_without_transmission_evidence_never_confirms);
     RUN(test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled);
     RUN(test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled);
     RUN(test_a_quick_stop_frame_that_the_controller_refused_is_sent_again);

@@ -44,7 +44,7 @@ typedef enum {
 } oamr_can_tx_result_t;
 
 #define OAMR_CAN_TX_MAX_ELEMENTS 32u
-#define OAMR_CAN_TX_DONE_RING 8u
+#define OAMR_CAN_TX_DONE_RING 16u
 
 typedef struct {
     uint32_t (*free_level)(void *ctx);                                  /* free elements of the transmit FIFO */
@@ -59,12 +59,21 @@ typedef struct {
     uint64_t request_us;
     uint64_t bus_us; /* 0 = not seen transmitted */
     uint32_t id;
+    uint32_t seq;    /* the identity of the request (oamr_can_tx_send_ex) */
     oamr_can_tx_class_t cls;
 } oamr_can_tx_done_t;
+
+/* What became of one request, by its identity (stop-class frames only: the others are not kept after their completion). */
+typedef enum {
+    OAMR_CAN_TX_OUTCOME_PENDING = 0,         /* queued and not finished, or not finished as far as the last poll saw */
+    OAMR_CAN_TX_OUTCOME_TRANSMITTED,         /* the controller reported it transmitted; *bus_us is the poll that saw it (an upper bound of the transmission) */
+    OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED      /* cancelled, finished with no flag, or the evidence is gone: no claim is made that it went out */
+} oamr_can_tx_outcome_t;
 
 typedef struct {
     oamr_can_tx_class_t cls;
     uint32_t id;
+    uint32_t seq;
     uint64_t request_us;
     bool cancel_requested;
 } oamr_can_tx_element_t;
@@ -78,6 +87,7 @@ typedef struct {
     oamr_can_tx_element_t element[OAMR_CAN_TX_MAX_ELEMENTS];
     oamr_can_tx_done_t done[OAMR_CAN_TX_DONE_RING];
     uint32_t done_next;
+    uint32_t next_seq; /* the identity of the next accepted request (never 0) */
     /* counters */
     uint32_t sent[5];                 /* by class */
     uint32_t refused_reserved;        /* TARGET and OTHER refused to keep the room for the stop */
@@ -97,6 +107,13 @@ bool oamr_can_tx_init(oamr_can_tx_t *t, const oamr_can_tx_hw_t *hw, void *ctx, u
 oamr_can_tx_class_t oamr_can_tx_classify_canopen(uint32_t id, uint8_t dlc, const uint8_t *data, uint8_t node);
 
 oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us);
+
+/* The same, and the accepted frame gets an identity (*seq, never 0; 0 when the frame was not accepted): what became of THIS request is asked for with oamr_can_tx_outcome(). The time of a request is
+ * not an identity: two frames of one pass have the same time. */
+oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us, uint32_t *seq);
+
+/* What became of the request seq: only a transmission that the controller reported for this very request is TRANSMITTED; a later frame of the same class never counts for it. */
+oamr_can_tx_outcome_t oamr_can_tx_outcome(const oamr_can_tx_t *t, uint32_t seq, uint64_t *bus_us);
 
 /* Read the outcome of the tracked elements. Call every main-loop pass. */
 void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us);

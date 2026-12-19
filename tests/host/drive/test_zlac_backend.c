@@ -567,6 +567,41 @@ static void bus_off_and_recovery(void)
     CHECK(st->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
 }
 
+static void statusword_receipt_time_and_session(void)
+{
+    const oamr_drive_status_t *st;
+    oamr_co_frame_t f;
+    oamr_co_frame_t boot;
+    uint64_t rx_us;
+    uint32_t session;
+
+    bring_to_motion();
+    make_all_compare();
+    run_ticks(50, false, 0.0f, 0.0f);
+    st = oamr_drive_control_status(&ctl);
+    CHECK(st->backend.statusword_valid && st->backend.statusword_us != 0u && st->backend.statusword_us <= now);
+    session = st->backend.session_generation;
+    /* The frame was received 7 ms before the tick that handles it: the state carries the time the receive path stamped, not the time of the tick. */
+    now += 20000u;
+    rx_us = now - 7000u;
+    (void)memset(&f, 0, sizeof(f));
+    f.id = 0x380u + NODE;
+    f.dlc = 2u;
+    f.data[0] = (uint8_t)statusword;
+    f.data[1] = (uint8_t)(statusword >> 8);
+    CHECK(oamr_zlac_backend_on_frame(&zb, &f, rx_us));
+    CHECK(oamr_drive_control_tick(&ctl, now) == OAMR_STATUS_OK);
+    CHECK(st->backend.statusword_valid && st->backend.statusword_us == rx_us && st->backend.session_generation == session);
+    /* The drive starts again (a boot-up): a new session, and no statusword of the old one is valid. */
+    (void)memset(&boot, 0, sizeof(boot));
+    boot.id = 0x700u + NODE;
+    boot.dlc = 1u;
+    boot.data[0] = 0x00u;
+    deliver(&boot);
+    CHECK(oamr_drive_control_tick(&ctl, now) == OAMR_STATUS_OK);
+    CHECK(st->backend.session_generation == session + 1u && !st->backend.statusword_valid && st->backend.statusword_us == 0u);
+}
+
 static void fault_statusword_and_emcy(void)
 {
     const oamr_drive_status_t *st;
@@ -763,6 +798,7 @@ int main(void)
     RUN(drive_restart_rereads_and_rebases);
     RUN(bus_off_and_recovery);
     RUN(fault_statusword_and_emcy);
+    RUN(statusword_receipt_time_and_session);
     RUN(malformed_frames_rejected);
     RUN(implausible_feedback_invalid);
     RUN(bad_backend_config_rejected);

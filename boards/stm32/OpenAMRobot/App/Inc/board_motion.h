@@ -28,7 +28,7 @@ extern "C" {
  * causes, disable voltage for the rest.
  */
 #define BOARD_MOTION_RECORD_MAGIC UINT32_C(0x4D4F5456) /* "MOTV" */
-#define BOARD_MOTION_RECORD_VERSION UINT32_C(1)
+#define BOARD_MOTION_RECORD_VERSION UINT32_C(2)
 
 typedef enum {
   BOARD_MOTION_REC_MAGIC = 0,
@@ -95,11 +95,25 @@ typedef enum {
   BOARD_MOTION_REC_BATTERY_INHIBIT = 61,  /* board_bms_motion_inhibit() as the supervisor saw it */
   BOARD_MOTION_REC_STANDSTILL = 62,       /* board_base_stopped(): the shared base_stopped rule as the supervisor saw it */
   BOARD_MOTION_REC_FAULT_RESETS_FAILED = 63,
-  BOARD_MOTION_REC_STOP_BUS_US_LO = 64,  /* the BUS time of the first frame of the stop (the poll that saw it transmitted; one main-loop pass of resolution; 0 = not seen yet): finding H2 */
+  BOARD_MOTION_REC_STOP_BUS_US_LO = 64,  /* the BUS time of the first stop CONTROLWORD (the poll that saw THAT request transmitted: an upper bound, one main-loop pass of resolution; 0 = not seen yet): finding H2 */
   BOARD_MOTION_REC_STOP_BUS_US_HI = 65,
-  BOARD_MOTION_REC_CONFIRM_US_LO = 66,   /* the time at which the drive's statusword first showed that the stop took effect (the confirmation by the drive; 0 = not yet) */
+  BOARD_MOTION_REC_CONFIRM_US_LO = 66,   /* the RECEIPT time of the statusword that confirmed the first stop controlword (received after its transmission, same drive session, the state the command causes); 0 = not confirmed, see STOP_CONFIRM_BLOCK */
   BOARD_MOTION_REC_CONFIRM_US_HI = 67,
-  BOARD_MOTION_REC_WORDS = 68
+  /* Version 2: a commit marker, the episode, the controlwords apart. A reader takes GENERATION, reads, takes GENERATION again and accepts the words only when both are the same EVEN number: an odd number
+   * means the record is being written (the words below it may belong to two passes). */
+  BOARD_MOTION_REC_GENERATION = 68,
+  BOARD_MOTION_REC_STOP_EPISODE = 69,    /* counts the stop decisions: the times of one episode carry one number */
+  BOARD_MOTION_REC_STOP_CW_US_LO = 70,   /* the ENQUEUE of the first stop controlword (the latest request of it that is followed) */
+  BOARD_MOTION_REC_STOP_CW_US_HI = 71,
+  BOARD_MOTION_REC_DISABLE_CW_US_LO = 72, /* the ENQUEUE of the disable-voltage controlword (the final disable of a controlled stop; the first one of an immediate stop) */
+  BOARD_MOTION_REC_DISABLE_CW_US_HI = 73,
+  BOARD_MOTION_REC_DISABLE_BUS_US_LO = 74, /* its transmission, as the controller reported it */
+  BOARD_MOTION_REC_DISABLE_BUS_US_HI = 75,
+  BOARD_MOTION_REC_DISABLE_CONFIRM_US_LO = 76, /* the receipt time of the statusword that confirmed the disable (switch on disabled after its transmission); 0 = not confirmed */
+  BOARD_MOTION_REC_DISABLE_CONFIRM_US_HI = 77,
+  BOARD_MOTION_REC_STOP_CONFIRM_BLOCK = 78,    /* oamr_confirm_block_t: why the confirmation of the first stop controlword is left unset (0 = nothing wrong, waiting or confirmed) */
+  BOARD_MOTION_REC_DISABLE_CONFIRM_BLOCK = 79,
+  BOARD_MOTION_REC_WORDS = 80
 } board_motion_rec_index_t;
 
 extern volatile uint32_t board_motion_record[BOARD_MOTION_REC_WORDS];

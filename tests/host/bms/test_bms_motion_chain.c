@@ -78,7 +78,7 @@ static void rig_init(rig_t *r)
     oamr_bms_daly_config_t c = bms_test_config();
     oamr_fw6_config_t f = {22400u, 500u, 1000u, 200u};
     const oamr_motion_config_t mc = {200000u, 400000u, 100000u};
-    const oamr_motion_ops_t ops = {sim_cw, sim_zero, NULL};
+    const oamr_motion_ops_t ops = {sim_cw, sim_zero, NULL, NULL, NULL};
 
     (void)memset(r, 0, sizeof(*r));
     cur = r;

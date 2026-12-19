@@ -1206,6 +1206,8 @@ static oamr_status_t zlac_state(void *ctx, uint64_t now_us, oamr_drive_backend_s
     st->statusword_valid = b->sw_valid &&
         sample_fresh(b->last_sw_us, now_us, b->cfg.feedback_max_age_us);
     st->statusword = b->statusword;
+    st->statusword_us = st->statusword_valid ? b->last_sw_us : 0u;
+    st->session_generation = b->session_generation;
     st->cia402_state = st->statusword_valid ? (uint8_t)oamr_402_state_from_statusword(b->statusword) : 0u;
     st->bus_off = b->bus_off;
     st->bus_start_failed = b->bus_start_failed;

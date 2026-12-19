@@ -367,8 +367,69 @@ static void test_zero_targets_and_the_controller_refusing_are_handled(void)
     CHECK(!oamr_can_tx_init(&tx, &ops, NULL, 0u, 1u)); /* the reserve for targets is at least the reserve for the others */
 }
 
+static oamr_can_tx_result_t send_ex(frame_t f, uint64_t now, uint32_t *seq)
+{
+    const oamr_can_tx_class_t cls = oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE);
+
+    return oamr_can_tx_send_ex(&tx, &f, f.id, cls, now, seq);
+}
+
+static void test_a_request_has_an_identity_and_a_later_frame_is_never_credited_to_it(void)
+{
+    uint32_t a = 0u;
+    uint32_t b = 0u;
+    uint64_t t = 99u;
+
+    setup(2u, 1u);
+    CHECK(send_ex(zero_frame(), 100u, &a) == OAMR_CAN_TX_SENT && a != 0u);
+    CHECK(send_ex(cw_frame(2u), 100u, &b) == OAMR_CAN_TX_SENT && b != 0u && b != a); /* the same time: the time is no identity */
+    CHECK(oamr_can_tx_outcome(&tx, a, &t) == OAMR_CAN_TX_OUTCOME_PENDING && t == 0u);
+    CHECK(oamr_can_tx_outcome(&tx, b, &t) == OAMR_CAN_TX_OUTCOME_PENDING);
+    CHECK(bus_start());
+    bus_finish(); /* the first frame of the FIFO leaves, the second does not */
+    oamr_can_tx_poll(&tx, 200u);
+    CHECK(oamr_can_tx_outcome(&tx, a, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 200u);
+    CHECK(oamr_can_tx_outcome(&tx, b, &t) == OAMR_CAN_TX_OUTCOME_PENDING && t == 0u); /* the later controlword is not credited with the transmission of the zero frame */
+    CHECK(bus_start());
+    bus_finish();
+    oamr_can_tx_poll(&tx, 300u);
+    CHECK(oamr_can_tx_outcome(&tx, b, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 300u);
+    CHECK(oamr_can_tx_outcome(&tx, 0u, &t) == OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED);
+    CHECK(oamr_can_tx_outcome(&tx, b + 100u, &t) == OAMR_CAN_TX_OUTCOME_PENDING); /* an identity that was never issued */
+    CHECK(oamr_can_tx_outcome(NULL, a, &t) == OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED);
+}
+
+static void test_a_refused_frame_has_no_identity_and_old_evidence_is_gone_not_invented(void)
+{
+    uint32_t first = 0u;
+    uint32_t s = 0u;
+    uint64_t t = 0u;
+    unsigned i;
+
+    setup(2u, 1u);
+    hw.refuse_add = true;
+    s = 77u;
+    CHECK(send_ex(cw_frame(2u), 100u, &s) == OAMR_CAN_TX_ERROR && s == 0u);
+    hw.refuse_add = false;
+    CHECK(send_ex(cw_frame(2u), 110u, &first) == OAMR_CAN_TX_SENT && first != 0u);
+    CHECK(bus_start());
+    bus_finish();
+    oamr_can_tx_poll(&tx, 120u);
+    CHECK(oamr_can_tx_outcome(&tx, first, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED);
+    for (i = 0u; i < OAMR_CAN_TX_DONE_RING + 2u; ++i) { /* more stop frames than the ring keeps */
+        CHECK(send_ex(cw_frame(0u), 200u + i, &s) == OAMR_CAN_TX_SENT);
+        CHECK(bus_start());
+        bus_finish();
+        oamr_can_tx_poll(&tx, 300u + i);
+    }
+    CHECK(oamr_can_tx_outcome(&tx, first, &t) == OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED && t == 0u); /* no claim from evidence that is no longer kept */
+    CHECK(oamr_can_tx_outcome(&tx, s, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED);
+}
+
 int main(void)
 {
+    RUN(test_a_request_has_an_identity_and_a_later_frame_is_never_credited_to_it);
+    RUN(test_a_refused_frame_has_no_identity_and_old_evidence_is_gone_not_invented);
     RUN(test_the_classes_of_the_drive_frames);
     RUN(test_room_is_kept_for_the_stop_traffic);
     RUN(test_an_old_target_in_the_fifo_does_not_go_out_after_the_stop_decision);
