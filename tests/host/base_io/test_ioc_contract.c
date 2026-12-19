@@ -1049,6 +1049,76 @@ static void test_ethernet_is_kept_but_not_initialised(void)
     CHECK(strstr(main_text, "HAL_ETH_Start") == NULL);
 }
 
+static void test_early_power_wait_is_bounded(void)
+{
+    char *sys = read_board_file("Core/Src/system_stm32h7xx.c");
+    char *startup = read_board_file("startup_stm32h723xx.s");
+    const char *helper;
+    const char *reset;
+    const char *exit_run0;
+    const char *call;
+    const char *data_copy;
+
+    CHECK(sys != NULL && startup != NULL);
+    if (sys == NULL || startup == NULL) {
+        free(sys);
+        free(startup);
+        return;
+    }
+    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent
+     * firmware audit, 18 Dec, finding H4): each supply variant of ExitRun0Mode uses the bounded one. */
+    CHECK(count_substr(sys, "while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY)") == 0u);
+    CHECK(count_substr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET();") == 9u);
+    helper = strstr(sys, "static void oamr_wait_actvosrdy_or_reset(void)");
+    CHECK(helper != NULL);
+    if (helper != NULL) {
+        reset = strstr(helper, "NVIC_SystemReset();");
+        CHECK(strstr(helper, "oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS)") != NULL);
+        CHECK(reset != NULL && reset < strstr(helper, "OAMR_WAIT_ACTVOSRDY_OR_RESET()"));
+    }
+    CHECK(strstr(sys, "static uint32_t oamr_read_pwr_csr1(void)") != NULL);
+    /* The wait still runs first in Reset_Handler, before the data and bss initialisation, which is why
+     * it may use no global or static data. */
+    call = strstr(startup, "bl  ExitRun0Mode");
+    data_copy = strstr(startup, "CopyDataInit:");
+    exit_run0 = strstr(startup, "Reset_Handler:");
+    CHECK(call != NULL && exit_run0 != NULL && data_copy != NULL && exit_run0 < call && call < data_copy);
+    /* The wait that is left in SystemClock_Config runs after the watchdog has started. */
+    CHECK(strstr(main_text, "board_watchdog_start_boot()") < strstr(main_text, "  SystemClock_Config();"));
+    free(sys);
+    free(startup);
+}
+
+static void test_stdio_has_no_absent_hook_path(void)
+{
+    char *stdio_c = read_board_file("App/Src/board_stdio.c");
+    char *cmake = read_board_file("CMakeLists.txt");
+    char *syscalls = read_board_file("Core/Src/syscalls.c");
+
+    CHECK(stdio_c != NULL && cmake != NULL && syscalls != NULL);
+    if (stdio_c == NULL || cmake == NULL || syscalls == NULL) {
+        free(stdio_c);
+        free(cmake);
+        free(syscalls);
+        return;
+    }
+    /* Independent firmware audit, 18 Dec, finding H7: the generated syscalls.c keeps its weak _read and
+     * _write, which call the weak __io_getchar and __io_putchar that nothing defines. The board's own strong
+     * versions replace them, they fail with ENOSYS and never call a hook, and they are built (and built with
+     * -Werror) in every image. */
+    CHECK(strstr(syscalls, "__attribute__((weak)) int _read(") != NULL);
+    CHECK(strstr(syscalls, "__attribute__((weak)) int _write(") != NULL);
+    CHECK(strstr(stdio_c, "int _write(int file, char *ptr, int len)") != NULL);
+    CHECK(strstr(stdio_c, "int _read(int file, char *ptr, int len)") != NULL);
+    CHECK(strstr(stdio_c, "errno = ENOSYS;") != NULL);
+    CHECK(strstr(stdio_c, "__io_putchar(") == NULL && strstr(stdio_c, "__io_getchar(") == NULL);
+    CHECK(strstr(stdio_c, "__attribute__((weak))") == NULL);
+    CHECK(count_substr(cmake, "App/Src/board_stdio.c") == 2u);
+    free(stdio_c);
+    free(cmake);
+    free(syscalls);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -1075,6 +1145,8 @@ int main(void)
     RUN(test_uart9_robot_transport);
     RUN(test_baud_is_a_build_setting);
     RUN(test_ethernet_is_kept_but_not_initialised);
+    RUN(test_early_power_wait_is_bounded);
+    RUN(test_stdio_has_no_absent_hook_path);
     free(ioc_text);
     free(main_text);
     return TEST_END();

@@ -123,6 +123,25 @@ static void test_the_layout_is_fixed_and_the_fault_reset_is_an_edge_at_the_end(v
   CHECK(o.fault_reset_requests_seen == 1u && o.enable_requests_seen == 1u);
 }
 
+static void test_a_clock_discontinuity_forgets_the_receipt_times(void) {
+  oamr_host_observer_t o;
+  oamr_host_if_t snap;
+  oamr_host_events_t ev;
+
+  (void)memset(&snap, 0, sizeof(snap));
+  CHECK(oamr_host_observer_init(&o, &cfg, &snap));
+  snap.host_hb_seq = 1u;
+  snap.cmd_seq = 1u;
+  oamr_host_observer_update(&o, &snap, 5000u, &ev);
+  CHECK(oamr_host_heartbeat_alive(&o, 5100u) && oamr_host_command_fresh(&o, ev.command_us, 5100u));
+  oamr_host_observer_forget_times(&o);
+  CHECK(!oamr_host_heartbeat_alive(&o, 5100u) && !oamr_host_command_fresh(&o, 0u, 5100u)); /* nothing is alive or fresh until it arrives again */
+  snap.host_hb_seq = 2u;
+  oamr_host_observer_update(&o, &snap, 9000u, &ev);
+  CHECK(oamr_host_heartbeat_alive(&o, 9100u));
+  oamr_host_observer_forget_times(NULL);
+}
+
 static void test_bad_arguments_are_refused(void) {
   oamr_host_observer_t o;
   oamr_host_if_t snap;
@@ -146,6 +165,7 @@ int main(void) {
   RUN(test_the_command_is_fresh_for_200_ms_and_the_heartbeat_alive_for_500_ms);
   RUN(test_the_enable_request_is_an_edge_and_a_held_counter_is_nothing);
   RUN(test_the_layout_is_fixed_and_the_fault_reset_is_an_edge_at_the_end);
+  RUN(test_a_clock_discontinuity_forgets_the_receipt_times);
   RUN(test_bad_arguments_are_refused);
   return TEST_END();
 }

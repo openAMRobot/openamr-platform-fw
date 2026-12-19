@@ -66,6 +66,7 @@ oamr_add_base_io_test(test_reset_cause)
 oamr_add_base_io_test(test_loop_gate)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
+oamr_add_base_io_test(test_early_wait)
 oamr_add_base_io_test(test_board_config)
 oamr_add_base_io_test(test_clock_config)
 # The same file again for the 25 MHz source: the header's static asserts and the
@@ -108,3 +109,35 @@ target_compile_definitions(test_image_rules PRIVATE
     OAMR_IOC_PATH="${REPO_ROOT}/boards/stm32/OpenAMRobot/OpenAMRobot.ioc"
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/"
     OAMR_REPO_DIR="${REPO_ROOT}/")
+
+add_executable(test_board_loop_clock test_board_loop_clock.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_loop.c)
+target_include_directories(test_board_loop_clock PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+    ${REPO_ROOT}/firmware/base_status/include
+    ${REPO_ROOT}/firmware/bms_daly/include
+    ${REPO_ROOT}/firmware/transport/include
+    ${REPO_ROOT}/firmware/canopen/include
+    ${REPO_ROOT}/firmware/drive/include
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/include
+    ${REPO_ROOT}/firmware/drive_core/include
+    ${REPO_ROOT}/firmware/motion_safety/include)
+target_link_libraries(test_board_loop_clock PRIVATE oamr_base_io m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_loop_clock PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_loop_clock COMMAND test_board_loop_clock)
+
+# The board's stdio policy (App/Src/board_stdio.c): the real file, compiled for the host.
+add_executable(test_board_stdio test_board_stdio.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_stdio.c)
+target_include_directories(test_board_stdio PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc")
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_stdio PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_stdio COMMAND test_board_stdio)

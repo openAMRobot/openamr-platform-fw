@@ -57,6 +57,14 @@ void oamr_host_observer_update(oamr_host_observer_t *obs, const oamr_host_if_t *
     }
 }
 
+void oamr_host_observer_forget_times(oamr_host_observer_t *obs)
+{
+    if (obs != NULL) {
+        obs->cmd_stamp_us = 0u;
+        obs->hb_stamp_us = 0u;
+    }
+}
+
 bool oamr_host_heartbeat_alive(const oamr_host_observer_t *obs, uint64_t now_us)
 {
     return obs != NULL && obs->initialised && obs->hb_stamp_us != 0u && now_us >= obs->hb_stamp_us &&

@@ -93,6 +93,24 @@ never 0. Callers store the epoch with a timestamp and treat a different epoch as
 (the loop resets the debouncers when it changes). The consumer-side check in `firmware/common`
 is unchanged.
 
+**Clock health (independent firmware audit, 18 Dec, finding H1).** The per-step comparison alone
+does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
+ticks against 1000 expected, inside the 2 ms tolerance, and the clock would report OK for ever
+while the watchdog is fed. `oamr_tick_clock` therefore also adds every step to a window of 20
+reference ms (10 x the tolerance) and compares the totals when the window is complete: the fine
+ticks must equal the reference time x 1000 within one tolerance (the errors of the single steps
+cancel, so the tolerance does not grow with the window). A failed window latches
+`OAMR_TICK_FAILED`: the status stays failed until reset, the epoch changes once, the published time
+follows the HAL tick alone, and `board_loop_pass()` drops the debounced inputs and the A/M reading
+and does not refresh the watchdog (`oamr_tick_status_ok` is the one test for "time may be used").
+A step reported `RESYNCED` is added to the window with the fine ticks as read, so alternating
+disagreeing and agreeing steps does not hide a stopped counter; a reference that falls behind by a
+few ms and then catches up cancels in the window and is not a failure. The last watchdog refresh
+after a stop is at most 20 reference ms later, against a run period of 95 to 109 ms; the IWDG then
+resets the board. Covered by `test_tick_clock` (the unit) and `test_board_loop_clock`, which compiles
+the real `board_loop.c` against host stand-ins and asserts the refresh count. Not covered by any
+host test, and listed in the bench checklist: that TIM13 really stops, and the reset follows, on the board.
+
 **IWDG1: boot period and run period.** The counter runs from the LSI: 32 kHz typical, 29.4 to
 33.6 kHz over -40..125 C (DS13313 Rev 5 Table 38, page 117; start-up 80 us typical, 130 us maximum).
 Timeout = prescaler x (reload + 1) / f_LSI. One prescaler, /8 (PR code 1, one count 250 us), for both
@@ -142,6 +160,20 @@ reading is younger than 60 ms. The gate allows the refresh only if every require
 passed. A stalled or failing pass therefore ends in a reset like a hung loop. `test_ioc_contract`
 checks the order in the source. In the Debug build only, `board_debug_stall_request` (set from a
 debugger) makes the next pass spin before any check, to test exactly this.
+
+**stdio (independent firmware audit, 18 Dec, finding H7).** The CubeMX `Core/Src/syscalls.c` defines `_read` and `_write`
+as weak functions that call `__io_getchar` and `__io_putchar`, which are weak too and which nothing here defines
+(the BSP versions are compiled only with `USE_COM_LOG`, which is 0). If any library routine (`printf`, `puts`,
+`fgetc`, an assertion or error message of a linked library) pulled them in, the call of the missing hook would be
+resolved to a no-op: `_write` would report the whole buffer written and `_read` the whole request read, filling the
+caller's buffer with whatever was left in a register, and nothing would say so. `App/Src/board_stdio.c` now defines `_read` and `_write` as strong
+functions that fail with -1 and `errno = ENOSYS` and never call a hook; the weak ones are not linked. The shipped
+Release and Debug images of this branch link no stdio at all (`nm` shows no `_write`, `_read`, `printf` or `__io_*` symbol
+and the map has no reference to them), so the policy matters for images that add a library that uses stdio (the
+micro-ROS client of the later phases): there it is what a stray call hits. A console, if one is wanted, is a separate
+bounded sink and must not share a transport with an agent link. Checked on the target C library in Renode
+(`tests/renode/stdio_smoke`: `write`, `read`, `printf`, `fputs` and `fgetc` all fail with ENOSYS, and the same image without
+the file shows the silent success) and by `test_board_stdio` and `test_stdio_has_no_absent_hook_path` on the host.
 
 **Reset cause.** RCC_RSR bits are cumulative and reset only by power-on reset, and several are
 set together (an IWDG1 timeout also sets PINRSTF; a power-on reset also sets PINRSTF and
@@ -205,9 +237,30 @@ in a reset. The outputs stay low through it. A board that cannot finish init res
 half second.
 
 Not covered, because it runs before the watchdog starts: the reset-cause capture, the safe output
-states, `MPU_Config` and `HAL_Init` itself. None waits for anything (register writes, the SysTick and
-flash setup). `SystemInit` does not wait either (`ExitRun0Mode`, system_stm32h7xx.c:474, is defined but
-not called).
+states, `MPU_Config`, `HAL_Init` itself and, before all of them, what `Reset_Handler` does before `main`.
+The first four are register writes with no waits (SysTick and flash setup). **The last one does wait**
+(independent firmware audit, 18 Dec, finding H4; an earlier version of this section wrongly said the
+function was not called): `Reset_Handler` calls `ExitRun0Mode` (system_stm32h7xx.c) first, before `.data`
+and `.bss` are initialised, which enables the LDO and waits for `PWR_CSR1.ACTVOSRDY`. The vendor loop had no
+limit, so a regulator that never reported ready hung the core before every safeguard in this document.
+The wait is now bounded (`oamr_early_wait_flag`, `OAMR_EARLY_PWR_READY_MAX_POLLS` reads, 640,001 at most,
+which is at least 10 ms at the 64 MHz reset clock and several times that in practice; the value is a
+design limit, TODO(Evans) in `oamr_early_boot.h`): when it runs out the core requests a system reset
+(`NVIC_SystemReset`) and does not go on to `SystemInit`, the data initialisation or any clock setting. The
+code uses no global or static data and no call but two small functions that the compiler inlines (the
+disassembly of the Release image shows only PWR_CR3, PWR_CSR1 and SCB_AIRCR accesses), so it is valid
+before the C runtime exists. A supply that never reports ready therefore gives a reset loop with one
+bounded wait per cycle; nothing but PWR_CR3 is written. Delayed and never-ready are covered by `test_early_wait`
+(host: the read count is exact at and around the bound), `test_ioc_contract` (no unbounded wait is left;
+the call is still first in `Reset_Handler`) and a Renode check on the real image with the PWR registers
+modelled as memory (`tests/renode/early_boot`: bounded resets, `main` never reached, no access to RCC or any
+other peripheral; ready at start, delayed ready and recovery after several resets reach `main`). The pin
+levels during these resets, and the real ready time, are bench items (bench checklist 18 and 19).
+
+The second wait for the same flag, in `SystemClock_Config` (the `VOSRDY` loop in the table below, and the
+wait inside `HAL_PWREx_ConfigSupply`), is a different case: it runs after `HAL_Init` and after the
+watchdog has started, so it is covered by the boot period (it is the first row of the table, and
+`test_early_power_wait_is_bounded` checks that the watchdog starts before `SystemClock_Config`).
 
 Blocking calls in init, with the HAL bound, and what the boot period does with them (all paths
 under `Drivers/STM32H7xx_HAL_Driver/Src/` unless noted):

@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #define OAMR_TICK_US_PER_S UINT64_C(1000000)
+#define OAMR_TICK_WINDOW_FACTOR 10u
 
 uint64_t oamr_tick_clock_ticks_to_us(uint64_t ticks, uint32_t hz)
 {
@@ -37,6 +38,10 @@ bool oamr_tick_clock_init(oamr_tick_clock_t *clock, uint8_t fine_bits,
     clock->last_us = 0u;
     clock->epoch = 0u;
     clock->discontinuities = 0u;
+    clock->window_ms = 0u;
+    clock->window_ref_ms = 0u;
+    clock->window_fine_ticks = 0u;
+    clock->failed = false;
     clock->started = false;
 
     if (fine_bits < 8u || fine_bits > 32u || fine_hz == 0u ||
@@ -52,6 +57,7 @@ bool oamr_tick_clock_init(oamr_tick_clock_t *clock, uint8_t fine_bits,
     clock->fine_hz = fine_hz;
     clock->ticks_per_ms = fine_hz / 1000u;
     clock->tolerance_ticks = (uint32_t)tolerance;
+    clock->window_ms = reference_tolerance_ms * OAMR_TICK_WINDOW_FACTOR;
     return true;
 }
 
@@ -80,6 +86,29 @@ static void oamr_tick_discontinuity(oamr_tick_clock_t *clock)
     clock->discontinuities += 1u;
 }
 
+/*
+ * Adds one step to the health window. Returns true if the window is
+ * complete and its totals disagree. The window then starts again either way.
+ */
+static bool oamr_tick_window_add(oamr_tick_clock_t *clock, uint32_t delta_ref,
+                                 uint64_t fine_ticks)
+{
+    uint64_t expected;
+    bool agree;
+
+    clock->window_ref_ms += delta_ref;
+    clock->window_fine_ticks += fine_ticks;
+    if (clock->window_ref_ms < clock->window_ms) {
+        return false;
+    }
+    expected = clock->window_ref_ms * clock->ticks_per_ms;
+    agree = (clock->window_fine_ticks + clock->tolerance_ticks >= expected) &&
+            (clock->window_fine_ticks <= expected + clock->tolerance_ticks);
+    clock->window_ref_ms = 0u;
+    clock->window_fine_ticks = 0u;
+    return !agree;
+}
+
 static oamr_tick_status_t oamr_tick_start(oamr_tick_clock_t *clock,
                                           uint32_t fine, uint32_t reference_ms,
                                           uint64_t *now_us)
@@ -87,6 +116,8 @@ static oamr_tick_status_t oamr_tick_start(oamr_tick_clock_t *clock,
     clock->last_fine = fine & clock->fine_mask;
     clock->last_ref_ms = reference_ms;
     clock->ticks = 0u;
+    clock->window_ref_ms = 0u;
+    clock->window_fine_ticks = 0u;
     clock->started = true;
     clock->epoch += 1u;
     *now_us = oamr_tick_publish(clock);
@@ -105,6 +136,7 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
     uint64_t range;
     uint64_t wraps = 0u;
     uint64_t candidate;
+    bool window_failed;
 
     if (!oamr_tick_usable(clock) || now_us == NULL) {
         return OAMR_TICK_INVALID_ARG;
@@ -118,9 +150,19 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
     if (delta_ref >= UINT32_C(0x80000000)) {
         clock->last_fine = fine;
         clock->last_ref_ms = reference_ms;
-        oamr_tick_discontinuity(clock);
+        if (!clock->failed) {
+            oamr_tick_discontinuity(clock);
+        }
         *now_us = oamr_tick_publish(clock);
-        return OAMR_TICK_BACKWARDS;
+        return clock->failed ? OAMR_TICK_FAILED : OAMR_TICK_BACKWARDS;
+    }
+    if (clock->failed) {
+        /* Latched. Time keeps following the reference, the only clock left. */
+        clock->last_fine = fine;
+        clock->last_ref_ms = reference_ms;
+        clock->ticks += (uint64_t)delta_ref * clock->ticks_per_ms;
+        *now_us = oamr_tick_publish(clock);
+        return OAMR_TICK_FAILED;
     }
 
     delta_fine = (fine - clock->last_fine) & clock->fine_mask;
@@ -135,10 +177,25 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
 
     clock->last_fine = fine;
     clock->last_ref_ms = reference_ms;
+    window_failed = oamr_tick_window_add(clock, delta_ref,
+                                         candidate <= high ? candidate : (uint64_t)delta_fine);
     if (candidate <= high) {
+        if (window_failed) {
+            clock->failed = true;
+            clock->ticks += expected;
+            oamr_tick_discontinuity(clock);
+            *now_us = oamr_tick_publish(clock);
+            return OAMR_TICK_FAILED;
+        }
         clock->ticks += candidate;
         *now_us = oamr_tick_publish(clock);
         return OAMR_TICK_OK;
+    }
+    /* The step is a disagreement already. It still counts in the window, with the
+     * fine ticks as read (no wrap assumed), so that it cannot be used to keep the
+     * window from completing. */
+    if (window_failed) {
+        clock->failed = true;
     }
     clock->ticks += expected;
     oamr_tick_discontinuity(clock);
@@ -171,6 +228,11 @@ oamr_tick_status_t oamr_tick_clock_update_unreferenced(oamr_tick_clock_t *clock,
     clock->ticks += delta_fine;
     *now_us = oamr_tick_publish(clock);
     return OAMR_TICK_OK;
+}
+
+bool oamr_tick_clock_failed(const oamr_tick_clock_t *clock)
+{
+    return clock != NULL && clock->failed;
 }
 
 uint32_t oamr_tick_clock_epoch(const oamr_tick_clock_t *clock)

@@ -297,6 +297,20 @@ static void test_the_three_states_of_the_stopped_rule(void) {
   CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN);
 }
 
+static void test_a_clock_discontinuity_makes_the_stopped_state_unknown(void) {
+  oamr_base_stopped_t s;
+
+  oamr_base_stopped_init(&s, 1.0f, 500u * MS);
+  (void)oamr_base_stopped_update(&s, 1000u * MS, true, 0.0f, 0.0f);
+  CHECK(oamr_base_stopped_update(&s, 1600u * MS, true, 0.0f, 0.0f));
+  oamr_base_stopped_reset(&s);
+  CHECK(oamr_base_stopped_obs(&s) == OAMR_OBS_UNKNOWN && !s.stopped);
+  CHECK(!oamr_base_stopped_update(&s, 1610u * MS, true, 0.0f, 0.0f)); /* the hold starts again from the first sample after it */
+  CHECK(!oamr_base_stopped_update(&s, 2100u * MS, true, 0.0f, 0.0f));
+  CHECK(oamr_base_stopped_update(&s, 2110u * MS, true, 0.0f, 0.0f));
+  oamr_base_stopped_reset(NULL);
+}
+
 static void test_stopped_needs_both_wheels_below_the_threshold_for_the_whole_time(void) {
   oamr_base_stopped_t s;
 
@@ -359,6 +373,7 @@ int main(void) {
   RUN(test_the_pacer_survives_a_long_gap_a_wrap_and_a_clock_that_goes_back);
   RUN(test_the_first_sample_at_time_zero_starts_the_hold);
   RUN(test_the_three_states_of_the_stopped_rule);
+  RUN(test_a_clock_discontinuity_makes_the_stopped_state_unknown);
   RUN(test_stopped_needs_both_wheels_below_the_threshold_for_the_whole_time);
   RUN(test_the_boot_identity_is_a_hash_at_power_up_and_one_more_at_a_warm_reset);
   return TEST_END();

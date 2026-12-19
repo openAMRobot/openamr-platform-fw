@@ -248,6 +248,8 @@ void oamr_base_stopped_init(oamr_base_stopped_t *s, float rpm_threshold, uint64_
 bool oamr_base_stopped_update(oamr_base_stopped_t *s, uint64_t now_us, bool valid, float left_rpm, float right_rpm);
 /* OAMR_OBS_UNKNOWN (no valid feedback, boot), OAMR_OBS_NO (moving or the hold has not run out) or OAMR_OBS_YES. */
 uint32_t oamr_base_stopped_obs(const oamr_base_stopped_t *s);
+/* A clock discontinuity: the start of the hold and the last answer prove nothing; UNKNOWN until a new valid sample. */
+void oamr_base_stopped_reset(oamr_base_stopped_t *s);
 
 #ifdef __cplusplus
 }

@@ -19,6 +19,8 @@
 
 #include <stdint.h>
 
+#include "oamr_early_boot.h" /* the regulator-ready wait before main(): also used by system_stm32h7xx.c */
+
 /* ---- Clock tree: OpenAMRobot.ioc RCC.* and SystemClock_Config() ---------- */
 
 /* The clock source (HSE), PLL1 dividers and the derived SYSCLK, HCLK and PCLK1
