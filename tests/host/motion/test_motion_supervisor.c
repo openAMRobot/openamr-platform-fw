@@ -529,10 +529,10 @@ static void test_a_later_request_of_the_same_command_does_not_stand_in_for_the_o
     sim.drive_follows = false;
     pass(1u, false);
     sim.hold_id = sim.last_req; /* the first request is never reported transmitted (it is still in the FIFO) */
-    pass(100u, false);          /* the retry is a second request ... */
-    pass(5u, false);            /* ... transmitted at the next poll */
-    CHECK(sim.next_req >= 2u && sim.req_tx[sim.last_req] != 0u && m.confirm_us == 0u);
-    sim.statusword = 0x0050u; /* the drive shows what a disable gives, after the transmission of the retry */
+    pass(100u, false);          /* the retry is due, but the first request is still queued: the retry is not queued behind it (round 5, "TX capacity") ... */
+    pass(5u, false);
+    CHECK(sim.next_req == sim.last_req && sim.req_tx[sim.last_req] == 0u && m.confirm_us == 0u); /* ... so there is no second request that could stand in for the first */
+    sim.statusword = 0x0050u; /* the drive shows what a disable gives: nothing was transmitted to cause it */
     pass(5u, false);
     CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.stop_tx_us == 0u && m.confirm_block == OAMR_CONFIRM_NONE);
 }
