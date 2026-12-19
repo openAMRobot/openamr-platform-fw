@@ -3,6 +3,7 @@
 
 #include "board_clock.h"
 #include "board_fdcan_rx.h"
+#include "oamr/can_tx_tracker.h"
 #include "oamr/lift_tx.h"
 #include "main.h"
 #include "oamr_lift_config.h"
@@ -26,12 +27,12 @@ static volatile uint32_t rx_tail; /* written by the main loop */
 board_can_stats_t can3_stats;
 
 static uint32_t tx_hw_free(void *ctx);
-static bool tx_hw_add(void *ctx, const oamr_co_frame_t *frame, uint32_t *element);
+static bool tx_hw_add(void *ctx, const void *frame_in, uint32_t *element);
 static uint32_t tx_hw_pending(void *ctx);
 static uint32_t tx_hw_occurred(void *ctx);
 static uint32_t tx_hw_cancelled(void *ctx);
 static void tx_hw_cancel(void *ctx, uint32_t mask);
-static oamr_lift_tx_t can3_tx;
+static oamr_can_tx_t can3_tx; /* the tracker of firmware/transport (finding H2), the same one as FDCAN1: the lift link's frames are mapped onto it by oamr/lift_tx.h */
 static bool can3_tx_ready;
 
 bool board_can3_start(void)
@@ -63,7 +64,7 @@ bool board_can3_start(void)
     return false;
   }
   {
-    oamr_lift_tx_hw_t hw;
+    oamr_can_tx_hw_t hw;
 
     hw.free_level = tx_hw_free;
     hw.add = tx_hw_add;
@@ -71,7 +72,7 @@ bool board_can3_start(void)
     hw.occurred = tx_hw_occurred;
     hw.cancelled = tx_hw_cancelled;
     hw.cancel = tx_hw_cancel;
-    can3_tx_ready = oamr_lift_tx_init(&can3_tx, &hw, NULL, 1U); /* the last element of the 4 is for a deny */
+    can3_tx_ready = oamr_can_tx_init(&can3_tx, &hw, NULL, 1U, 1U); /* the last of the 4 elements is for a deny (a stop-class frame of the tracker); a grant and a heartbeat need more than one free */
   }
   can3_stats.started = 1U;
   return can3_tx_ready;
@@ -141,7 +142,7 @@ bool board_can3_pop(oamr_co_frame_t *frame, uint64_t *rx_us)
   return true;
 }
 
-/* ---- the transmit side: the delivery-aware tracker of firmware/lift_link (oamr/lift_tx.h) on the registers of FDCAN3 ------------------------------------------- */
+/* ---- the transmit side: the transmit tracker of firmware/transport (the same module as FDCAN1; the lift link is mapped onto it by oamr/lift_tx.h) on the registers of FDCAN3 ------------------------------------------- */
 
 static uint32_t tx_hw_free(void *ctx)
 {
@@ -149,8 +150,9 @@ static uint32_t tx_hw_free(void *ctx)
   return HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan3);
 }
 
-static bool tx_hw_add(void *ctx, const oamr_co_frame_t *frame, uint32_t *element)
+static bool tx_hw_add(void *ctx, const void *frame_in, uint32_t *element)
 {
+  const oamr_co_frame_t *frame = (const oamr_co_frame_t *)frame_in;
   FDCAN_TxHeaderTypeDef header;
   uint8_t data[8];
   uint32_t latest;
@@ -210,7 +212,7 @@ static void tx_hw_cancel(void *ctx, uint32_t mask)
   (void)HAL_FDCAN_AbortTxRequest(&hfdcan3, mask);
 }
 
-bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token)
+bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint64_t now_us, uint32_t *token)
 {
   uint32_t full_before;
 
@@ -221,7 +223,7 @@ bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx
     return false;
   }
   full_before = can3_tx.refused_reserved + can3_tx.refused_full;
-  if (!oamr_lift_tx_send(&can3_tx, frame, cls, token))
+  if (!oamr_lift_tx_send_cb(&can3_tx, frame, cls, now_us, token))
   {
     if ((can3_tx.refused_reserved + can3_tx.refused_full) != full_before)
     {
@@ -237,13 +239,13 @@ bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx
   return true;
 }
 
-oamr_lift_tx_status_t board_can3_tx_status(void *ctx, uint32_t token)
+oamr_lift_tx_status_t board_can3_tx_status(void *ctx, uint32_t token, uint64_t now_us)
 {
   (void)ctx;
-  return oamr_lift_tx_status(&can3_tx, token);
+  return oamr_lift_tx_status_cb(&can3_tx, token, now_us);
 }
 
-const oamr_lift_tx_t *board_can3_tx(void)
+const oamr_can_tx_t *board_can3_tx(void)
 {
   return &can3_tx;
 }
@@ -257,7 +259,12 @@ void board_can3_poll_state(void)
   {
     return;
   }
-  oamr_lift_tx_poll(&can3_tx); /* settle what the controller has finished: the grants that were cancelled, the frames that went out */
+  {
+    uint64_t now_us = 0U;
+
+    (void)board_clock_now_us(&now_us);
+    oamr_can_tx_poll(&can3_tx, now_us); /* settle what the controller has finished: the grants that were cancelled, the frames that went out */
+  }
   if (HAL_FDCAN_GetProtocolStatus(&hfdcan3, &status) == HAL_OK)
   {
     can3_stats.bus_off = (status.BusOff != 0U) ? 1U : 0U;

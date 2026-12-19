@@ -8,17 +8,17 @@
  * The defect: the permit link treated "the controller accepted the frame into its transmit FIFO" as "the frame went out". The FIFO is strictly in order and auto-retries,
  * so a GRANT that was accepted earlier can still be pending ahead of the DENY of a withdrawal, and heartbeat and NMT frames compete for the same few elements.
  *
- * What this module does, on top of the controller's registers (TXBRP request pending, TXBTO transmission occurred, TXBCF cancellation finished, TXBCR cancel):
- *   - every frame has a CLASS: GRANT (a permit frame whose flag is 1), DENY (a permit frame whose flag is 0) or OTHER (heartbeat, NMT);
- *   - ROOM is reserved for the DENY: a GRANT or an OTHER frame is accepted only while more than reserve elements are free; a DENY may use the last element;
- *   - a permit frame (GRANT or DENY) SUPERSEDES the GRANTs that are still pending: their cancellation is requested before the new frame is queued. A cancel only succeeds
- *     on an element that is not yet on the wire; one that was transmitted all the same is counted (cancel_lost_race) and was, by the order of the FIFO, on the bus BEFORE
- *     the frame that superseded it;
- *   - ACCEPTANCE is told from COMPLETION: oamr_lift_tx_status() says PENDING (accepted, still waiting for the bus), TRANSMITTED (the controller reports the transmission:
- *     TXBTO) or NOT_SENT (cancelled, flushed, or no longer known). Only TRANSMITTED is a delivery, and it is the controller's report that the frame went out, not proof that
- *     CTL-017 received or acted on it.
- * The behaviour of the real controller (the free level after a cancellation in FIFO mode, the order after a bus error) is a first power-up item; the host tests run on a model.
+ * There is ONE mechanism for that on this firmware, the transmit tracker of firmware/transport (can_tx_tracker.h, finding H2 of the motion path): this file is only the
+ * mapping of the lift link's vocabulary onto it, not a second tracker. The mapping:
+ *   GRANT (a permit frame whose flag is 1)  is the tracker's TARGET: accepted only while more than reserve_target elements are free, and CANCELLED when a stop-class frame is queued;
+ *   DENY  (a permit frame whose flag is 0)  is its CONTROL, a stop-class frame: it may use the last element, it cancels the grants that are still queued before it is queued,
+ *                                           and its identity (the sequence of oamr_can_tx_send_ex) is kept after its completion, so that "what became of THIS deny" has an answer;
+ *   OTHER (heartbeat, NMT)                  is its OTHER: accepted only while more than reserve_other elements are free.
+ * ACCEPTANCE is told from COMPLETION by oamr_can_tx_outcome(): PENDING (accepted, still waiting for the bus), TRANSMITTED (the controller reports the transmission: TXBTO, for this
+ * very request) or NOT_SENT (cancelled, finished with no flag, or no longer known). Only TRANSMITTED is a delivery, and it is the controller's report that the frame went out, not proof
+ * that CTL-017 received or acted on it. The free level after a cancel in FIFO mode and the order after a bus error are first power-up items (checklist item 49).
  */
+#include "oamr/can_tx_tracker.h"
 #include "oamr/co_frame.h"
 
 #include <stdbool.h>
@@ -40,69 +40,9 @@ typedef enum {
     OAMR_LIFT_TX_NOT_SENT     /* cancelled, flushed or unknown: it did not (or may not) go out */
 } oamr_lift_tx_status_t;
 
-#define OAMR_LIFT_TX_MAX_ELEMENTS 32u
-#define OAMR_LIFT_TX_DONE_RING 8u
-
-typedef struct {
-    uint32_t (*free_level)(void *ctx);                                       /* free elements of the transmit FIFO */
-    bool (*add)(void *ctx, const oamr_co_frame_t *frame, uint32_t *element); /* queue it; *element is the buffer index the controller used */
-    uint32_t (*pending)(void *ctx);                                          /* TXBRP */
-    uint32_t (*occurred)(void *ctx);                                         /* TXBTO */
-    uint32_t (*cancelled)(void *ctx);                                        /* TXBCF */
-    void (*cancel)(void *ctx, uint32_t mask);                                /* TXBCR */
-} oamr_lift_tx_hw_t;
-
-typedef struct {
-    oamr_lift_tx_class_t cls;
-    uint32_t token;
-    bool cancel_requested;
-} oamr_lift_tx_element_t;
-
-typedef struct {
-    bool used;
-    uint32_t token;
-    oamr_lift_tx_status_t status;
-} oamr_lift_tx_done_t;
-
-typedef struct {
-    oamr_lift_tx_hw_t hw;
-    void *ctx;
-    uint32_t reserve;
-    uint32_t tracked;
-    oamr_lift_tx_element_t element[OAMR_LIFT_TX_MAX_ELEMENTS];
-    oamr_lift_tx_done_t done[OAMR_LIFT_TX_DONE_RING];
-    uint32_t done_next;
-    /* counters */
-    uint32_t sent[3];             /* accepted, by class */
-    uint32_t refused_reserved;    /* a GRANT or OTHER frame refused to keep the last element for the DENY */
-    uint32_t refused_full;        /* a DENY that found no free element (after the superseded GRANTs were cancelled) */
-    uint32_t errors;
-    uint32_t cancel_requests;     /* elements for which a cancel was requested */
-    uint32_t grants_cancelled;    /* GRANTs that never went out */
-    uint32_t cancel_lost_race;    /* a cancel was requested, the frame was transmitted all the same */
-    uint32_t transmitted;         /* all tracked elements seen transmitted */
-    uint32_t unknown_completions; /* an element that is no longer pending with neither TXBTO nor TXBCF set */
-} oamr_lift_tx_t;
-
-/* reserve: elements that only a DENY may take (at least 1). false on bad arguments. */
-bool oamr_lift_tx_init(oamr_lift_tx_t *t, const oamr_lift_tx_hw_t *hw, void *ctx, uint32_t reserve);
-
-/* Queue a frame. token is the caller's identity of it (unique per frame): it is what oamr_lift_tx_status() is asked about. false = not accepted (reserved, full, error). */
-bool oamr_lift_tx_send(oamr_lift_tx_t *t, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token);
-
-/* Read the outcome of the tracked elements. */
-void oamr_lift_tx_poll(oamr_lift_tx_t *t);
-
-/* Request the cancellation of every GRANT that is still pending; returns how many were requested. */
-uint32_t oamr_lift_tx_cancel_grants(oamr_lift_tx_t *t);
-
-/* PENDING while the element of token is waiting for the bus; TRANSMITTED or NOT_SENT once it is settled; NOT_SENT for a token that is not known (the ring of outcomes holds
- * the last OAMR_LIFT_TX_DONE_RING settled frames). */
-oamr_lift_tx_status_t oamr_lift_tx_status(oamr_lift_tx_t *t, uint32_t token);
-
-/* The same two operations with the signatures of the link's callbacks (oamr/lift_link.h); ctx is the oamr_lift_tx_t. */
-bool oamr_lift_tx_send_cb(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token);
-oamr_lift_tx_status_t oamr_lift_tx_status_cb(void *ctx, uint32_t token);
+/* The two callbacks of the link (oamr/lift_link.h) on a tracker; ctx is the oamr_can_tx_t. send_cb: *token is the identity of the accepted frame (never 0; 0 when it was not accepted). */
+bool oamr_lift_tx_send_cb(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint64_t now_us, uint32_t *token);
+oamr_lift_tx_status_t oamr_lift_tx_status_cb(void *ctx, uint32_t token, uint64_t now_us);
 
 #ifdef __cplusplus
 }

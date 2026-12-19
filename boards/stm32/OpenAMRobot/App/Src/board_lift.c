@@ -7,6 +7,7 @@
 #include "board_clock.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_loop.h"
 #include "board_motion.h"
 #include "main.h"
 #include "oamr/lift_blocking.h"
@@ -145,7 +146,7 @@ static void update_record(uint64_t now_us, bool blocking, const oamr_drive_wheel
   r->permit_withdraw_lost = lift.permit_withdraw_lost;
   r->permit_grants_withheld = lift.permit_grants_withheld;
   r->deny_inflight = lift.deny_inflight ? 1U : 0U;
-  r->tx_grants_cancelled = board_can3_tx()->grants_cancelled;
+  r->tx_grants_cancelled = board_can3_tx()->targets_cancelled;
   r->tx_cancel_lost_race = board_can3_tx()->cancel_lost_race;
   r->tx_refused_reserved = board_can3_tx()->refused_reserved;
   r->tx_refused_full = board_can3_tx()->refused_full;
@@ -184,9 +185,9 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
   oamr_lift_blocking_in_t bi;
   board_motion_lift_view_t mv;
 
-  if (!ready)
+  if (!ready || !board_loop_time_valid())
   {
-    return;
+    return; /* no retry, no heartbeat and no permit frame goes out on a time that cannot be trusted (board_loop calls this only on a trusted pass; this keeps it so): CTL-017's own 200 ms stale rule withdraws the permit on the silence */
   }
   board_can3_poll_state();
   while (board_can3_pop(&frame, &rx_us))

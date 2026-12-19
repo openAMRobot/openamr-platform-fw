@@ -4,6 +4,7 @@
 
 #include "board_can.h"
 #include "oamr/co_frame.h"
+#include "oamr/can_tx_tracker.h"
 #include "oamr/lift_tx.h"
 
 #include <stdbool.h>
@@ -35,11 +36,11 @@ extern board_can_stats_t can3_stats;
 /* Configure the acceptance filter, enable the receive interrupt, start the controller. false on a HAL error. */
 bool board_can3_start(void);
 
-bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token);
-oamr_lift_tx_status_t board_can3_tx_status(void *ctx, uint32_t token);
+bool board_can3_send_class(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint64_t now_us, uint32_t *token);
+oamr_lift_tx_status_t board_can3_tx_status(void *ctx, uint32_t token, uint64_t now_us);
 
-/* The tracker, for the record of the module (read only). */
-const oamr_lift_tx_t *board_can3_tx(void);
+/* The tracker of firmware/transport (the same module as FDCAN1's), for the record of the module (read only). */
+const oamr_can_tx_t *board_can3_tx(void);
 
 /* Oldest queued frame and its receive time; false when the queue is empty. Main loop only. */
 bool board_can3_pop(oamr_co_frame_t *frame, uint64_t *rx_us);

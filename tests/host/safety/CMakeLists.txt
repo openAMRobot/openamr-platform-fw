@@ -18,6 +18,7 @@ add_library(oamr_lift STATIC
     ${REPO_ROOT}/firmware/safety/src/base_permit.c
     ${REPO_ROOT}/firmware/safety/src/motion_interlock.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_link.c
+    ${REPO_ROOT}/firmware/transport/src/can_tx_tracker.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_tx.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_blocking.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_permit.c
@@ -27,6 +28,7 @@ add_library(oamr_lift STATIC
 target_include_directories(oamr_lift PUBLIC
     ${REPO_ROOT}/firmware/safety/include
     ${REPO_ROOT}/firmware/lift_link/include
+    ${REPO_ROOT}/firmware/transport/include
     ${REPO_ROOT}/firmware/canopen/include
     ${REPO_ROOT}/firmware/common/include
 )

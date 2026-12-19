@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The delivery of the permit frames on the lift bus (independent firmware audit, 19 Dec spot-check, finding H3): acceptance by the controller is not transmission.
- * The tests run the real link (firmware/lift_link/src/lift_link.c) on the real tracker (firmware/lift_link/src/lift_tx.c) on a model of the 4-element transmit
+ * The tests run the real link (firmware/lift_link/src/lift_link.c) on the transmit tracker of firmware/transport (the one of FDCAN1, can_tx_tracker.c) through the
+ * mapping of oamr/lift_tx.h, on a model of the 4-element transmit
  * FIFO of FDCAN3 with the registers the tracker reads (TXBRP, TXBTO, TXBCF, TXBCR). The model is strictly in order; it can be blocked (nothing goes out), it can
  * keep the oldest element "on the wire" (a cancel loses the race), and it can flush everything (cancelled without being sent). How the real controller behaves is
  * a first power-up item.
  */
 #include "test_harness.h"
 
+#include "oamr/can_tx_tracker.h"
 #include "oamr/lift_link.h"
 #include "oamr/lift_tx.h"
 
@@ -48,8 +50,9 @@ static uint32_t fifo_free(void *ctx)
     return n;
 }
 
-static bool fifo_add(void *ctx, const oamr_co_frame_t *frame, uint32_t *element)
+static bool fifo_add(void *ctx, const void *frame_in, uint32_t *element)
 {
+    const oamr_co_frame_t *frame = (const oamr_co_frame_t *)frame_in;
     fifo_t *f = (fifo_t *)ctx;
     unsigned i;
 
@@ -154,14 +157,14 @@ static void fifo_vanish(fifo_t *f, unsigned i) /* an element that finishes with 
 
 typedef struct {
     fifo_t fifo;
-    oamr_lift_tx_t tx;
+    oamr_can_tx_t tx;
     oamr_lift_link_t l;
     uint64_t now;
 } rig_t;
 
-static oamr_lift_tx_hw_t hw(void)
+static oamr_can_tx_hw_t hw(void)
 {
-    oamr_lift_tx_hw_t h;
+    oamr_can_tx_hw_t h;
 
     h.free_level = fifo_free;
     h.add = fifo_add;
@@ -175,10 +178,10 @@ static oamr_lift_tx_hw_t hw(void)
 static void rig_init(rig_t *r, uint32_t reserve)
 {
     oamr_lift_link_cfg_t c;
-    const oamr_lift_tx_hw_t h = hw();
+    const oamr_can_tx_hw_t h = hw();
 
     memset(r, 0, sizeof(*r));
-    CHECK(oamr_lift_tx_init(&r->tx, &h, &r->fifo, reserve));
+    CHECK(oamr_can_tx_init(&r->tx, &h, &r->fifo, reserve, reserve));
     memset(&c, 0, sizeof(c));
     c.node_id = NODE;
     c.base_node_id = BASE;
@@ -253,44 +256,50 @@ static oamr_co_frame_t other_frame(uint32_t id)
     return f;
 }
 
-/* ---- the tracker alone ---- */
+/* ---- the mapping on the tracker alone ---- */
 
-static void test_the_tracker_tells_acceptance_from_transmission(void)
+static uint64_t clock_us = 1000u;
+
+static bool send(oamr_can_tx_t *t, const oamr_co_frame_t *f, oamr_lift_tx_class_t cls, uint32_t *token)
 {
-    fifo_t f;
-    oamr_lift_tx_t t;
-    const oamr_lift_tx_hw_t h = hw();
-    const oamr_co_frame_t fr = other_frame(0x410u);
-
-    memset(&f, 0, sizeof(f));
-    CHECK(oamr_lift_tx_init(&t, &h, &f, 1u));
-    CHECK(oamr_lift_tx_send(&t, &fr, OAMR_LIFT_TX_DENY, 7u));
-    CHECK(oamr_lift_tx_status(&t, 7u) == OAMR_LIFT_TX_PENDING); /* accepted: not delivered */
-    fifo_transmit(&f, 1u);
-    CHECK(oamr_lift_tx_status(&t, 7u) == OAMR_LIFT_TX_TRANSMITTED);
-    CHECK(oamr_lift_tx_status(&t, 7u) == OAMR_LIFT_TX_TRANSMITTED); /* and it stays known */
-    CHECK(oamr_lift_tx_send(&t, &fr, OAMR_LIFT_TX_DENY, 8u));
-    fifo_flush(&f);
-    CHECK(oamr_lift_tx_status(&t, 8u) == OAMR_LIFT_TX_NOT_SENT); /* cancelled: never went out */
-    CHECK(oamr_lift_tx_send(&t, &fr, OAMR_LIFT_TX_DENY, 9u));
-    fifo_vanish(&f, 0u);
-    fifo_vanish(&f, 1u);
-    CHECK(oamr_lift_tx_status(&t, 9u) == OAMR_LIFT_TX_NOT_SENT); /* neither flag: no claim that it went out */
-    CHECK(t.unknown_completions >= 1u);
-    CHECK(oamr_lift_tx_status(&t, 99u) == OAMR_LIFT_TX_NOT_SENT); /* a token that is not known */
+    clock_us += 1000u;
+    return oamr_lift_tx_send_cb(t, f, cls, clock_us, token);
 }
 
-static void test_init_refuses_bad_arguments(void)
+static oamr_lift_tx_status_t status(oamr_can_tx_t *t, uint32_t token)
+{
+    clock_us += 1000u;
+    return oamr_lift_tx_status_cb(t, token, clock_us);
+}
+
+static void test_the_mapping_tells_acceptance_from_transmission(void)
 {
     fifo_t f;
-    oamr_lift_tx_t t;
-    oamr_lift_tx_hw_t h = hw();
+    oamr_can_tx_t t;
+    const oamr_can_tx_hw_t h = hw();
+    const oamr_co_frame_t fr = other_frame(0x410u);
+    uint32_t a = 0u;
+    uint32_t b = 0u;
+    uint32_t c = 0u;
 
     memset(&f, 0, sizeof(f));
-    CHECK(!oamr_lift_tx_init(&t, &h, &f, 0u)); /* a reserve of 0 would keep nothing for a deny */
-    CHECK(!oamr_lift_tx_init(NULL, &h, &f, 1u));
-    h.cancel = NULL;
-    CHECK(!oamr_lift_tx_init(&t, &h, &f, 1u));
+    CHECK(oamr_can_tx_init(&t, &h, &f, 1u, 1u));
+    CHECK(send(&t, &fr, OAMR_LIFT_TX_DENY, &a) && a != 0u);
+    CHECK(status(&t, a) == OAMR_LIFT_TX_PENDING); /* accepted: not delivered */
+    fifo_transmit(&f, 1u);
+    CHECK(status(&t, a) == OAMR_LIFT_TX_TRANSMITTED);
+    CHECK(status(&t, a) == OAMR_LIFT_TX_TRANSMITTED); /* and it stays known */
+    CHECK(send(&t, &fr, OAMR_LIFT_TX_DENY, &b) && b != 0u && b != a);
+    fifo_flush(&f);
+    CHECK(status(&t, b) == OAMR_LIFT_TX_NOT_SENT); /* cancelled: never went out */
+    CHECK(send(&t, &fr, OAMR_LIFT_TX_DENY, &c));
+    fifo_vanish(&f, 0u);
+    fifo_vanish(&f, 1u);
+    CHECK(status(&t, c) == OAMR_LIFT_TX_NOT_SENT); /* neither flag: no claim that it went out */
+    CHECK(t.unknown_completions >= 1u);
+    CHECK(status(&t, 99999u) != OAMR_LIFT_TX_TRANSMITTED); /* an identity that was never issued is not a delivery */
+    CHECK(status(&t, 0u) == OAMR_LIFT_TX_NOT_SENT);
+    CHECK(!oamr_lift_tx_send_cb(NULL, &fr, OAMR_LIFT_TX_DENY, clock_us, &a) && a == 0u);
 }
 
 static void test_the_last_element_is_for_a_deny(void)
@@ -298,19 +307,21 @@ static void test_the_last_element_is_for_a_deny(void)
     rig_t r;
     const oamr_co_frame_t o = other_frame(0x701u);
     const oamr_co_frame_t d = other_frame(0x410u);
+    uint32_t tok = 0u;
+    uint32_t deny = 0u;
 
     rig_init(&r, 1u);
     r.fifo.blocked = true;
-    CHECK(oamr_lift_tx_send(&r.tx, &o, OAMR_LIFT_TX_OTHER, 0u));
-    CHECK(oamr_lift_tx_send(&r.tx, &o, OAMR_LIFT_TX_OTHER, 0u));
-    CHECK(oamr_lift_tx_send(&r.tx, &o, OAMR_LIFT_TX_OTHER, 0u));
-    CHECK(!oamr_lift_tx_send(&r.tx, &o, OAMR_LIFT_TX_OTHER, 0u)); /* heartbeat and NMT do not take the last element */
-    CHECK(!oamr_lift_tx_send(&r.tx, &d, OAMR_LIFT_TX_GRANT, 1u)); /* nor does a grant */
+    CHECK(send(&r.tx, &o, OAMR_LIFT_TX_OTHER, &tok));
+    CHECK(send(&r.tx, &o, OAMR_LIFT_TX_OTHER, &tok));
+    CHECK(send(&r.tx, &o, OAMR_LIFT_TX_OTHER, &tok));
+    CHECK(!send(&r.tx, &o, OAMR_LIFT_TX_OTHER, &tok)); /* heartbeat and NMT do not take the last element */
+    CHECK(!send(&r.tx, &d, OAMR_LIFT_TX_GRANT, &tok)); /* nor does a grant */
     CHECK(r.tx.refused_reserved == 2u);
-    CHECK(oamr_lift_tx_send(&r.tx, &d, OAMR_LIFT_TX_DENY, 2u));   /* a deny does */
-    CHECK(!oamr_lift_tx_send(&r.tx, &d, OAMR_LIFT_TX_DENY, 3u));  /* and when nothing at all is free it is refused and counted */
+    CHECK(send(&r.tx, &d, OAMR_LIFT_TX_DENY, &deny));  /* a deny does */
+    CHECK(!send(&r.tx, &d, OAMR_LIFT_TX_DENY, &tok));  /* and when nothing at all is free it is refused and counted */
     CHECK(r.tx.refused_full == 1u);
-    CHECK(oamr_lift_tx_status(&r.tx, 2u) == OAMR_LIFT_TX_PENDING);
+    CHECK(status(&r.tx, deny) == OAMR_LIFT_TX_PENDING);
 }
 
 /* ---- the link on the tracker ---- */
@@ -327,15 +338,15 @@ static void test_an_accepted_but_delayed_grant_is_superseded_by_the_deny(void)
     rig_init(&r, 1u);
     r.fifo.blocked = true;
     oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
-    tick(&r, 60, false); /* a grant at 1 ms and another at 50 ms: both accepted, the bus is stuck; the second supersedes the first */
+    tick(&r, 60, false); /* a grant at 1 ms and another at 50 ms: both accepted and queued, the bus is stuck */
     CHECK(r.l.permit_frames == 2u);
-    CHECK(r.tx.sent[OAMR_LIFT_TX_GRANT] == 2u && r.tx.grants_cancelled == 1u);
+    CHECK(r.tx.sent[OAMR_CAN_TX_CLASS_TARGET] == 2u && r.tx.targets_cancelled == 0u);
     oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_BASE_MOVING);
     tick(&r, 1, false);
     CHECK(r.l.permit_withdraw_frames == 1u);      /* accepted ... */
     CHECK(r.l.permit_withdraw_transmitted == 0u); /* ... and not delivered */
     CHECK(r.l.deny_inflight);
-    CHECK(r.tx.grants_cancelled == 2u);           /* the grant that was queued ahead of the deny will never go out */
+    CHECK(r.tx.targets_cancelled == 2u);           /* the grant that was queued ahead of the deny will never go out */
     r.fifo.blocked = false;
     tick(&r, 3, true);
     CHECK(r.l.permit_withdraw_transmitted == 1u && !r.l.deny_inflight && r.l.permit_withdraw_lost == 0u);
@@ -394,10 +405,10 @@ static void test_a_delayed_deny_holds_back_every_later_grant(void)
     tick(&r, 1, false);
     CHECK(r.l.permit_withdraw_frames == 1u && r.l.deny_inflight);
     deny_seq = r.l.seq;
-    accepted_grants = r.tx.sent[OAMR_LIFT_TX_GRANT];
+    accepted_grants = r.tx.sent[OAMR_CAN_TX_CLASS_TARGET];
     oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE); /* the evidence recovers while the deny is still queued */
     tick(&r, 160, false);
-    CHECK(r.tx.sent[OAMR_LIFT_TX_GRANT] == accepted_grants);     /* no grant was accepted: the deny's transmission is not known */
+    CHECK(r.tx.sent[OAMR_CAN_TX_CLASS_TARGET] == accepted_grants);     /* no grant was accepted: the deny's transmission is not known */
     CHECK(r.l.permit_grants_withheld > 0u);
     CHECK(r.l.seq == deny_seq);
     r.fifo.blocked = false;
@@ -459,7 +470,7 @@ static void test_a_refused_deny_then_recovered_evidence_still_sends_the_deny_fir
     oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
     tick(&r, 60, true);
     r.fifo.blocked = true;
-    oamr_lift_tx_poll(&r.tx); /* what went out is settled before another user takes its elements */
+    oamr_can_tx_poll(&r.tx, r.now); /* what went out is settled before another user takes its elements */
     for (i = 0u; i < SLOTS; ++i) {
         CHECK(fifo_add(&r.fifo, &o, &e)); /* the FIFO is full of frames that are not the link's */
     }
@@ -495,7 +506,7 @@ static void test_heartbeats_cannot_use_up_the_room_of_a_deny(void)
     for (i = 0u; i < 4u; ++i) {
         const oamr_co_frame_t o = other_frame(0x701u);
 
-        (void)oamr_lift_tx_send(&r.tx, &o, OAMR_LIFT_TX_OTHER, 0u); /* heartbeats are queued: the last element stays free */
+        (void)send(&r.tx, &o, OAMR_LIFT_TX_OTHER, NULL); /* heartbeats are queued: the last element stays free */
     }
     CHECK(fifo_free(&r.fifo) == 1u);
     oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_BASE_MOVING);
@@ -532,8 +543,7 @@ static void test_a_flapping_decision_delivers_the_latest_denial_reason(void)
 
 int main(void)
 {
-    RUN(test_the_tracker_tells_acceptance_from_transmission);
-    RUN(test_init_refuses_bad_arguments);
+    RUN(test_the_mapping_tells_acceptance_from_transmission);
     RUN(test_the_last_element_is_for_a_deny);
     RUN(test_an_accepted_but_delayed_grant_is_superseded_by_the_deny);
     RUN(test_a_grant_on_the_wire_goes_out_before_the_deny_and_the_race_is_counted);

@@ -105,10 +105,10 @@ typedef struct {
     oamr_co_send_fn send;
     void *send_ctx;
     /* The delivery-aware transmit (the board sets both; they share send_ctx). When send_class is set it is used for EVERY frame, with the class of the frame
-     * (permit grant, permit deny, other) and a token that identifies a permit frame; tx_status tells what became of the frame of a token (pending, transmitted,
+     * (permit grant, permit deny, other); it hands back the token, the identity of the accepted frame, that tx_status is asked about (the tracker of firmware/transport gives it); tx_status tells what became of the frame of a token (pending, transmitted,
      * not sent). When send_class is NULL the plain send is used and ACCEPTANCE IS TAKEN FOR TRANSMISSION: host models only, never the board. */
-    bool (*send_class)(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token);
-    oamr_lift_tx_status_t (*tx_status)(void *ctx, uint32_t token);
+    bool (*send_class)(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint64_t now_us, uint32_t *token);
+    oamr_lift_tx_status_t (*tx_status)(void *ctx, uint32_t token, uint64_t now_us);
 } oamr_lift_link_cfg_t;
 
 /* TPDO1 LiftStatus as received (OD section 3). */
@@ -140,7 +140,6 @@ typedef struct {
     bool deny_inflight;  /* the deny frame of a withdrawal was ACCEPTED by the controller and its transmission is not known yet: no permit frame is sent meanwhile */
     uint32_t deny_token; /* the token of that frame */
     uint64_t deny_retry_us; /* a deny that the controller did not send is queued again not before this time (a fifth of the permit period), so that a controller that never reports does not turn it into a flood */
-    uint32_t tx_token;   /* the last token handed out (unique per permit frame; 0 is never used) */
     /* TPDO1 */
     oamr_lift_status_t status;
     bool status_seen;
