@@ -1676,15 +1676,19 @@ Three Lost Replies Of A Write Are A Fault
 The Read-Back Poll Is Paced
     [Documentation]    The core's read-back poll has no pause of its own (it ran at about 1000 requests per second against the model, 44 to 54 percent of the
     ...    500 kbit/s bus). The board sets the pause between two requests to 10 ms (OAMR_ZLAC_READBACK_PAUSE_US): in two seconds of virtual time after the boot the model
-    ...    receives about 200 read requests, never more than 100 per second, and the boot still reaches configured.
+    ...    receives about 200 read requests, never more than 100 per second, and the boot still reaches configured. The window is TWO FIRMWARE SECONDS: on the 25 MHz image Renode ignores
+    ...    FRACN and a firmware second lasts 1.024 virtual seconds (Time Scale Of The Model), so the window is 2.048 virtual seconds there; counted over 2.0 virtual seconds the same
+    ...    poll gave 189 to 195 and the lower bound of 190 was hit by the phase of the window (the same correction as the bus-load test, independent firmware audit, 19 Dec spot-check).
     Boot To Configured
     Run For    0.5
+    ${scale}=    Time Scale Of The Model
+    ${window}=    Evaluate    2.0 * ${scale}
     ${before}=    Zlac Value    SdoReads
-    Run For    2.0
+    Run For    ${window}
     ${after}=    Zlac Value    SdoReads
     ${reads}=    Evaluate    ${after} - ${before}
-    Log To Console    read-back requests in 2 s: ${reads}
-    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in 2 s of virtual time
+    Log To Console    read-back requests in 2 firmware s (${window} virtual s): ${reads}
+    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in 2 firmware s (${window} virtual s)
     Drive Record Should Be    fault    0
     Drive Record Should Be    readback    2
 
