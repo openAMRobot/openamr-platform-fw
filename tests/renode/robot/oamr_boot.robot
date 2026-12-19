@@ -244,6 +244,16 @@ UART Kernel Clock Of The Model
     ${sysclk}=    Evaluate    ${BOARD['hse_hz']} // ${pll['divm']} * ${pll['divn']} // ${pll['divp']}
     RETURN    ${{ ${sysclk} // 4 }}
 
+Time Scale Of The Model
+    [Documentation]    Virtual seconds per second of the firmware's own clock. 1 for every image whose PLL has no fractional part. For the 25 MHz image Renode's RCC model ignores FRACN (see Clock Tolerance
+    ...    Percent): the timers run at the model's 187.5 MHz while the firmware computed its 1 MHz clock for 191.999816 MHz, so a firmware second lasts 191.999816 / 187.5 = 1.024 virtual seconds (its rate is
+    ...    0.97656 of the intended one). Same computation as the BMS suite (oamr_bms.robot, Time Scale Of The Model). A count of what the firmware does per firmware second is taken over a window of
+    ...    2 firmware seconds = 2 x this factor of virtual seconds.
+    ${pll}=    Set Variable    ${BOARD['pll1']}
+    IF    ${pll['fracn']} == 0    RETURN    ${1.0}
+    ${model_hz}=    Evaluate    ${BOARD['hse_hz']} / ${pll['divm']} * ${pll['divn']} / ${pll['divp']}
+    RETURN    ${{ ${BOARD['sysclk_actual_hz']} / ${model_hz} }}
+
 Clock Tolerance Percent
     [Documentation]    0 for an image whose PLL has no fractional part. Otherwise the smallest tolerance (percent) that
     ...    covers what the model leaves out: the model's SystemCoreClock is HSE / DIVM * DIVN / DIVP (fraction ignored), the
@@ -1656,16 +1666,20 @@ Three Lost Replies Of A Write Are A Fault
 
 The Read-Back Poll Is Paced
     [Documentation]    The core's read-back poll has no pause of its own (it ran at about 1000 requests per second against the model, 44 to 54 percent of the
-    ...    500 kbit/s bus). The board sets the pause between two requests to 10 ms (OAMR_ZLAC_READBACK_PAUSE_US): in two seconds of virtual time after the boot the model
+    ...    500 kbit/s bus). The board sets the pause between two requests to 10 ms (OAMR_ZLAC_READBACK_PAUSE_US): in two firmware seconds after the boot the model
     ...    receives about 200 read requests, never more than 100 per second, and the boot still reaches configured.
     Boot To Configured
     Run For    0.5
+    # The window is TWO FIRMWARE SECONDS (the same correction as the bus-load test of the Phase 2 branch, independent firmware audit, 19 Dec spot-check): on the 25 MHz image Renode ignores FRACN, so
+    # that is 2.048 virtual seconds there and 2.0 everywhere else. Two virtual seconds on that image are 1.95 firmware seconds, which left the lower bound of 190 reads (of the ideal 200) a margin of one request.
+    ${scale}=    Time Scale Of The Model
+    ${window}=    Evaluate    2.0 * ${scale}
     ${before}=    Zlac Value    SdoReads
-    Run For    2.0
+    Run For    ${window}
     ${after}=    Zlac Value    SdoReads
     ${reads}=    Evaluate    ${after} - ${before}
-    Log To Console    read-back requests in 2 s: ${reads}
-    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in 2 s of virtual time
+    Log To Console    read-back requests in ${window} virtual s (2 firmware s): ${reads}
+    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in two firmware seconds (${window} virtual s)
     Drive Record Should Be    fault    0
     Drive Record Should Be    readback    2
 
