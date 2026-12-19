@@ -106,7 +106,7 @@ ${DRIVE_RECORD_SIZE}    160
 # board_drive_readback_t (App/Inc/board_drive.h), 32 entries of six words: key, expected, value, size, result, abort code.
 ${READBACK_ENTRIES}     32
 # board_motion_record (App/Inc/board_motion.h): one 32-bit word per BOARD_MOTION_REC_* entry; the indexes are read from the header itself.
-${MOTION_RECORD_BYTES}  256
+${MOTION_RECORD_BYTES}  272
 # board_base_record (App/Inc/board_base_status.h) and board_uros_record (App/Inc/board_uros.h): 32 words each; the indexes are read from the headers.
 ${BASE_RECORD_BYTES}    128
 ${UROS_RECORD_BYTES}    128
@@ -163,6 +163,9 @@ ${HOST_STEP}            0.02
 # board_can_stats_t (App/Inc/board_can.h) in the symbol can1_stats: started 0, rx_frames 4, rx_queued 8, rx_dropped 12, rx_rejected 16,
 # tx_ok 20, tx_full 24, tx_error 28, bus_off 32, error_passive 36, tx_error_counter 40, rx_error_counter 44, rx_malformed 48 (finding H6); 52 bytes.
 ${CAN_STATS_SIZE}       52
+# board_can_tx_record (App/Inc/board_can.h, finding H2): byte offsets of the words.
+&{CAN_TX_AT}            sent_target=0    sent_zero=4    sent_control=8    sent_other=12    refused_reserved=16    refused_full=20    errors=24    cancel_requests=28
+...                     targets_cancelled=32    cancel_lost_race=36    transmitted=40    unknown_completions=44    reserve_target=48    reserve_other=52
 &{CAN_AT}               started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
 ...                     bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44    rx_malformed=48
 # board_drive_state_t and board_drive_fault_t (board_drive.h).
@@ -671,6 +674,12 @@ A Wrong Size Is Refused
     ${store}=    Zlac Value    Writes2010
     Should Be Equal As Integers    ${store}    0
 
+Fw6 Faults
+    [Documentation]    The FW-6 fault word of the firmware's BMS record (symbol board_bms_record, offsets from board.json).
+    ${base}=    Symbol Address    board_bms_record
+    ${value}=    Read Word    ${{ ${base} + $BOARD['bms_record']['fw6_faults'] }}
+    RETURN    ${value}
+
 Motion Record
     [Documentation]    A word of the motion record (the symbol board_motion_record); the field is the name of a BOARD_MOTION_REC_* entry of board_motion.h in lower case.
     [Arguments]    ${field}
@@ -790,6 +799,25 @@ Motion Signed
     ${raw}=    Motion Record    ${field}
     ${value}=    Evaluate    ${raw} - (1 << 32) if ${raw} >= (1 << 31) else ${raw}
     RETURN    ${value}
+
+Can Tx Record Should Be
+    [Arguments]    ${field}    ${expected}
+    ${value}=    Can Tx Record    ${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_can_tx_record.${field}
+
+Can Tx Record
+    [Documentation]    A word of the transmit record of FDCAN1 (the symbol board_can_tx_record, the tracker of firmware/transport).
+    [Arguments]    ${field}
+    ${base}=    Set Variable    ${BOARD['symbols']['board_can_tx_record']['address']}
+    ${value}=    Read Word    ${{ ${base} + ${CAN_TX_AT}[${field}] }}
+    RETURN    ${value}
+
+Motion Time
+    [Documentation]    A 64-bit time of the motion record (the _lo and _hi words), microseconds of the board's clock.
+    [Arguments]    ${name}
+    ${lo}=    Motion Record    ${name}_lo
+    ${hi}=    Motion Record    ${name}_hi
+    RETURN    ${{ ${hi} * 4294967296 + ${lo} }}
 
 Motion Record Should Be
     [Arguments]    ${field}    ${expected}
@@ -982,6 +1010,25 @@ A Stop Stays A Stop
         ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
         Should Be Empty    ${late}    a velocity target followed the first frame of the stop
     END
+    # The first frame of the stop in three times (finding H2): the request (the enqueue), the bus (the poll that saw the controller transmit it) and the confirmation by the drive.
+    ${req}=    Motion Time    first_frame_us
+    ${bus}=    Motion Time    stop_bus_us
+    ${conf}=    Motion Time    confirm_us
+    Should Be True    ${req} > 0    the request time of the first frame was not recorded
+    Should Be True    ${bus} >= ${req}    the bus time (${bus}) is before the request (${req})
+    Should Be True    ${bus} - ${req} < 20000    the controller transmitted the first frame ${{ ${bus} - ${req} }} us after the request
+    ${state_now}=    Zlac Value    Cia402State
+    ${sup_now}=    Motion Record    sup_state
+    ${stop_us}=    Motion Time    stop_us
+    ${cause_now}=    Motion Record    stop_cause
+    ${last_cw_now}=    Motion Record    last_cw
+    ${cw_sent_now}=    Motion Record    controlwords_sent
+    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, stop ${stop_us} cause ${cause_now}, last controlword ${last_cw_now}, controlwords sent ${cw_sent_now}, supervisor state ${sup_now}, model state ${state_now}
+    Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req}): ${why}
+    Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request
+    Log To Console    ${trigger}: request ${req} us, bus +${{ ${bus} - ${req} }} us, drive confirmation +${{ ${conf} - ${req} }} us
+    ${tx_cancel_lost}=    Can Tx Record    cancel_lost_race
+    Should Be Equal As Integers    ${tx_cancel_lost}    0    a velocity target went out although its cancellation had been requested
     ${nonzero}=    Zlac Value    RpdoNonZeroFrames
     ${writes}=    Zlac Value    ControlwordWrites
     ${accepted}=    Motion Record    enables_accepted
@@ -2214,6 +2261,28 @@ Rulings Not Approved Keep The Enable Refused
     Host Run    1.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
 
+The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets
+    [Documentation]    Finding H2: with the drive enabled and moving for two seconds the tracker has accepted every velocity target (the room kept for the stop does not starve normal traffic), refused none,
+    ...    seen the controller transmit (nearly) every frame it accepted, and no element finished without a flag. The Renode controller transmits at once, so no cancellation can win or lose here: that is the host
+    ...    test with a delayed bus (test_can_tx_tracker) and the first power-up item 52.
+    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    2.0
+    ${targets}=    Can Tx Record    sent_target
+    Should Be True    ${targets} >= 50    only ${targets} velocity targets were accepted in two seconds
+    Can Tx Record Should Be    refused_reserved    0
+    Can Tx Record Should Be    refused_full    0
+    Can Tx Record Should Be    errors    0
+    Can Tx Record Should Be    unknown_completions    0
+    Can Tx Record Should Be    reserve_target    2
+    Can Tx Record Should Be    reserve_other    1
+    ${zero}=    Can Tx Record    sent_zero
+    ${control}=    Can Tx Record    sent_control
+    ${other}=    Can Tx Record    sent_other
+    ${sent}=    Evaluate    ${targets} + ${zero} + ${control} + ${other}
+    ${done}=    Can Tx Record    transmitted
+    Should Be True    ${done} >= ${sent} - 4    the tracker saw only ${done} of ${sent} frames transmitted
+
 A Latched Drive Fault Is Reset Only By Its Own Request
     [Documentation]    Owner, 18 Dec: an enable NEVER resets a drive fault. The enabled drive faults (a stop with disable voltage, the fault latched); an enable request is refused with
     ...    that reason and the drive is not touched (no controlword is sent, the model still shows the fault); a request on the SEPARATE fault reset counter (offset 20 of the host struct) sends
@@ -2307,6 +2376,39 @@ A Stale BMS With A Also Low Stops The Moving Robot Like A Low Battery
     Set Battery Ok
     Host Run Until    battery_inhibit    0    4.0
     Host Run    1.0
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run Until    sup_state    ${SUP_ENABLED}    1.0
+
+A Stale BMS With A Normal Quick Stops The Moving Robot And Nothing Restarts
+    [Documentation]    Owner, 18 Dec: the BMS stops answering while the A input stays fresh and healthy (25.6 V). The stale fault is reported (alone: A is normal), the moving robot gets the quick
+    ...    stop (cause battery) all the same, an enable request is refused while the fault remains, and with the BMS back nothing moves until a fresh enable request.
+    Enable The Drive
+    Host Set Twist    0.2    0.0
+    Host Run    1.0
+    Zlac Value Should Be    Cia402State    ${CIA_OPERATION_ENABLED}
+    Execute Command    daly Silence true
+    ${limit}=    Evaluate    (${BOARD['bms_stale_periods']} + 2) * ${BOARD['bms_poll_period_ms']} / 1000.0 + 1.0
+    ${seen}=    Host Run Until    sup_state    ${SUP_STOPPING}    ${limit}
+    Log To Console    stale BMS with A normal: quick stop ${seen} s after the BMS went silent
+    Motion Record Should Be    stop_cause    ${STOP_BATTERY}
+    Motion Record Should Be    stop_type    ${STOP_TYPE_QUICK}
+    ${faults}=    Fw6 Faults
+    Should Be Equal As Integers    ${faults}    2    only the stale fault (0x02) is expected while A is normal
+    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
+    ${writes}=    Zlac Value    ControlwordWrites
+    Host Bump    ${HOST_ENABLE_AT}
+    Host Run    0.3
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    ${reject}=    Motion Record    last_reject
+    Should Be True    (${reject} & ${REJECT_BATTERY}) == ${REJECT_BATTERY}    the enable was refused for ${reject}, not for the FW-6 fault
+    Zlac Value Should Be    ControlwordWrites    ${writes}
+    Execute Command    daly Silence false
+    Host Run Until    battery_inhibit    0    5.0
+    ${faults}=    Fw6 Faults
+    Should Be Equal As Integers    ${faults}    0
+    Host Run    2.0
     Motion Record Should Be    sup_state    ${SUP_DISABLED}
     Zlac Value Should Be    ControlwordWrites    ${writes}
     Host Bump    ${HOST_ENABLE_AT}

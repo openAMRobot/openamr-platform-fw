@@ -112,7 +112,7 @@ Core of #95 (files that exist at 64b5848): **none changed**. The phase 3 code is
 | `tests/renode/robot/oamr_boot.robot` | the feeder started in `Create Board`; the two checks that FDCAN3 is silent now say that it carries only the lift link's frames (and no lift command); a tolerance of the 4 transmit FIFO elements in the frame count | the interlock needs fresh arms for the base to move; FDCAN3 is started |
 | `tests/renode/models/OamrCanBusMonitor.cs`, `stm32h723.resc`, `tools/renode/gen_board_vars.py`, `oamr_board_dump.c`, `test_gen_board_vars.py` | the per-identifier count, the node and the feeder declared and attached, the lift numbers | |
 | `.github/workflows/firmware-renode-h723.yml` | OAMR_DEPLOY_PROFILE in the build definitions; the lift suite on the Release image and on a Bench-NoArms image; the bench refusal step | |
-| docs | the Renode guide, the CubeMX checklist (section 9), the first power-up checklist (rows 48 to 50) | |
+| docs | the Renode guide, the CubeMX checklist (section 10), the first power-up checklist (rows 48 to 50) | |
 
 ## CI (PR #99, head 791adc9: the last commit with a change of firmware or test; the head of this document adds a merge of phase 2 documents and CI changes)
 

@@ -53,8 +53,8 @@ drive's non-volatile memory. "Assumption" means the value is not in a public doc
 | 2026h:06 | - | read, reported | - | p.36 calls :06 the velocity overshoot, the revision list the resolution |
 | 2026h:03 I/O emergency stop mode | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans) |
 | 2030h:02 X0 function | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans): 9 = emergency stop in routine V1.07 p.38 |
-| 2027h:03 regen threshold, **switch-on (opening)** | 2 (assumption) | read, compared, **written** | 286 (0.1 V; build setting, 200 to 500) | H-06b trial value (an earlier ruling had 310); the final value is Evans's |
-| 2027h:04 regen threshold, **switch-off (closing)** | 2 (assumption) | read, compared, **written** | 282 (0.1 V; build setting, 200 to 500) | H-06b trial value (an earlier ruling had 300); the final value is Evans's |
+| 2027h:03 regen threshold, **switch-on (opening)** | 2 (assumption) | read, compared, **written** | 286 (0.1 V; build setting, 200 to 500) | **H-06b TRIAL value only** (28.6 V ON; an earlier ruling had 310); the final value is Evans's. **Exceeds the 28 V maximum of the 24 V Damiao arms: arms DISCONNECTED for the trial** (owner, 18 Dec) |
+| 2027h:04 regen threshold, **switch-off (closing)** | 2 (assumption) | read, compared, **written** | 282 (0.1 V; build setting, 200 to 500) | **H-06b TRIAL value only** (28.2 V OFF; an earlier ruling had 300); the final value is Evans's. **Also above the 28 V arm maximum.** An arm-connected release uses explicitly approved settings, never these defaults; a release build refuses them unless acknowledged (release process) |
 | 2030h:07, 2030h:08 (the J3 brake output) | 2 (assumption) | read, compared | **0, PLACEHOLDER** | TODO(Evans); the ZLAC documents contradict each other on these and on the power-up default |
 
 Placeholders are not rulings: the firmware reads these four objects, compares them with the number, **never writes them**, and

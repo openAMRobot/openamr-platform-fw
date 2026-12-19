@@ -237,17 +237,41 @@ bool oamr_base_stopped_update(oamr_base_stopped_t *s, uint64_t now_us, bool vali
     if (s == NULL) {
         return false;
     }
-    if (!valid || !isfinite(left_rpm) || !isfinite(right_rpm) || fabsf(left_rpm) >= s->rpm_threshold || fabsf(right_rpm) >= s->rpm_threshold ||
-        (s->below_since_us != 0u && now_us < s->below_since_us)) {
+    if (!valid || !isfinite(left_rpm) || !isfinite(right_rpm)) {
+        s->known = false;
+        s->qualifying = false;
         s->below_since_us = 0u;
         s->stopped = false;
         return false;
     }
-    if (s->below_since_us == 0u) {
-        s->below_since_us = (now_us == 0u) ? 1u : now_us;
+    s->known = true;
+    if (fabsf(left_rpm) >= s->rpm_threshold || fabsf(right_rpm) >= s->rpm_threshold) {
+        s->qualifying = false;
+        s->below_since_us = 0u;
+        s->stopped = false;
+        return false;
+    }
+    if (s->qualifying && now_us < s->below_since_us) {
+        s->known = false; /* the clock went back: nothing can be said until it runs forward from a new start */
+        s->qualifying = false;
+        s->below_since_us = 0u;
+        s->stopped = false;
+        return false;
+    }
+    if (!s->qualifying) {
+        s->qualifying = true; /* the first sample starts the hold, also at time zero */
+        s->below_since_us = now_us;
     }
     s->stopped = (now_us - s->below_since_us) >= s->hold_us;
     return s->stopped;
+}
+
+uint32_t oamr_base_stopped_obs(const oamr_base_stopped_t *s)
+{
+    if (s == NULL || !s->known) {
+        return OAMR_OBS_UNKNOWN;
+    }
+    return s->stopped ? OAMR_OBS_YES : OAMR_OBS_NO;
 }
 
 #define OAMR_BOOT_ID_MAGIC 0xB007ED01u

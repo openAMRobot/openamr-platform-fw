@@ -233,18 +233,24 @@ void oamr_base_pacer_init(oamr_base_pacer_t *p, uint64_t period_us);
 bool oamr_base_pacer_due(oamr_base_pacer_t *p, uint64_t now_us, uint32_t *sequence);
 
 /*
- * base_stopped (PROVISIONAL pending B5; settings, not recorded values): both wheels below rpm_threshold for hold_us in a row, from the drive's velocity feedback.
- * Not valid feedback, or a clock that went back, is "not stopped" (unknown is never stopped).
+ * base_stopped (PROVISIONAL pending B5; settings, not recorded values): both ABSOLUTE wheel speeds strictly below rpm_threshold, continuously for hold_us, from the
+ * drive's velocity feedback. The first qualifying sample STARTS the hold, also at time zero (the start is a flag, not the value 0). Invalid or stale feedback, a
+ * non-finite speed, a clock that went back, or boot is UNKNOWN (never stopped); valid but moving, or still qualifying, is NO; the hold done is YES
+ * (oamr_base_stopped_obs). One rule for the stop, the status and the lift permit.
  */
 typedef struct {
     float rpm_threshold;
     uint64_t hold_us;
-    uint64_t below_since_us; /* 0 = not below */
+    uint64_t below_since_us; /* the time of the first qualifying sample, meaningful only while qualifying */
+    bool qualifying;         /* both wheels are below the threshold and the hold has started */
+    bool known;              /* the last sample was valid feedback */
     bool stopped;
 } oamr_base_stopped_t;
 
 void oamr_base_stopped_init(oamr_base_stopped_t *s, float rpm_threshold, uint64_t hold_us);
 bool oamr_base_stopped_update(oamr_base_stopped_t *s, uint64_t now_us, bool valid, float left_rpm, float right_rpm);
+/* OAMR_OBS_UNKNOWN (no valid feedback, boot), OAMR_OBS_NO (moving or the hold has not run out) or OAMR_OBS_YES. */
+uint32_t oamr_base_stopped_obs(const oamr_base_stopped_t *s);
 
 #ifdef __cplusplus
 }

@@ -35,6 +35,8 @@ static oamr_host_observer_t observer;
 static oamr_host_if_t last_snapshot;
 static uint64_t last_control_us;
 static oamr_motion_state_t last_state;
+static uint64_t bus_for_request_us; /* the request time for which bus_us_latched was looked up */
+static uint64_t bus_us_latched;
 static oamr_stop_cause_t first_cause;
 static uint32_t request_state_calls;
 static uint32_t fault_reports;
@@ -336,6 +338,20 @@ static void write_record(uint64_t now_us, const oamr_drive_backend_state_t *st, 
   r[BOARD_MOTION_REC_BATTERY_INHIBIT] = board_bms_motion_inhibit() ? 1U : 0U;
   r[BOARD_MOTION_REC_STANDSTILL] = board_base_stopped() ? 1U : 0U;
   r[BOARD_MOTION_REC_FAULT_RESETS_FAILED] = sup.fault_resets_failed;
+  /* The first frame of the stop in three times: the request (first_frame_us above, the enqueue), the bus (the transmit tracker of FDCAN1) and the confirmation by the drive (confirm_us). */
+  if (sup.first_frame_us != bus_for_request_us)
+  {
+    bus_for_request_us = sup.first_frame_us;
+    bus_us_latched = 0U;
+  }
+  if (bus_us_latched == 0U && sup.first_frame_us != 0U)
+  {
+    bus_us_latched = board_can1_bus_time_of(sup.first_frame_us);
+  }
+  r[BOARD_MOTION_REC_STOP_BUS_US_LO] = lo(bus_us_latched);
+  r[BOARD_MOTION_REC_STOP_BUS_US_HI] = hi(bus_us_latched);
+  r[BOARD_MOTION_REC_CONFIRM_US_LO] = lo(sup.confirm_us);
+  r[BOARD_MOTION_REC_CONFIRM_US_HI] = hi(sup.confirm_us);
 }
 
 const oamr_base_obs_t *board_motion_obs(void)
@@ -419,11 +435,16 @@ void board_motion_poll(uint64_t now_us)
   in.statusword_valid = st.statusword_valid;
   in.statusword = st.statusword;
   in.drive_fault = st.emcy_active || (st.drive_fault_code != 0U);
+  in.emcy_active = st.emcy_active;
   in.bus_ok = (st.inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0U;
   in.config_ok = (control.config_inhibit == 0U);
   in.drive_configured = board_drive_configured();
   in.wheels_stopped = board_base_stopped(); /* the one base_stopped rule (firmware/base_status), the same value as the status record */
   oamr_motion_tick(&sup, &in);
+  if (!oamr_motion_permit(&sup))
+  {
+    board_can1_cancel_obsolete_targets(); /* a target that was queued before the permit was withdrawn is obsolete: ask the controller to cancel it (finding H2) */
+  }
 
   if (sup.state != last_state)
   {

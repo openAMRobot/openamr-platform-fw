@@ -178,6 +178,7 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
     m->state = OAMR_MOTION_DISABLING;
     if (!was_stopping) {
         m->first_frame_us = 0u;
+        m->confirm_us = 0u;
     }
     m->disable_attempts = 0u;
     m->disable_pending = true;
@@ -291,6 +292,9 @@ static uint32_t reject_reasons(const oamr_motion_t *m, const oamr_motion_inputs_
     if (m->fault_latched || m->fr_pending) {
         r |= OAMR_REJECT_FAULT_LATCHED;
     }
+    if (in->emcy_active) {
+        r |= OAMR_REJECT_EMCY_ACTIVE;
+    }
     if (in->battery_inhibit) {
         r |= OAMR_REJECT_BATTERY;
     }
@@ -374,6 +378,9 @@ static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     }
     if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
         m->state = OAMR_MOTION_DISABLED; /* the drive finished the quick stop by itself (its option code 605Ah) */
+        if (m->confirm_us == 0u && m->first_frame_us != 0u) {
+            m->confirm_us = in->now_us;
+        }
         return;
     }
     if ((in->wheels_stopped && !m->qs_pending) || in->now_us - m->stop_us >= m->cfg.ramp_max_us) {
@@ -403,6 +410,12 @@ static void fault_reset_request(oamr_motion_t *m, const oamr_motion_inputs_t *in
     } else {
         st = oamr_cia402_decode(in->statusword);
     }
+    if (in->emcy_active) {
+        r |= OAMR_REJECT_EMCY_ACTIVE; /* refused and consumed: no 0x0080, the latch stays (owner, 18 Dec) */
+    }
+    if (st == OAMR_CIA402_SWITCH_ON_DISABLED && in->drive_fault) {
+        r |= OAMR_REJECT_DRIVE_STATE; /* the drive shows "switch on disabled" but a fault code is still reported: the fault has not gone */
+    }
     if (r != 0u) {
         m->last_fault_reset_reject = r;
         m->fault_resets_refused += 1u;
@@ -431,8 +444,13 @@ static void fault_reset_progress(oamr_motion_t *m, const oamr_motion_inputs_t *i
     }
     if (in->statusword_valid && oamr_cia402_decode(in->statusword) == OAMR_CIA402_SWITCH_ON_DISABLED) {
         m->fr_pending = false;
-        m->fault_latched = false;
-        m->fault_resets_done += 1u;
+        if (in->drive_fault) {
+            m->last_fault_reset_reject = in->emcy_active ? OAMR_REJECT_EMCY_ACTIVE : OAMR_REJECT_DRIVE_STATE;
+            m->fault_resets_failed += 1u; /* the drive shows "switch on disabled" but the fault persists (EMCY or a fault code): not a success, the latch stays */
+        } else {
+            m->fault_latched = false;
+            m->fault_resets_done += 1u;
+        }
     } else if (in->now_us - m->fr_us >= m->cfg.enable_step_timeout_us) {
         m->fr_pending = false;
         m->fault_resets_failed += 1u; /* the fault stays latched */
@@ -446,6 +464,9 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY || st == OAMR_CIA402_FAULT ||
             st == OAMR_CIA402_FAULT_REACTION_ACTIVE) {
             m->state = OAMR_MOTION_DISABLED;
+            if (m->confirm_us == 0u) {
+                m->confirm_us = in->now_us; /* the drive's own statusword ended the disable: that is its confirmation, whatever else was seen before */
+            }
             return;
         }
     }
@@ -464,7 +485,7 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     }
 }
 
-void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
     oamr_stop_cause_t cause;
 
@@ -555,10 +576,38 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
             m->stop_us = in->now_us;
             m->stop_type = oamr_stop_type(c);
             m->first_frame_us = 0u;
+            m->confirm_us = 0u;
             begin_quick_stop(m, in->now_us); /* the first frame: the quick-stop controlword (transition 11) */
         }
         return;
     }
     /* STOPPING: the drive brakes at its own quick-stop deceleration; a cause above has already sent the state to DISABLING. */
     tick_stopping(m, in);
+}
+
+/* The confirmation by the drive of a stop: the first statusword after the first frame that is not "operation enabled" (quick stop active, switch on disabled, fault, ...). */
+static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    if (m->state == OAMR_MOTION_DISABLED && m->confirm_us == 0u && m->first_frame_us != 0u && in->now_us >= m->first_frame_us) {
+        m->confirm_us = in->now_us; /* DISABLED is reached only by the drive's own statusword after the stop was sent: that is the confirmation */
+    }
+    if ((m->state == OAMR_MOTION_STOPPING || m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_DISABLED) && m->confirm_us == 0u && m->first_frame_us != 0u &&
+        in->statusword_valid && in->now_us >= m->first_frame_us) {
+        const oamr_cia402_t st = oamr_cia402_decode(in->statusword);
+
+        /* Any state that is not "operation enabled" is the drive's own answer to the stop (quick stop active, switch on disabled, fault, and "not ready to switch on" when the drive restarted, e.g. after a read-back mismatch);
+         * only a pattern that is no CiA 402 state at all says nothing. */
+        if (st != OAMR_CIA402_OPERATION_ENABLED && st != OAMR_CIA402_UNKNOWN) {
+            m->confirm_us = in->now_us;
+        }
+    }
+}
+
+void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    if (m == NULL || in == NULL) {
+        return;
+    }
+    tick_core(m, in);
+    note_confirmation(m, in);
 }

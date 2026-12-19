@@ -258,7 +258,14 @@ No change to the .ioc, to `main.c` or to any generated file in this step: FDCAN2
 | 8.2 | `_Min_Heap_Size` is 0x8000 in the linker script and `ProjectManager.HeapSize=0x8000` in the `.ioc` (they were 0x200): the micro-ROS client allocates its session from the newlib heap. A regeneration that restores 0x200 does not break the link but leaves the check out | same |
 | 8.3 | `USART3_IRQn` and `UART9_IRQn` stay enabled (NVIC); the handlers call `board_transport_uart_irq()`, which now also feeds the transmit register from a ring (TXE interrupt). A regeneration must not add a transmit callback or DMA for these UARTs | section 1 "NVIC" |
 
-## 9. Items added in Phase 3 (the CTL-017 lift link on FDCAN3, lane H)
+## 9. Items added in integration step 2 (the audit fixes of 18 Dec)
+
+| # | Item | Where |
+|---|---|---|
+| 9.1 | The receive interrupts of FDCAN1 and FDCAN2 no longer call `HAL_FDCAN_GetRxMessage`: they take the element with `board_fdcan_rx_fifo0_pop()` (`App/Src/board_fdcan_rx.c`, finding H6), which reads `hfdcan->msgRam.RxFIFO0SA`, `hfdcan->Init.RxFifo0ElmtSize` and the `RXF0S`, `RXF0C` and `RXF0A` registers. A regeneration must keep `RxFifo0ElmtSize = FDCAN_DATA_BYTES_8` and the classic frame format (the decoder checks the configured element size, so a change is caught, not silently followed). | `Core/Src/main.c`, `.ioc` FDCAN1/FDCAN2 |
+| 9.2 | The transmit FIFO of FDCAN1 has 4 elements (`TxFifoQueueElmtsNbr = 4`, FIFO mode, no transmit events, `TxBuffersNbr = 0`): `OAMR_CAN1_TX_FIFO_ELEMENTS` in `oamr_drive_config.h` and the reserve for the stop traffic (`OAMR_CAN1_TX_RESERVE_TARGET` 2, `_OTHER` 1) assume it (finding H2). A regeneration that changes the number of elements must change those too. A possible follow-up that needs a regeneration and is **not** done: dedicated transmit buffers for the stop traffic, and a transmit event FIFO with timestamps instead of the poll for the bus time. | `Core/Src/main.c`, `.ioc` FDCAN1 |
+
+## 10. Items added in Phase 3 (the CTL-017 lift link on FDCAN3, lane H)
 
 | Item | Where in this list |
 |---|---|

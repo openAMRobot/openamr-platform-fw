@@ -27,7 +27,9 @@ The numbers that the robot needs (wheel radius, track, counts per revolution, si
 [tools/release/settings.args](../../tools/release/settings.args), one `NAME=VALUE` per line, passed to CMake and to the tests. **It is empty today on purpose.** A release built from it has no
 geometry and the rulings are not approved, so the drive configures and reads back and **refuses every enable** (reasons CONFIG and RULINGS): such an image can sit on the robot and cannot move it. The
 owner fills the file after the first power-up (checklist items 16, 27, 32) and after the rulings, in a commit that is reviewed like any other; `OAMR_BRINGUP_TEST_VALUES` is rejected by the
-workflow, because it is for the Renode test images only. TODO(Evans): the values, the rulings, and the decision which image is the robot's (the UART and the baud: item 41).
+workflow, because it is for the Renode test images only. TODO(Evans): the values and the rulings. **The robot's image (owner, 18 Dec):** the standard 8 MHz robot uses **`release-robot-uros`** (preset `Release-Robot` with libmicroros, UART9 to J8, 115200 baud), file `oamr-<tag>-release-robot-uros.bin`; the plain `release-robot` has no client; `release-robot-921600-uros` stays an option until the real Jetson UART test (item 41). `release-x3` is a **bench image**: if the 25 MHz crystal X3 is ever needed on the robot, a tested, tagged **X3 + UART9 + micro-ROS** image is required first (it is not in the pipeline).
+
+**The regen trial values (owner, 18 Dec).** The drive's regen thresholds 2027h:03/:04 default to 286/282 (28.6 V ON, 28.2 V OFF): H-06b **trial** values, both above the 28 V maximum of the 24 V Damiao arms, which must be **electrically disconnected** for the trial. The release workflow builds with `-DOAMR_RELEASE_IMAGE=1`, and the build then **refuses the trial defaults** unless `OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1` is in the settings file (it says: a trial image for a robot whose arms are disconnected) or explicitly approved `OAMR_ZLAC_REGEN_3_DV` and `_4_DV` are given. The settings file carries that acknowledgement today, so that the empty-settings release can still be built; an arm-connected release removes it and sets approved values. **A conflict with the pipeline, resolved by proposal:** without the acknowledgement line the dry run of the pipeline would fail; Evans keeps or removes the line (TODO(Evans)).
 
 ## Run it without releasing: the dry run
 
@@ -49,8 +51,8 @@ SHA256SUMS). Nothing is published and no tag is needed. A dry run is not a relea
 ## How to check what is on the robot
 
 1. Download the files of the image from the release page together with `SHA256SUMS`, and run **`sha256sum --check SHA256SUMS`** (all files must say OK).
-2. Flash the **BIN** or **HEX** of the image (or the ELF) of the checked set. The ELF hash is the one written in `robot-<image>.tar.gz` (`robot_output.xml` contains it): the file flashed is the file that
-   was tested. The tool and the procedure are in [the flashing procedure](../flashing/h723-flash-release-image.md) (the tool is a proposal until the first flash; TODO(Evans)).
+2. Flash the **BIN** of the image (`release-robot-uros` for the standard robot) of the checked set, and verify the flashed BIN by read-back. The ELF hash is the one written in `robot-<image>.tar.gz` (`robot_output.xml` contains it): the file flashed is the file that
+   was tested. The tool (`STM32_Programmer_CLI` over the on-board ST-LINK/SWD, owner, 18 Dec) and the procedure are in [the flashing procedure](../flashing/h723-flash-release-image.md).
 3. Write the tag and the image name in the session record of the first power-up checklist (item 44).
 
 ## What a release is not

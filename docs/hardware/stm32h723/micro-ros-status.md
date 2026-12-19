@@ -38,7 +38,7 @@ the controller (the Debug image has a test for it). The client never calls `boar
 | `/base/enable_request` | `std_msgs/UInt32` | subscribed | reliable | on a request | **the counter** is copied into `enable_seq`: a change is one request, the same value again (at 2 Hz) is nothing |
 | `/base/fault_reset_request` | `std_msgs/UInt32` | subscribed | reliable | on a request | (18 Dec) **the counter** is copied into `fault_reset_seq`: a change is one request to reset a latched drive fault; an enable request never resets a fault and this request never enables |
 
-The names of the last three (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`) are **PROVISIONAL**, to be aligned with the C7 contract (openamrobot-interfaces #51): the I8 firmware/host session protocol (challenge-response, epoch) is not implemented here, and the contract says its wire details live in I8.
+The names of the last three (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`) are **PROVISIONAL**, to be aligned with the host owners (the Jetson-side software that publishes them). Interfaces issue #51 is the proposed UI operator heartbeat for C7; it is NOT the Jetson to H723 session and does not define these topics. The I8 challenge/response and the session epoch are **not in this phase** (owner, 18 Dec); the contract says the wire details of the session live in I8.
 Freshness is the local receipt time (the firmware's 64-bit clock when the message is taken from the executor); a ROS or header timestamp is never used, and `header.stamp` of the published
 messages is not set.
 
@@ -114,7 +114,7 @@ in the firmware (a build setting), but its error rate on the real UART header of
 ## 8. Open points
 
 0. Publishing on a reliable stream waits for the agent's confirmation (`OAMR_UROS_PUBLISH_TIMEOUT_MS`, 20 ms): with a wait of 0 the library reports an error for every message although it was sent. The wait runs the main-loop service, so the safety path is not delayed by it; a message that is not confirmed in time is kept and sent again before any newer one, with the same sequence number (a consumer may see a repeat, never a skip). The session ends after two pings without an answer or after 5 s of failed publishes (`OAMR_UROS_PUBLISH_STALL_MS`).
-1. The names and types of the three subscribed topics (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`, all provisional, C7 #51) and the I8 session protocol (the proposal says its wire details live in I8).
+1. The names and types of the three subscribed topics (`/base/host_heartbeat`, `/base/enable_request`, `/base/fault_reset_request`): provisional, to be aligned with the host owners (interfaces #51 is the UI operator heartbeat for C7, not the Jetson to H723 session). The I8 challenge/response and the session epoch are not in this phase (owner, 18 Dec).
 2. The fields that PR #38 does not have: base_stopped, and the Y32 state in the aux message; a decision on a field or a separate topic for the base-stopped evidence (Decisions 1 and 8 of the proposal).
 3. The RNG for the boot identity; the reset-cause mapping (decision 6); the stale limits are the consumer's and are not enforced here.
 4. The micro-ROS agent for the robot runs on the Jetson (platform-manifest pins the source of micro_ros_agent at 7c932329); CI builds the agent from source at that same commit (tools/uros/build_ros_side.sh; the Debian package ros-jazzy-micro-ros-agent does not exist) together with micro_ros_msgs and openamr_base_msgs, and caches the result.

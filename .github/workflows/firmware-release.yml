@@ -175,6 +175,7 @@ jobs:
             printf '%s' "$line" | grep -Eq '^OAMR_[A-Z0-9_]+=-?[0-9]+$' || { echo "::error::bad line in settings.args: $line"; exit 1; }
             args+=("-D$line"); defs="$defs $line"
           done < ../../../tools/release/settings.args
+          args+=("-DOAMR_RELEASE_IMAGE=1") # the build refuses the H-06b trial regen thresholds unless settings.args acknowledges them (Config/oamr_drive_config.h)
           if [ "${{ matrix.uros }}" = "1" ]; then
             args+=("-DOAMR_MICROROS_LIB_DIR=${GITHUB_WORKSPACE}/libmicroros")
           fi
@@ -297,8 +298,11 @@ jobs:
             echo "|---|---|"
             echo "| release | NUCLEO-H723ZG bench, USART3 (ST-LINK VCP), no micro-ROS client |"
             echo "| release-x3 | the same with the 25 MHz crystal X3 |"
-            echo "| release-robot, release-robot-921600 | UART9 to the Jetson, no micro-ROS client |"
-            echo "| release-robot-uros, release-robot-921600-uros | UART9 to the Jetson with the micro-ROS client (115200 and 921600 baud) |"
+            echo "| release-robot, release-robot-921600 | UART9 to the Jetson, **no micro-ROS client** (it cannot talk to the Jetson) |"
+            echo "| **release-robot-uros** | **the standard 8 MHz robot**: UART9 to J8 at 115200 baud with the micro-ROS client (file oamr-<tag>-release-robot-uros.bin) |"
+            echo "| release-robot-921600-uros | the same at 921600 baud: an option until it has been tested on the real Jetson UART |"
+            echo
+            echo "release-x3 is a bench image. The regen thresholds of the drive are the H-06b trial values 286/282 (28.6 V / 28.2 V), above the 28 V maximum of the 24 V arms: the arms must be disconnected (docs/flashing/h723-flash-release-image.md)."
           } > release/RELEASE-NOTES.md
           {
             echo "### Release set ${v}"

@@ -40,7 +40,12 @@ extern "C" {
  * Fault reset (owner, 18 Dec): an enable request NEVER resets a drive fault. A drive fault latches (fault_latched) and the enable is refused with
  * OAMR_REJECT_FAULT_LATCHED. The fault reset is a separate, deliberate request (fault_reset_edge: a change of fault_reset_seq of the host interface):
  * in DISABLED, with the bus and the drive's heartbeat alive, it sends the controlword 0x0080 (bit 7, transition 15: "fault" to "switch on disabled") when
- * the statusword shows the fault state, and clears the latch when the drive shows "switch on disabled". It enables nothing; a fresh enable request follows.
+ * the statusword shows the fault state, and clears the latch when the drive shows "switch on disabled" with the fault gone. It enables nothing; a fresh enable request follows.
+ *
+ * Interim rule (owner, 18 Dec, until the bench shows whether a reset is needed to clear the EMCY): while an EMCY is active (emcy_active) a fault reset request is
+ * REFUSED AND CONSUMED: the reason (OAMR_REJECT_EMCY_ACTIVE) is in last_fault_reset_reject, no 0x0080 is sent, the latch stays, and a reset that is already running
+ * does not finish as a success while the fault persists (fault_resets_failed). The recovery is: a fresh reset request after the refusal, a fresh "switch on
+ * disabled" with the fault gone, then a separate fresh enable request.
  */
 
 #define OAMR_CW_DISABLE_VOLTAGE 0x0000u
@@ -122,6 +127,7 @@ typedef enum {
 #define OAMR_REJECT_FAULT_LATCHED 0x2000u    /* a drive fault is latched (or its reset is running): only a fault reset request clears it */
 #define OAMR_REJECT_BATTERY 0x4000u          /* the low-battery rule FW-6 inhibits motion (battery_inhibit) */
 #define OAMR_REJECT_PERMIT 0x8000u           /* a permit input of the supervisor is denied (permit_denied) */
+#define OAMR_REJECT_EMCY_ACTIVE 0x10000u     /* an EMCY of the drive is active: an enable and a fault reset request are refused (the reset is refused and consumed, owner, 18 Dec) */
 
 typedef struct {
     uint64_t enable_step_timeout_us; /* after each controlword: the drive has this long to show the next state */
@@ -153,6 +159,7 @@ typedef struct {
     bool statusword_valid;
     uint16_t statusword;
     bool drive_fault;        /* a fault event reported by the backend, EMCY, a fault code */
+    bool emcy_active;        /* an EMCY of the drive is active (also part of drive_fault): refuses an enable and a fault reset request, checked apart from a fault that 0x0080 can clear */
     bool bus_ok;             /* not bus-off, no start failure, no transmit failure */
     bool config_ok;          /* geometry, limits, odometry, counts per revolution valid */
     bool drive_configured;   /* the boot configuration is finished (the drive has been started) */
@@ -169,7 +176,8 @@ typedef struct {
     bool step_sent;
     uint64_t step_us;
     uint64_t stop_us;             /* when the cause was seen */
-    uint64_t first_frame_us;      /* the first frame of the stop sequence that the controller accepted, 0 = none yet */
+    uint64_t first_frame_us;      /* the REQUEST time of the first frame of the stop sequence: when the controller accepted it (the enqueue), 0 = none yet. Not the bus time: the bus time is kept by the transmit tracker of the board (finding H2) */
+    uint64_t confirm_us;          /* the time at which the drive's own statusword first showed that the stop took effect (no longer "operation enabled") after the first frame, 0 = not yet: the confirmation by the drive, apart from the request and the bus time */
     uint64_t enabled_us;
     bool qs_pending;              /* the quick-stop controlword was not accepted yet */
     uint64_t qs_sent_us;

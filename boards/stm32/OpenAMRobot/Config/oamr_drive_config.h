@@ -85,6 +85,36 @@
 #define OAMR_ZLAC_REGEN_3_DV ((uint32_t)OAMR_ZLAC_REGEN_3_DV_VALUE)
 #define OAMR_ZLAC_REGEN_4_DV ((uint32_t)OAMR_ZLAC_REGEN_4_DV_VALUE)
 
+/*
+ * The regen defaults 286 and 282 (28.6 V ON, 28.2 V OFF) are H-06b TRIAL values only (owner, 18 Dec): written to the drive's RAM at every boot and read back. BOTH are
+ * above the 28 V maximum of the 24 V Damiao arms: for the trial the arms must be electrically DISCONNECTED. An image for a robot with the arms connected must use
+ * explicitly approved settings (OAMR_ZLAC_REGEN_3_DV and _4_DV set to other values), never the trial defaults.
+ *
+ * A build check enforces it for a RELEASE image (OAMR_RELEASE_IMAGE=1, which the release workflow sets): without the test values, with both regen settings still at the trial
+ * defaults, it stops unless the acknowledgement OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1 is given, which says in the settings file of the release that the image is a trial
+ * image for a robot whose arms are disconnected. A bench, Debug or Renode build (OAMR_RELEASE_IMAGE=0, the default) is not checked.
+ */
+#ifdef OAMR_RELEASE_IMAGE_BUILD
+#define OAMR_RELEASE_IMAGE OAMR_RELEASE_IMAGE_BUILD
+#else
+#define OAMR_RELEASE_IMAGE 0
+#endif
+#if OAMR_RELEASE_IMAGE != 0 && OAMR_RELEASE_IMAGE != 1
+#error "OAMR_RELEASE_IMAGE must be 0 or 1"
+#endif
+#ifdef OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED_BUILD
+#define OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED_BUILD
+#else
+#define OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED 0
+#endif
+#if OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED != 0 && OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED != 1
+#error "OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED must be 0 or 1"
+#endif
+#if OAMR_RELEASE_IMAGE && !OAMR_BRINGUP_TEST_VALUES && OAMR_ZLAC_REGEN_3_DV_VALUE == OAMR_ZLAC_REGEN_3_DV_DEFAULT && OAMR_ZLAC_REGEN_4_DV_VALUE == OAMR_ZLAC_REGEN_4_DV_DEFAULT && \
+    !OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED
+#error "a release image with the H-06b TRIAL regen thresholds (286 and 282, 28.6 V and 28.2 V) needs OAMR_ZLAC_REGEN_TRIAL_ARMS_DISCONNECTED=1 (the 24 V arms must be disconnected: both exceed their 28 V maximum), or explicitly approved OAMR_ZLAC_REGEN_3_DV and OAMR_ZLAC_REGEN_4_DV"
+#endif
+
 /* ---- Heartbeat and timing ------------------------------------------------------------------------------------------ */
 
 /* 1017h, the drive's heartbeat producer time: milliseconds, UNSIGNED16 (CiA 301, object 1017h; a fact, not an assumption). D-24 proposes 100 ms. The consumer declares the drive lost after 3 missed
@@ -315,5 +345,14 @@
 _Static_assert((OAMR_CAN1_RX_QUEUE_DEPTH & (OAMR_CAN1_RX_QUEUE_DEPTH - UINT32_C(1))) == 0u, "the receive queue is a power of two");
 _Static_assert(OAMR_ZLAC_HEARTBEAT_TIMEOUT_US == UINT32_C(300000), "three missed 100 ms heartbeats are 300 ms");
 _Static_assert(OAMR_ZLAC_NODE_ID == (OAMR_CAN1_FILTER_ID & OAMR_CAN1_FILTER_MASK), "the acceptance filter is the drive node");
+
+/* The transmit FIFO of FDCAN1 has 4 elements (FDCAN1.TxFifoQueueElmtsNbr, .ioc and main.c). Room is kept in it for the stop traffic (the controlword and the zero targets): a velocity target is accepted only while
+ * more than OAMR_CAN1_TX_RESERVE_TARGET elements are free (at most 2 targets outstanding), any other frame (SDO, NMT) while more than OAMR_CAN1_TX_RESERVE_OTHER are free (finding H2 of the independent
+ * firmware audit, 18 Dec). The last element is the stop's. */
+#define OAMR_CAN1_TX_FIFO_ELEMENTS UINT32_C(4)
+#define OAMR_CAN1_TX_RESERVE_TARGET UINT32_C(2)
+#define OAMR_CAN1_TX_RESERVE_OTHER UINT32_C(1)
+_Static_assert(OAMR_CAN1_TX_RESERVE_TARGET < OAMR_CAN1_TX_FIFO_ELEMENTS && OAMR_CAN1_TX_RESERVE_OTHER <= OAMR_CAN1_TX_RESERVE_TARGET && OAMR_CAN1_TX_RESERVE_OTHER >= UINT32_C(1),
+               "room for the stop traffic in the transmit FIFO");
 
 #endif /* OAMR_DRIVE_CONFIG_H */

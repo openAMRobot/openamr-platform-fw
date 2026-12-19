@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_can.h"
 #include "board_fdcan_rx.h"
+#include "oamr/can_tx_tracker.h"
 
 #include "board_can2.h"
 #include "board_can3.h"
@@ -27,6 +28,124 @@ static volatile uint32_t rx_head; /* written by the interrupt */
 static volatile uint32_t rx_tail; /* written by the main loop */
 
 board_can_stats_t can1_stats;
+volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
+
+/* ---- the transmit side: the tracker of firmware/transport on the registers of FDCAN1 ---------------------------------------------------------------------- */
+
+static oamr_can_tx_t can1_tx;
+static uint64_t last_stop_request_us;
+
+static uint32_t tx_hw_free(void *ctx)
+{
+  (void)ctx;
+  return HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1);
+}
+
+static bool tx_hw_add(void *ctx, const void *frame_in, uint32_t *element_index)
+{
+  const oamr_co_frame_t *frame = (const oamr_co_frame_t *)frame_in;
+  FDCAN_TxHeaderTypeDef header;
+  uint8_t data[8];
+  uint32_t latest;
+  uint32_t index = 0U;
+
+  (void)ctx;
+  (void)memset(&header, 0, sizeof(header));
+  (void)memcpy(data, frame->data, sizeof(data));
+  header.Identifier = frame->id;
+  header.IdType = FDCAN_STANDARD_ID;
+  header.TxFrameType = FDCAN_DATA_FRAME;
+  header.DataLength = frame->dlc;
+  header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  header.BitRateSwitch = FDCAN_BRS_OFF;
+  header.FDFormat = FDCAN_CLASSIC_CAN;
+  header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+  header.MessageMarker = 0U;
+  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK)
+  {
+    return false;
+  }
+  latest = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&hfdcan1); /* the mask of the element that the HAL used (1 << put index) */
+  if (latest == 0U)
+  {
+    return false;
+  }
+  while ((latest & 1U) == 0U)
+  {
+    latest >>= 1U;
+    index++;
+  }
+  *element_index = index;
+  return true;
+}
+
+static uint32_t tx_hw_pending(void *ctx)
+{
+  (void)ctx;
+  return hfdcan1.Instance->TXBRP;
+}
+
+static uint32_t tx_hw_occurred(void *ctx)
+{
+  (void)ctx;
+  return hfdcan1.Instance->TXBTO;
+}
+
+static uint32_t tx_hw_cancelled(void *ctx)
+{
+  (void)ctx;
+  return hfdcan1.Instance->TXBCF;
+}
+
+static void tx_hw_cancel(void *ctx, uint32_t mask)
+{
+  (void)ctx;
+  (void)HAL_FDCAN_AbortTxRequest(&hfdcan1, mask);
+}
+
+static void tx_sync_record(void)
+{
+  volatile uint32_t *r = board_can_tx_record;
+  uint64_t bus_us = 0U;
+
+  r[BOARD_CAN_TX_REC_SENT_TARGET] = can1_tx.sent[OAMR_CAN_TX_CLASS_TARGET];
+  r[BOARD_CAN_TX_REC_SENT_ZERO] = can1_tx.sent[OAMR_CAN_TX_CLASS_ZERO];
+  r[BOARD_CAN_TX_REC_SENT_CONTROL] = can1_tx.sent[OAMR_CAN_TX_CLASS_CONTROL];
+  r[BOARD_CAN_TX_REC_SENT_OTHER] = can1_tx.sent[OAMR_CAN_TX_CLASS_OTHER];
+  r[BOARD_CAN_TX_REC_REFUSED_RESERVED] = can1_tx.refused_reserved;
+  r[BOARD_CAN_TX_REC_REFUSED_FULL] = can1_tx.refused_full;
+  r[BOARD_CAN_TX_REC_ERRORS] = can1_tx.errors;
+  r[BOARD_CAN_TX_REC_CANCEL_REQUESTS] = can1_tx.cancel_requests;
+  r[BOARD_CAN_TX_REC_TARGETS_CANCELLED] = can1_tx.targets_cancelled;
+  r[BOARD_CAN_TX_REC_CANCEL_LOST_RACE] = can1_tx.cancel_lost_race;
+  r[BOARD_CAN_TX_REC_TRANSMITTED] = can1_tx.transmitted;
+  r[BOARD_CAN_TX_REC_UNKNOWN_COMPLETIONS] = can1_tx.unknown_completions;
+  r[BOARD_CAN_TX_REC_RESERVE_TARGET] = can1_tx.reserve_target;
+  r[BOARD_CAN_TX_REC_RESERVE_OTHER] = can1_tx.reserve_other;
+  bus_us = oamr_can_tx_bus_time_of(&can1_tx, last_stop_request_us);
+  r[BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_LO] = (uint32_t)(last_stop_request_us & 0xFFFFFFFFU);
+  r[BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_HI] = (uint32_t)(last_stop_request_us >> 32);
+  r[BOARD_CAN_TX_REC_LAST_STOP_BUS_US_LO] = (uint32_t)(bus_us & 0xFFFFFFFFU);
+  r[BOARD_CAN_TX_REC_LAST_STOP_BUS_US_HI] = (uint32_t)(bus_us >> 32);
+}
+
+void board_can1_cancel_obsolete_targets(void)
+{
+  uint64_t now_us = 0U;
+
+  if (can1_stats.started == 0U)
+  {
+    return;
+  }
+  (void)board_clock_now_us(&now_us);
+  (void)oamr_can_tx_cancel_targets(&can1_tx, now_us);
+  tx_sync_record();
+}
+
+uint64_t board_can1_bus_time_of(uint64_t request_us)
+{
+  return oamr_can_tx_first_bus_time_since(&can1_tx, request_us);
+}
 
 bool board_can1_start(void)
 {
@@ -55,6 +174,14 @@ bool board_can1_start(void)
   if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK)
   {
     return false;
+  }
+  {
+    const oamr_can_tx_hw_t tx_hw = {tx_hw_free, tx_hw_add, tx_hw_pending, tx_hw_occurred, tx_hw_cancelled, tx_hw_cancel};
+
+    if (!oamr_can_tx_init(&can1_tx, &tx_hw, NULL, OAMR_CAN1_TX_RESERVE_TARGET, OAMR_CAN1_TX_RESERVE_OTHER))
+    {
+      return false;
+    }
   }
   can1_stats.started = 1U;
   return true;
@@ -138,13 +265,14 @@ bool board_can1_pop(oamr_co_frame_t *frame, uint64_t *rx_us)
 bool board_can1_tx_ready(void *ctx)
 {
   (void)ctx;
-  return can1_stats.started != 0U && can1_stats.bus_off == 0U && HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > 0U;
+  return can1_stats.started != 0U && can1_stats.bus_off == 0U && HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > OAMR_CAN1_TX_RESERVE_OTHER; /* for the frames that wait for room: the last elements are the stop's */
 }
 
 bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
 {
-  FDCAN_TxHeaderTypeDef header;
-  uint8_t data[8];
+  uint64_t now_us = 0U;
+  oamr_can_tx_class_t cls;
+  oamr_can_tx_result_t result;
 
   (void)ctx;
   if (can1_stats.started == 0U || frame == NULL || frame->extended || frame->dlc > 8U)
@@ -152,29 +280,29 @@ bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
     can1_stats.tx_error++;
     return false;
   }
-  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U)
+  (void)board_clock_now_us(&now_us);
+  cls = oamr_can_tx_classify_canopen(frame->id, frame->dlc, frame->data, OAMR_ZLAC_NODE_ID);
+  result = oamr_can_tx_send(&can1_tx, frame, frame->id, cls, now_us); /* a stop-class frame first cancels the targets that are still queued */
+  if (result == OAMR_CAN_TX_SENT)
   {
-    can1_stats.tx_full++;
-    return false;
+    if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_ZERO)
+    {
+      last_stop_request_us = now_us;
+    }
+    can1_stats.tx_ok++;
+    tx_sync_record();
+    return true;
   }
-  (void)memset(&header, 0, sizeof(header));
-  (void)memcpy(data, frame->data, sizeof(data));
-  header.Identifier = frame->id;
-  header.IdType = FDCAN_STANDARD_ID;
-  header.TxFrameType = FDCAN_DATA_FRAME;
-  header.DataLength = frame->dlc;
-  header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  header.BitRateSwitch = FDCAN_BRS_OFF;
-  header.FDFormat = FDCAN_CLASSIC_CAN;
-  header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-  header.MessageMarker = 0U;
-  if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data) != HAL_OK)
+  if (result == OAMR_CAN_TX_ERROR)
   {
     can1_stats.tx_error++;
-    return false;
   }
-  can1_stats.tx_ok++;
-  return true;
+  else
+  {
+    can1_stats.tx_full++; /* full, or only the room kept for the stop traffic is left (counted apart in board_can_tx_record) */
+  }
+  tx_sync_record();
+  return false;
 }
 
 void board_can1_poll_state(void)
@@ -185,6 +313,13 @@ void board_can1_poll_state(void)
   if (can1_stats.started == 0U)
   {
     return;
+  }
+  {
+    uint64_t now_us = 0U;
+
+    (void)board_clock_now_us(&now_us);
+    oamr_can_tx_poll(&can1_tx, now_us); /* what the controller has transmitted or cancelled since the last pass */
+    tx_sync_record();
   }
   if (HAL_FDCAN_GetProtocolStatus(&hfdcan1, &status) == HAL_OK)
   {

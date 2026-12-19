@@ -12,7 +12,7 @@ ran on a drive, a battery or a robot.
 | 3. Acceleration, angular, geometry values and the ZLAC rulings stay TODO(Evans) test values | unchanged | same, section 3 |
 | 4. 115200 is the default, 921600 a build option until tested on the Jetson UART | unchanged (the default was already 115200) | [micro-ros-status](../hardware/stm32h723/micro-ros-status.md) section 7, checklist item 41 |
 | 5. One shared base_stopped | `board_base_stopped()` is the supervisor's `wheels_stopped` and the status record's value | zlac-motion-path section 5.1 |
-| 6. Provisional topic names, C7 contract (openamrobot-interfaces #51) | `oamr_base_config.h` | micro-ros-status section 2 and 8 |
+| 6. Provisional topic names (to be aligned with the host owners; interfaces #51 is the UI operator heartbeat for C7, not the Jetson to H723 session) | `oamr_base_config.h` | micro-ros-status section 2 and 8 |
 | 7. FW-6: defaults, Life rule off, shutdown = quick stop + inhibit, no restart, wired into the supervisor | `oamr_bms_config.h`, `board_motion.c` | [daly-bms-can](../hardware/stm32h723/daly-bms-can.md) sections 2, 4 and 7 |
 | 10. The flashing procedure | none | [h723-flash-release-image](../flashing/h723-flash-release-image.md) |
 

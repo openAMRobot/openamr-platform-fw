@@ -95,7 +95,11 @@ typedef enum {
   BOARD_MOTION_REC_BATTERY_INHIBIT = 61,  /* board_bms_motion_inhibit() as the supervisor saw it */
   BOARD_MOTION_REC_STANDSTILL = 62,       /* board_base_stopped(): the shared base_stopped rule as the supervisor saw it */
   BOARD_MOTION_REC_FAULT_RESETS_FAILED = 63,
-  BOARD_MOTION_REC_WORDS = 64
+  BOARD_MOTION_REC_STOP_BUS_US_LO = 64,  /* the BUS time of the first frame of the stop (the poll that saw it transmitted; one main-loop pass of resolution; 0 = not seen yet): finding H2 */
+  BOARD_MOTION_REC_STOP_BUS_US_HI = 65,
+  BOARD_MOTION_REC_CONFIRM_US_LO = 66,   /* the time at which the drive's statusword first showed that the stop took effect (the confirmation by the drive; 0 = not yet) */
+  BOARD_MOTION_REC_CONFIRM_US_HI = 67,
+  BOARD_MOTION_REC_WORDS = 68
 } board_motion_rec_index_t;
 
 extern volatile uint32_t board_motion_record[BOARD_MOTION_REC_WORDS];

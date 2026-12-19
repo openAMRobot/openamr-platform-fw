@@ -77,7 +77,9 @@
 
 /* Plausibility limits of the decoder (frames outside them are counted and refused). TODO(Evans): not in the sheet. The pack ceiling is
  * above the full pack (OAMR_SENSE_PACK_FULL_MV, 29.2 V) and below the full scale of A (43.07 V); 0 switches a check off. The current limit
- * has no default because the rating of the DL-R10K-FTJ is not in the sheet. */
+ * has no default because the rating of the DL-R10K-FTJ is not in the sheet. Owner, 18 Dec: the ceiling stays 400 dV (40.0 V); 300 dV (30.0 V) is a
+ * PROPOSAL only, to be checked against real readings, tolerances and transients first; the absolute-current check stays 0 (off). A rejected reading is NOT
+ * an overvoltage protection (it trips nothing): the charger CV is 27.6 V, and the Daly's own cell overvoltage setting is verified separately. */
 #define OAMR_BMS_PACK_MAX_DV UINT16_C(400)
 #define OAMR_BMS_CURRENT_ABS_MAX_DA UINT16_C(0)
 

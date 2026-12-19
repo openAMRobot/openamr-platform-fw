@@ -352,6 +352,49 @@ static void test_the_stop_type_table_is_the_owners(void) {
     CHECK(OAMR_STOP_COUNT == 13);
 }
 
+static void test_the_confirmation_by_the_drive_is_a_time_of_its_own(void) {
+    uint64_t t_cause;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false; /* the drive does not react at once: it keeps showing operation enabled */
+    in.cmd_fresh = false;
+    in.wheels_stopped = false;
+    pass(1u, false);
+    t_cause = m.first_frame_us; /* the REQUEST of the first frame (the enqueue) */
+    CHECK(t_cause != 0u && m.confirm_us == 0u); /* no confirmation yet: the statusword still shows operation enabled */
+    pass(30u, false);
+    CHECK(m.confirm_us == 0u);
+    sim.statusword = 0x0017u; /* the drive reaches quick stop active 40 ms later */
+    pass(10u, false);
+    CHECK(m.confirm_us == sim.now && m.confirm_us >= t_cause + 40u * MS); /* the confirmation is its own time, later than the request */
+    CHECK(m.first_frame_us == t_cause);
+    /* a new stop starts a new record */
+    sim.statusword = 0x0050u;
+    sim.drive_follows = true;
+    in.wheels_stopped = true;
+    pass(200u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+    in.cmd_fresh = true;
+    enable_to_enabled();
+    in.host_alive = false;
+    pass(1u, false);
+    CHECK(m.confirm_us == 0u || m.confirm_us > t_cause);
+}
+
+static void test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on(void) {
+    setup();
+    enable_to_enabled();
+    in.readback_match = false; /* a read-back mismatch: an immediate stop, and the drive restarts */
+    in.wheels_stopped = false;
+    sim.drive_follows = false;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.first_frame_us != 0u && m.confirm_us == 0u);
+    sim.statusword = 0x0000u; /* the drive shows "not ready to switch on" */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == sim.now); /* a confirmation, however the drive got there */
+    in.readback_match = true;
+}
+
 static void test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled(void) {
     setup();
     sim.quick_stop_ends_disabled = true; /* option code 605Ah: slow down and go to "switch on disabled" */
@@ -558,6 +601,99 @@ static void test_a_fault_reset_in_the_wrong_place_is_refused_or_ignored(void) {
     CHECK(sim.n_cw == 0u && m.fault_resets_ignored == 1u && m.state == OAMR_MOTION_DISABLED);
 }
 
+/* ---- EMCY (owner, 18 Dec, interim): a fault reset request is refused and consumed while an EMCY is active -------------------------------------------- */
+
+static void emcy(bool on) {
+    in.emcy_active = on;
+    in.drive_fault = on; /* the board reports an EMCY also as a drive fault */
+}
+
+static void test_a_fault_reset_with_an_active_emcy_is_refused_and_consumed(void) {
+    unsigned i;
+    unsigned n;
+    make_a_latched_fault();
+    emcy(true);
+    n = sim.n_cw;
+    fault_pass(1u, false, true);
+    CHECK(sim.n_cw == n); /* no 0x0080 */
+    CHECK(m.fault_latched && !m.fr_pending && m.fault_resets_done == 0u && m.fault_resets_refused == 1u);
+    CHECK((m.last_fault_reset_reject & OAMR_REJECT_EMCY_ACTIVE) != 0u);
+    CHECK(sim.statusword == 0x0018u);
+    /* The EMCY clears. The refused request is consumed: nothing happens without a fresh one, and the enable is still refused for the latch. */
+    emcy(false);
+    for (i = 0; i < 50u; ++i) {
+        pass(10u, false);
+    }
+    CHECK(sim.n_cw == n && m.fault_latched && m.fault_resets_done == 0u);
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u && (m.last_reject & OAMR_REJECT_EMCY_ACTIVE) == 0u && sim.n_cw == n);
+    /* A fresh reset request: 0x0080, then the fresh switch on disabled with the fault gone, and only then a separate fresh enable. */
+    fault_pass(1u, false, true);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_FAULT_RESET);
+    pass(5u, false);
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u && m.state == OAMR_MOTION_DISABLED && m.enables_accepted == 1u);
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_ENABLING && m.enables_accepted == 2u);
+}
+
+static void test_a_fault_reset_with_an_active_emcy_does_not_clear_the_latch_of_a_recovered_drive(void) {
+    unsigned n;
+    make_a_latched_fault();
+    sim.statusword = 0x0050u; /* the drive shows switch on disabled again (a power cycle) but the EMCY is still reported */
+    emcy(true);
+    n = sim.n_cw;
+    fault_pass(1u, false, true);
+    CHECK(m.fault_latched && m.fault_resets_done == 0u && m.fault_resets_refused == 1u && sim.n_cw == n);
+    CHECK((m.last_fault_reset_reject & OAMR_REJECT_EMCY_ACTIVE) != 0u);
+    emcy(false);
+    fault_pass(1u, false, true); /* a fresh request with the fault gone clears the supervisor's own memory, with no controlword */
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u && sim.n_cw == n);
+}
+
+static void test_a_running_fault_reset_does_not_finish_as_a_success_while_the_emcy_persists(void) {
+    unsigned n;
+    make_a_latched_fault();
+    fault_pass(1u, false, true); /* no EMCY at the time of the request: 0x0080 goes out */
+    CHECK(m.fr_pending && sim.cw[sim.n_cw - 1u] == OAMR_CW_FAULT_RESET);
+    emcy(true); /* the drive shows switch on disabled, but an EMCY is (still) reported */
+    pass(5u, false);
+    CHECK(!m.fr_pending && m.fault_latched && m.fault_resets_done == 0u && m.fault_resets_failed == 1u);
+    CHECK((m.last_fault_reset_reject & OAMR_REJECT_EMCY_ACTIVE) != 0u);
+    n = sim.n_cw;
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_FAULT_LATCHED) != 0u && (m.last_reject & OAMR_REJECT_EMCY_ACTIVE) != 0u && sim.n_cw == n);
+}
+
+static void test_a_fault_without_an_emcy_is_reset_by_0x0080(void) {
+    make_a_latched_fault();
+    CHECK(!in.emcy_active);
+    fault_pass(1u, false, true);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_FAULT_RESET && m.fr_pending);
+    pass(5u, false);
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u && m.fault_resets_failed == 0u);
+    CHECK((m.last_fault_reset_reject & OAMR_REJECT_EMCY_ACTIVE) == 0u);
+}
+
+static void test_a_fault_code_that_persists_after_the_reset_keeps_the_latch(void) {
+    make_a_latched_fault();
+    in.drive_fault = true; /* a fault code of the drive without an EMCY */
+    fault_pass(1u, false, true);
+    CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_FAULT_RESET); /* the drive shows the fault state: the reset can be tried */
+    pass(5u, false);
+    CHECK(m.fault_latched && m.fault_resets_done == 0u && m.fault_resets_failed == 1u && !m.fr_pending);
+    CHECK((m.last_fault_reset_reject & OAMR_REJECT_DRIVE_STATE) != 0u && (m.last_fault_reset_reject & OAMR_REJECT_EMCY_ACTIVE) == 0u);
+    in.drive_fault = false;
+    fault_pass(1u, false, true); /* a fresh request: the drive is in switch on disabled and the fault is gone */
+    CHECK(!m.fault_latched && m.fault_resets_done == 1u);
+}
+
+static void test_an_enable_with_an_active_emcy_is_refused_with_its_reason(void) {
+    setup();
+    emcy(true);
+    pass(1u, true);
+    CHECK(m.state == OAMR_MOTION_DISABLED && (m.last_reject & OAMR_REJECT_EMCY_ACTIVE) != 0u && (m.last_reject & OAMR_REJECT_DRIVE_STATE) != 0u && sim.n_cw == 0u);
+}
+
 static void test_a_drive_that_faults_while_disabled_is_latched(void) {
     setup();
     pass(1u, false);
@@ -708,6 +844,8 @@ int main(void) {
     RUN(test_a_drive_that_is_not_in_switch_on_disabled_refuses);
     RUN(test_every_stop_cause_has_its_response_and_nothing_re_enables);
     RUN(test_the_stop_type_table_is_the_owners);
+    RUN(test_the_confirmation_by_the_drive_is_a_time_of_its_own);
+    RUN(test_a_drive_that_restarts_after_the_stop_confirms_it_with_not_ready_to_switch_on);
     RUN(test_a_quick_stop_that_the_drive_ends_by_itself_leaves_the_supervisor_disabled);
     RUN(test_a_quick_stop_that_the_drive_does_not_follow_is_repeated_then_disabled);
     RUN(test_a_quick_stop_frame_that_the_controller_refused_is_sent_again);
@@ -721,6 +859,12 @@ int main(void) {
     RUN(test_a_fault_reset_that_the_drive_does_not_follow_leaves_the_fault_latched);
     RUN(test_a_fault_reset_in_the_wrong_place_is_refused_or_ignored);
     RUN(test_a_drive_that_faults_while_disabled_is_latched);
+    RUN(test_a_fault_reset_with_an_active_emcy_is_refused_and_consumed);
+    RUN(test_a_fault_reset_with_an_active_emcy_does_not_clear_the_latch_of_a_recovered_drive);
+    RUN(test_a_running_fault_reset_does_not_finish_as_a_success_while_the_emcy_persists);
+    RUN(test_a_fault_without_an_emcy_is_reset_by_0x0080);
+    RUN(test_a_fault_code_that_persists_after_the_reset_keeps_the_latch);
+    RUN(test_an_enable_with_an_active_emcy_is_refused_with_its_reason);
     RUN(test_a_statusword_fault_stops_at_once_and_a_cleared_fault_does_not_enable);
     RUN(test_the_drive_leaving_operation_enabled_stops_the_supervisor);
     RUN(test_the_ramp_has_a_time_limit);
