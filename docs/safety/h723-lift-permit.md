@@ -26,7 +26,7 @@ OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS, provisional pending B5
 
 The permit flag is 1 only when **all** of these hold at the evaluation:
 
-1. the base is stopped, **by the one shared rule** (§board_base_stopped()§, section 7.1): both wheels below the limit continuously for the hold time, from valid ZLAC feedback; invalid feedback is "not stopped" and restarts the hold;
+1. the base is stopped, **by the one shared rule** (`board_base_stopped()`, section 7.1): both wheels below the limit continuously for the hold time, from valid ZLAC feedback; invalid feedback is "not stopped" and restarts the hold;
 2. fresh, current-session ArmStatus says both arms and the combined pose are **STOWED**, with no active trajectory, jog, motion or stopping, and healthy controllers;
 3. the base controller's own health is OK (the main loop's clock, input and sense checks);
 4. no blocking fault: a latched drive-path fault, the Y32 contacts not confirmed closed (open or unknown), or FDCAN3 bus-off;
@@ -246,12 +246,12 @@ What it does not prove: that the real controller frees the FIFO element of a can
 
 Approvals and merge order: #99 needs the approval of **Evans and of Alex** before it is merged or anything is powered with it; the order is #95, #96, #97, then #99.
 
-Decided on 18 Dec and done: the interlock zeroes targets with no supervisor stop and the lift permit is **not** wired to bit 0 of the supervisor's permit-denied mask (section 6); the 16-bit boot identity stays and a 32-bit frame is an open item on both sides; the permit takes the one shared base_stopped (section 7.1) and the one-line accessor §board_base_stopped_below()§ in §board_base_status.c§ is accepted (if the Phase 2 owner takes it over, the same implementation is carried forward, there is no second one);
-/base/aux_status carries the producer's report with the mapping of section 7.2; the byte order is little endian (section 4); the independent audit's findings H3 (a withdrawal is delivered as a deny), H6 for CAN3 and H8 (the ArmStatus snapshot) are fixed (§docs/bringup/h723-phase3-audit-fixes-evidence.md§).
+Decided on 18 Dec and done: the interlock zeroes targets with no supervisor stop and the lift permit is **not** wired to bit 0 of the supervisor's permit-denied mask (section 6); the 16-bit boot identity stays and a 32-bit frame is an open item on both sides; the permit takes the one shared base_stopped (section 7.1) and the one-line accessor `board_base_stopped_below()` in `board_base_status.c` is accepted (if the Phase 2 owner takes it over, the same implementation is carried forward, there is no second one);
+/base/aux_status carries the producer's report with the mapping of section 7.2; the byte order is little endian (section 4); the independent audit's findings H3 (a withdrawal is delivered as a deny), H6 for CAN3 and H8 (the ArmStatus snapshot) are fixed (`docs/bringup/h723-phase3-audit-fixes-evidence.md`).
 
 Open, for Evans and Alex:
 
-1. **Which base faults and inhibits block the lift permit** (section 11): the set that is blocking today is listed there with file and line, with the candidates that are not in it. It is **not changed** by this branch.
+1. **Which base faults and inhibits block the lift permit** (section 11): the set is listed there with file and line, with what is not in it. FW-6, the supervisor's fault latch and the current drive fault evidence were added on the audit's request (19 Dec); Evans will confirm the set with Alex before #99 is powered.
 2. **Re-grant.** The flag is granted again as soon as the evidence is complete (model.py, the vectors); the contract's "never restored automatically" is read as being about the lift's motion (section 2). A latch is a decision for you.
 3. **Reason mapping.** BASE_STOP_NOT_QUALIFIED is sent as BASE_MOVING (2); BOOT and NOT_CONFIGURED as UNKNOWN (1); the first second masks the reason of a denial (section 3).
 4. **ArmStatus** schema, freshness limit, and the combined pose field (section 5).
@@ -259,35 +259,38 @@ Open, for Evans and Alex:
 6. **Separate base quick stop for arms leaving STOWED** while the base moves: for Evans and Alex later (section 6). Nothing sets bit 0 of the deny mask.
 7. **Boot identity**: 16 bits repeat by chance at power-up (one in 65536) and after 65536 warm resets, and then CTL-017 does not see a restart; the 32-bit boot_id in an 8-byte frame is the way to close it (contract 4.2) and needs both sides.
 8. **Contract documents.** Byte order, the P6 rule and the RPDO1 values are in openamr-upperbody-fw #29 (draft); on the newest lift branch lift-motion.md and the OD agree on RPDO1 (2 = CLEAR_FAULT, 3 = START_HOMING). The base sends no command; the model implements STOP and MOVE_TO_STOP only.
-9. **The lift controller board** may change: nothing on this side changes (FDCAN3, 0x410, the same frames) and nothing here names a controller part; a host test (§tests/spec/test_ctl017_neutral.py§) fails if a lift-controller part number or board name appears in the model, the lift link code, the Robot test or this document.
+9. **The lift controller board** may change: nothing on this side changes (FDCAN3, 0x410, the same frames) and nothing here names a controller part; a host test (`tests/spec/test_ctl017_neutral.py`) fails if a lift-controller part number or board name appears in the model, the lift link code, the Robot test or this document.
 10. **Hardware results** are recorded separately from CI: none exist for this branch (no power-up, no bus measurement, no lift).
 
 ## 11. Which base faults and inhibits block the lift permit today
 
-**For Evans and Alex to decide before #99 is powered. This branch does not change the set.** The permit is denied with the reason BASE_FAULT (9) whenever §base_health_ok§ is false or §blocking_fault§ is true; the link, the stop evidence and the arm evidence have their own reasons (section 3).
-The proposal of openamrobot-interfaces #38 (head 04981e8, §CONTRACT.md§ lines 98 to 101) says that **"relevant" base faults and inhibits deny** the permit, without listing them; this section lists what the firmware does today so that the two owners can agree which are relevant.
+**The set below is the one the firmware implements now (independent firmware audit, 19 Dec spot-check, "Lift: the minimum change to the blocking decision"); Evans will confirm it with Alex before #99 is powered.** The permit is denied with the reason BASE_FAULT (9) whenever `base_health_ok` is false or `blocking_fault` is true; the link, the stop evidence and the arm evidence have their own reasons (section 3).
+The proposal of openamrobot-interfaces #38 (head 04981e8, CONTRACT.md lines 98 to 101) says that **"relevant" base faults and inhibits deny** the permit, without listing them; this section lists what the firmware does so that the two owners can agree which are relevant. The earlier version of this branch checked only the first three rows below (and the loop's health); FW-6, the supervisor's latch, the current drive fault evidence and the fail-closed view were candidates and are now in the set.
 
-**Blocking today** (the expression is §blocking = ...§ at `App/Src/board_lift.c:193`, passed as §in.blocking_fault§ at `App/Src/board_lift.c:202` and, with the loop's own health, to the permit core at `firmware/lift_link/src/lift_permit.c:152`, which denies at `firmware/safety/src/base_permit.c:197`):
+**Blocking** (all read in the same main-loop pass: the causes are combined in `firmware/lift_link/src/lift_blocking.c:7`, handed in at `App/Src/board_lift.c:213`, `App/Src/board_lift.c:214`, `App/Src/board_lift.c:215`, `App/Src/board_lift.c:216`, `App/Src/board_lift.c:217`, `App/Src/board_lift.c:218`, `App/Src/board_lift.c:219`, combined at `App/Src/board_lift.c:220`, passed as in.blocking_fault at `App/Src/board_lift.c:231` and, with the loop's own health, to the permit core at `firmware/lift_link/src/lift_permit.c:152`, which denies at `firmware/safety/src/base_permit.c:197`; the cause bits are in the record word blocking_mask, OAMR_LIFT_BLOCK_*):
 
-| What | Where it is read |
+| Bit | Cause | Where it is read |
+|---|---|---|
+| 0x01 DRIVE_RECORD | a drive-path fault: board_drive_record.fault != 0 (the ZLAC backend: refused configuration, FDCAN1 not started, SDO abort or timeout, read-back mismatch or failed verification, NMT not confirmed, TX failure, drive heartbeat lost, bus-off, blocked frame, drive restarted, heartbeat fallback, identity, size mismatch: BOARD_DRIVE_FAULT_* 1 to 16 of board_drive.h) | `App/Src/board_lift.c:213`; the record is set at `App/Src/board_drive.c:257` |
+| 0x02 Y32 | the Y32 contacts not confirmed closed (open **or unknown**) | `App/Src/board_lift.c:214` |
+| 0x04 LIFT_BUS_OFF | FDCAN3 bus-off | `App/Src/board_lift.c:215` |
+| 0x08 FW6 | **FW-6**: the battery inhibit (low battery, BMS stale or disagreeing) **and FW-6 without a state yet** (board_bms_motion_inhibit() is true while FW-6 is not ready or has no state) | `App/Src/board_lift.c:216`; `App/Src/board_bms.c:258` |
+| 0x10 SUPERVISOR | the **motion supervisor's fault latch or a fault reset still pending** (sup.fault_latched or sup.fr_pending): set when the drive faults, also while the drive is disabled (`firmware/motion_safety/src/motion_supervisor.c:201`, `firmware/motion_safety/src/motion_supervisor.c:499`); it is cleared **only by a fault reset request of the host** (`firmware/motion_safety/src/motion_supervisor.c:451`), not by the fault going away. The permit therefore stays withdrawn after the drive has recovered by itself, until the host asks for the reset (the same word as BOARD_MOTION_REC_FAULT_LATCHED) | read through board_motion_lift_view(): `App/Src/board_motion.c:478`, `App/Src/board_motion.c:409` |
+| 0x20 DRIVE_FAULT | the **current drive fault evidence**: (st.inhibit & OAMR_DRIVE_INHIBIT_FAULT) != 0, or st.drive_fault_code != 0. On this backend the fault inhibit covers an EMCY of the drive (st.emcy_active), an **invalid or stale statusword** and the **statusword fault bit** (including fault reaction active) (`firmware/drive/zltech_canopen/src/zlac_backend.c:1081`). The status message's drive_fault (`App/Src/board_motion.c:470`) is **not** used: it leaves out the statusword. No other inhibit bit is evidence of a fault (heartbeat, command, feedback, read-back, bus, configuration are not read here) | `firmware/lift_link/src/lift_blocking.c:24`, set from the backend state at `App/Src/board_motion.c:479` |
+| 0x40 MOTION_VIEW | **fail closed**: the backend state could not be read in the last pass of the motion path, that pass has not run, or it is older than one permit period | `App/Src/board_motion.c:477`, `App/Src/board_motion.c:409` |
+| (health) | the loop's own health: the inputs poll and the sense sample not fresh (inputs_ok && sense_ok); on a failed clock the lift poll is not called at all and CTL-017 expires the last permit | `App/Src/board_loop.c:74`, `App/Src/board_loop.c:81`, passed at `App/Src/board_loop.c:101` and read at `App/Src/board_lift.c:230` |
+
+**Denied by other conditions of the permit** (not "base fault"): the CTL-017 link not alive (oamr_lift_link_alive(), `firmware/lift_link/src/lift_link.c:232`, read at `App/Src/board_lift.c:232`); the base not stopped by the shared rule, or its feedback not valid (`App/Src/board_lift.c:228`); the wheel feedback read at `App/Src/board_lift.c:201`; missing, stale, wrong-session, moving, unhealthy or non-STOWED arm evidence (`App/Src/board_lift.c:202`).
+
+**Not in the set, on purpose** (not to be added without the owners):
+
+| Candidate | What it does today |
 |---|---|
-| a drive-path fault: §board_drive_record.fault != 0§ (the ZLAC backend: refused configuration, FDCAN1 not started, SDO abort or timeout, read-back mismatch or failed verification, NMT not confirmed, TX failure, drive heartbeat lost, bus-off, blocked frame, drive restarted, heartbeat fallback, identity, size mismatch: §BOARD_DRIVE_FAULT_*§ 1 to 16 of §board_drive.h§) | `App/Src/board_lift.c:193`; the record is set at `App/Src/board_drive.c:257` |
-| the Y32 contacts not confirmed closed (open **or unknown**): §board_io_y32_contacts() != BOARD_Y32_CLOSED§ | `App/Src/board_lift.c:193` |
-| FDCAN3 bus-off: §can3_stats.bus_off != 0§ | `App/Src/board_lift.c:193` |
-| the loop's own health: the inputs poll and the sense sample not fresh (§inputs_ok && sense_ok§) | `App/Src/board_loop.c:74`, `App/Src/board_loop.c:81`, passed at `App/Src/board_loop.c:101` and read at `App/Src/board_lift.c:201` |
-
-**Denied by other conditions of the permit** (not "base fault"): the CTL-017 link not alive (§oamr_lift_link_alive()§, `firmware/lift_link/src/lift_link.c:229`, read at `App/Src/board_lift.c:203`); the base not stopped by the shared rule, or its feedback not valid (`App/Src/board_lift.c:199`); the wheel feedback read at `App/Src/board_lift.c:185`; missing, stale, wrong-session, moving, unhealthy or non-STOWED arm evidence (`App/Src/board_lift.c:186`).
-
-**Candidates that are NOT in the blocking set today:**
-
-| Candidate | Where it exists, and what it does today |
-|---|---|
-| the **FW-6 inhibit** (low battery, BMS stale or disagreeing, no state yet): §board_bms_motion_inhibit()§, `App/Src/board_bms.c:258` | feeds the supervisor (`App/Src/board_motion.c:439`): a quick stop of the wheels (§OAMR_STOP_BATTERY§) and no enable. **Not tested in board_lift.c:** a stopped base with an FW-6 inhibit can still hold the permit |
-| a **supervisor-only drive fault**: a statusword fault or an EMCY of the drive (§st.emcy_active || st.drive_fault_code != 0§) | `App/Src/board_motion.c:446`: disable voltage (§OAMR_STOP_DRIVE_FAULT§) and the fault latch (record word `App/Src/board_motion.c:333`). §board_drive_record.fault§ does not contain it |
-| the drive's heartbeat as the supervisor sees it, the read-back state and the bus inhibit, the configuration inhibit | `App/Src/board_motion.c:442`, `App/Src/board_motion.c:440`, `App/Src/board_motion.c:448`, `App/Src/board_motion.c:449`; the backend's own faults of the same kind are in the blocking set through §board_drive_record.fault§, the supervisor's copies are not |
-| the host: heartbeat lost, /cmd_vel stale | `App/Src/board_motion.c:434`, `App/Src/board_motion.c:435`: quick stops of the supervisor; no effect on the permit (a stopped base is the normal state for a lift) |
-| the supervisor's state (not enabled, stopping, disabling) and its last stop cause (§oamr_stop_cause_t§, `firmware/motion_safety/include/oamr/motion_supervisor.h:96`) | not read by the permit |
-| the bit 0 of the supervisor's permit deny mask | `App/Src/board_motion.c:438`; reserved for the lift permit and **not set** (section 6) |
+| "base enabled", stale wheel commands, the lift's own deny bit | not read: a stopped, disabled base is the normal state for a lift, and a stale wheel command does not move the base; bit 0 of the supervisor's deny mask (`App/Src/board_motion.c:462`) is reserved for the lift permit and **not set** (section 6) |
+| the host: heartbeat lost, /cmd_vel stale | `App/Src/board_motion.c:458`, `App/Src/board_motion.c:459`: quick stops of the supervisor; no effect on the permit |
+| the supervisor's state (not enabled, stopping, disabling) and its last stop cause (oamr_stop_cause_t, `firmware/motion_safety/include/oamr/motion_supervisor.h:96`) | not read by the permit (the fault **latch** is, above) |
+| the drive's heartbeat, the read-back state, the bus inhibit and the configuration inhibit **as the supervisor sees them** | `App/Src/board_motion.c:466`, `App/Src/board_motion.c:464`, `App/Src/board_motion.c:472`, `App/Src/board_motion.c:473`; the backend's own faults of the same kind are in the set through board_drive_record.fault, the supervisor's copies are not |
+| the **node EMCY of the lift bus** (CTL-017's own EMCY on 0x090) | **counted, not examined**: oamr_lift_link_on_frame() counts it and keeps its code (`firmware/lift_link/src/lift_link.c:209`), and oamr_lift_link_alive() (`firmware/lift_link/src/lift_link.c:232`) does not look at it. It is **not** an EMCY of the ZLAC drive, which is in the set through DRIVE_FAULT: the two are different frames on different buses with different counters (the lift record's emcy_frames counts only the node's) |
 | the status fields without an input today (E-stop observed, reset required, charger fault) | UNKNOWN in /base/status; nothing to read |
 
-How to read it: a **stopped** base is the condition for the permit, so most supervisor stops (host, battery) leave a base that can hold the permit; the open question is whether a battery inhibit, a latched drive fault or a drive statusword fault should also withdraw it, and whether "relevant" is meant to include them. Either answer is a small change of the `blocking` expression (and a test and a Robot case per item).
+How to read it: a **stopped** base is the condition for the permit, and the set withdraws it for every fault of the base that makes the drive untrustworthy while it is stopped: the battery, a drive fault that is current or latched, a state that cannot be read. If host or further drive or link supervision is also required for lifting, the owners should name the specific missing-supervision predicate in their contract (for example the heartbeat of the drive as the supervisor sees it); this section does not add it.

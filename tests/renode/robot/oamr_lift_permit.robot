@@ -35,6 +35,15 @@ ${HOST_IF_SIZE}          24
 ${HOST_CMD_AT}           8
 ${HOST_HB_AT}            12
 ${HOST_ENABLE_AT}        16
+${HOST_FAULT_RESET_AT}   20
+# OAMR_LIFT_BLOCK_* of oamr/lift_blocking.h: the bits of board_lift_record.blocking_mask.
+${BLOCK_DRIVE_RECORD}    1
+${BLOCK_Y32}             2
+${BLOCK_BUS_OFF}         4
+${BLOCK_FW6}             8
+${BLOCK_SUPERVISOR}      16
+${BLOCK_DRIVE_FAULT}     32
+${BLOCK_MOTION_VIEW}     64
 ${MOTION_SUP_STATE_AT}   8
 ${SUP_ENABLED}           2
 ${HOST_STEP}             0.02
@@ -299,6 +308,16 @@ The Base Sent No Lift Command
     Should Be Equal As Integers    ${moves}    0    the lift model started a move
     ${cmd}=    Ctl    CmdResult
     Should Be Equal As Integers    ${cmd}    255    the lift model saw a command (cmd_result is not "none since start-up")
+
+Blocking Cause Should Be Set
+    [Arguments]    ${bit}
+    ${mask}=    Lift Record    blocking_mask
+    Should Be True    ${mask} & ${bit}    blocking_mask is ${mask}: the cause ${bit} is not set
+
+Blocking Cause Should Be Clear
+    [Arguments]    ${bit}
+    ${mask}=    Lift Record    blocking_mask
+    Should Be Equal As Integers    ${{ ${mask} & ${bit} }}    0    blocking_mask is ${mask}: the cause ${bit} is set
 
 Host Write
     [Arguments]    ${offset}    ${value}
@@ -856,3 +875,60 @@ The Bench Profile Skips The Interlock Only And Is Reported
     Arms Start
     Step Until Lift Record    permit    1    1.0    0.005
 
+A Fault Inhibit Of The Drive Withdraws The Permit And The Supervisor's Latch Holds It
+    [Documentation]    The base is stopped, the arms are stowed, everything else grants. The drive shows a fault in its statusword (the model's fault, no EMCY): the current drive fault
+    ...    evidence (the fault inhibit of the backend, which the status message's drive_fault omits) withdraws the permit with BASE_FAULT; the supervisor, disabled, latches the fault.
+    ...    The drive then recovers by itself (the model's controlword 0x80): the live evidence is gone and the permit stays withdrawn, because the supervisor's latch is cleared
+    ...    only by a fault reset request of the host. The base sent no lift command.
+    Require Deploy Image
+    Create Board
+    Granted Base
+    Lift Record Should Be    blocking_mask    0
+    Execute Command    zlac InjectFault 0x4
+    Step Until Lift Record    permit    0    0.3    0.002
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_DRIVE_FAULT}
+    Run For    0.2
+    Blocking Cause Should Be Set    ${BLOCK_SUPERVISOR}
+    Execute Command    zlac WriteObject 0x6040 0 0x80
+    Run For    0.5
+    Blocking Cause Should Be Clear    ${BLOCK_DRIVE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_SUPERVISOR}
+    Lift Record Should Be    permit    0
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    The Base Sent No Lift Command
+
+An Emcy Of The Drive Withdraws The Permit While The Wheels Are Stopped
+    [Documentation]    The drive sends an EMCY (the error code 0x2310) with the wheels stopped and the drive disabled: the EMCY of the drive is current drive fault evidence and withdraws the
+    ...    permit with BASE_FAULT. It is not the node EMCY of the lift bus, which the link only counts: that counter stays 0.
+    Require Deploy Image
+    Create Board
+    Granted Base
+    Execute Command    zlac EmitEmcy 0x2310 0x02
+    Step Until Lift Record    permit    0    0.3    0.002
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_DRIVE_FAULT}
+    Lift Record Should Be    emcy_frames    0
+    The Base Sent No Lift Command
+
+FW-6 Blocks The Permit Before It Has A State And When The Battery Is Low
+    [Documentation]    FW-6 without a state (no battery sample yet) is an inhibit (board_bms_motion_inhibit()): in the first pass of the lift module the cause FW-6 is set and the permit is
+    ...    denied. With a healthy battery the permit is granted and nothing blocks; a low battery (20 V on both sources) withdraws it with BASE_FAULT.
+    Require Deploy Image
+    Create Board
+    Drive Y32 Contacts    closed
+    FOR    ${i}    IN RANGE    2000
+        ${polls}=    Lift Record    polls
+        IF    ${polls} >= 1    BREAK
+        Run For    0.001
+    END
+    Blocking Cause Should Be Set    ${BLOCK_FW6}
+    Lift Record Should Be    permit    0
+    Boot To Configured
+    Arms Start
+    Step Until Lift Record    permit    1    8.0
+    Lift Record Should Be    blocking_mask    0
+    Set Battery    20000
+    Step Until Lift Record    permit    0    6.0    0.01
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_FW6}

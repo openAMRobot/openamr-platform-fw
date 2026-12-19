@@ -78,7 +78,7 @@ typedef struct {
   uint32_t session_changes;
   uint32_t wheel_left_valid;
   uint32_t wheel_right_valid;
-  uint32_t blocking_fault; /* 1: a drive fault, or the Y32 contacts not confirmed closed, or the lift bus is bus-off */
+  uint32_t blocking_fault; /* 1: something blocks the permit (blocking_mask is non-zero): the set is oamr/lift_blocking.h */
   uint32_t can_started;
   uint32_t init_fault; /* 0 none, 1 the link configuration was refused, 2 FDCAN3 did not start */
   uint32_t polls;
@@ -96,9 +96,10 @@ typedef struct {
   uint32_t tx_refused_reserved;         /* heartbeat, NMT or a grant refused to keep the last FIFO element for a deny */
   uint32_t tx_refused_full;             /* a deny that found no free element */
   uint32_t tx_unknown_completions;      /* an element that finished with neither TXBTO nor TXBCF set */
+  uint32_t blocking_mask;               /* OAMR_LIFT_BLOCK_* of this pass (oamr/lift_blocking.h): what blocks the permit, 0 = nothing */
 } board_lift_record_t;
 
-_Static_assert(sizeof(board_lift_record_t) == 252U, "the Renode tests read board_lift_record by offset");
+_Static_assert(sizeof(board_lift_record_t) == 256U, "the Renode tests read board_lift_record by offset");
 
 extern board_lift_record_t board_lift_record;
 extern oamr_arm_status_if_t arm_status_if;

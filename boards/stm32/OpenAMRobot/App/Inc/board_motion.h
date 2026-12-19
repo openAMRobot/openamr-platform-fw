@@ -122,6 +122,21 @@ void board_motion_poll(uint64_t now_us);
 /* What the motion path knows after the last pass, as the inputs of the status messages (base_status.h): supervisor, drive, host, Y32, feedback. */
 const oamr_base_obs_t *board_motion_obs(void);
 
+/*
+ * What the motion path knows about faults, for the lift permit (lane H; independent firmware audit, 19 Dec spot-check): the answer of the LAST pass of board_motion_poll(), read
+ * through this function and not through the diagnostic record. valid is false (the caller must treat that as "blocked") when the backend state could not be read in that pass,
+ * when board_motion_poll() has not run, or when the last pass is older than max_age_us. supervisor_fault_latched is the supervisor's own memory of a drive fault (the latch, or
+ * a fault reset still in progress: cleared only by a fault reset request, not by the fault going away). drive_fault is the CURRENT drive fault evidence of the backend state: its
+ * fault inhibit (a statusword fault, an EMCY of the drive, an invalid or stale statusword) or a drive fault code; the status message's drive_fault omits the statusword.
+ */
+typedef struct {
+  bool valid;
+  bool supervisor_fault_latched;
+  bool drive_fault;
+} board_motion_lift_view_t;
+
+void board_motion_lift_view(uint64_t now_us, uint64_t max_age_us, board_motion_lift_view_t *out);
+
 /* An SDO answer for the controlword 6040h belongs to the supervisor, not to the read-back: true when it was consumed. */
 bool board_motion_consume_frame(const oamr_co_frame_t *frame);
 

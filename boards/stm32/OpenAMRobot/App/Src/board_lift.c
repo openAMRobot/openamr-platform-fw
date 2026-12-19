@@ -2,12 +2,14 @@
 #include "board_lift.h"
 
 #include "board_base_status.h"
+#include "board_bms.h"
 #include "board_can3.h"
 #include "board_clock.h"
 #include "board_drive.h"
 #include "board_io.h"
 #include "board_motion.h"
 #include "main.h"
+#include "oamr/lift_blocking.h"
 #include "oamr_base_config.h"
 #include "oamr_lift_config.h"
 
@@ -178,6 +180,9 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
   oamr_drive_wheel_feedback_t wr;
   bool arms_ok;
   bool blocking;
+  uint32_t causes;
+  oamr_lift_blocking_in_t bi;
+  board_motion_lift_view_t mv;
 
   if (!ready)
   {
@@ -200,8 +205,21 @@ void board_lift_poll(uint64_t now_us, bool health_ok)
     board_lift_record.arm_unstable_reads++;
   }
 
-  /* A fault that blocks the permit: a drive fault, the safety chain not confirmed closed (Y32 open or unknown), a lift bus that is bus-off. */
-  blocking = board_drive_record.fault != 0U || board_io_y32_contacts() != BOARD_Y32_CLOSED || can3_stats.bus_off != 0U;
+  /* The faults and inhibits that block the permit (oamr/lift_blocking.h, docs/safety/h723-lift-permit.md section 11), all read in this pass: the drive path's fault record,
+   * the safety chain not confirmed closed (Y32 open or unknown), a lift bus that is bus-off, FW-6 (including "no state yet"), the motion supervisor's fault latch or a fault
+   * reset in progress, and the current drive fault evidence (the statusword included). The motion path's answer comes through board_motion_lift_view(), which is "invalid" (and
+   * blocks) when the state read failed or the last pass of the motion path is older than one permit period. */
+  board_motion_lift_view(now_us, (uint64_t)OAMR_LIFT_PERMIT_PERIOD_MS * 1000U, &mv);
+  bi.drive_record_fault = board_drive_record.fault != 0U;
+  bi.y32_not_closed = board_io_y32_contacts() != BOARD_Y32_CLOSED;
+  bi.lift_bus_off = can3_stats.bus_off != 0U;
+  bi.fw6_inhibit = board_bms_motion_inhibit();
+  bi.supervisor_latched = mv.supervisor_fault_latched;
+  bi.drive_fault = mv.drive_fault;
+  bi.motion_view_valid = mv.valid;
+  causes = oamr_lift_blocking_causes(&bi);
+  blocking = causes != 0U;
+  board_lift_record.blocking_mask = causes;
 
   (void)memset(&in, 0, sizeof(in));
   in.now_us = now_us;

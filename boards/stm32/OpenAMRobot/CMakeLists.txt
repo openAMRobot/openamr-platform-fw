@@ -278,6 +278,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/safety/src/motion_interlock.c
     ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_link.c
     ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_tx.c
+    ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_blocking.c
     ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_permit.c
     # Step 2.4: the content of the two status topics
     ${OAMR_REPO_ROOT}/firmware/base_status/src/base_status.c
