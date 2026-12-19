@@ -271,12 +271,18 @@ Base Record Should Be
     Should Be Equal As Integers    ${value}    ${expected}    board_base_record.${field}
 
 Step Until Lift Record
-    [Documentation]    Runs in steps (10 ms by default) until a word of board_lift_record has the value; fails after the limit. Returns the virtual seconds used.
+    [Documentation]    Runs in steps (10 ms by default) until a word of board_lift_record has the value; fails after the limit. Returns the virtual seconds used. The emulation is paused
+    ...    BETWEEN INSTRUCTIONS, which can be inside the firmware's update of the record (the words are written one after the other in one pass): when the word has the value, the
+    ...    emulation runs 2 ms more (a few passes), so that the pass that wrote it is complete and the other words of the record belong to the same pass (a counter read right after
+    ...    the state word was seen to be one pass old once: "withdrawals" 0 after "permit" 0).
     [Arguments]    ${field}    ${value}    ${limit}    ${step}=0.01
     ${steps}=    Evaluate    int(round(${limit} / ${step}))
     FOR    ${i}    IN RANGE    ${steps}
         ${now}=    Lift Record    ${field}
-        IF    ${now} == ${value}    RETURN    ${{ ${i} * ${step} }}
+        IF    ${now} == ${value}
+            Run For    0.002
+            RETURN    ${{ ${i} * ${step} }}
+        END
         Run For    ${step}
     END
     ${now}=    Lift Record    ${field}
