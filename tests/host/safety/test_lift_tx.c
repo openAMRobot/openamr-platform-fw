@@ -541,6 +541,90 @@ static void test_a_flapping_decision_delivers_the_latest_denial_reason(void)
     CHECK(r.l.permit_withdraw_transmitted >= 1u);
 }
 
+/* The counterexample of the independent firmware audit, 19 Dec round-4 spot-check (H3 deny accounting): a SECOND withdrawal while the first deny is still in the hardware.
+ * grant, deny, the evidence recovers, a deny again before either deny has transmitted. Both denies are accepted; after the drain both are reported transmitted: the ledger is
+ * accepted 2 = transmitted 2, lost 0, nothing in flight. (On the first version the token of the first deny was overwritten by the second: transmitted 1.) */
+static void test_a_second_withdrawal_before_the_first_deny_transmits_is_booked(void)
+{
+    rig_t r;
+    bool permit = true;
+    uint8_t reason = 0u;
+    uint16_t seq = 0u;
+    unsigned mark;
+
+    rig_init(&r, 1u);
+    oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
+    tick(&r, 60, true);
+    r.fifo.blocked = true;
+    mark = r.fifo.nwire;
+    oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_BASE_MOVING);
+    tick(&r, 1, false); /* the first deny: accepted, in the FIFO, the bus is stuck */
+    CHECK(r.l.permit_withdraw_frames == 1u && r.l.deny_inflight);
+    oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE); /* recovered: no grant may go out */
+    tick(&r, 1, false);
+    oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_ARM_POSE_UNSAFE);
+    tick(&r, 1, false); /* the second withdrawal, before either deny has transmitted */
+    CHECK(r.l.permit_withdraw_frames == 2u);
+    r.fifo.blocked = false;
+    tick(&r, 6, true);
+    CHECK(r.l.permit_withdraw_frames == 2u);
+    CHECK(r.l.permit_withdraw_transmitted == 2u); /* accepted 2 = transmitted 2 */
+    CHECK(r.l.permit_withdraw_lost == 0u);
+    CHECK(!r.l.deny_inflight && !r.l.deny_pending);
+    CHECK(permit_frames_on_wire(&r.fifo, mark, &permit, &reason, &seq, 0u) >= 2u);
+    CHECK(!permit && reason == (uint8_t)OAMR_LIFT_REASON_BASE_MOVING); /* wire flags 0, 0: the first deny, with its reason ... */
+    (void)permit_frames_on_wire(&r.fifo, mark, &permit, &reason, &seq, 1u);
+    CHECK(!permit && reason == (uint8_t)OAMR_LIFT_REASON_ARM_POSE_UNSAFE); /* ... then the second, with the latest reason */
+}
+
+/* The CLASS of that counterexample: every overlap of withdrawals and retries. A small deterministic generator (a fixed seed) flips the decision, blocks and releases the bus and
+ * flushes the FIFO at random moments; after the drain every ACCEPTED deny must be accounted for: accepted = transmitted + lost, nothing in flight or pending, and while any deny was
+ * outstanding no grant was accepted. */
+static void test_every_accepted_deny_is_booked_in_every_overlap_of_withdrawals_and_retries(void)
+{
+    uint32_t state = 12345u;
+    unsigned trial;
+
+    for (trial = 0u; trial < 300u; ++trial) {
+        rig_t r;
+        unsigned step;
+        bool decision = true;
+        uint32_t grants_before_ledger = 0u;
+
+        rig_init(&r, 1u);
+        oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
+        tick(&r, 55, true);
+        for (step = 0u; step < 40u; ++step) {
+            state = state * 1664525u + 1013904223u;
+            switch ((state >> 16) % 6u) {
+            case 0:
+                r.fifo.blocked = !r.fifo.blocked;
+                break;
+            case 1:
+            case 2:
+                decision = !decision;
+                oamr_lift_link_set_permit(&r.l, decision, decision ? OAMR_LIFT_REASON_NONE : (oamr_lift_reason_t)(2u + ((state >> 8) % 9u)));
+                break;
+            case 3:
+                if ((state >> 24) % 4u == 0u) {
+                    fifo_flush(&r.fifo);
+                }
+                break;
+            default:
+                break;
+            }
+            tick(&r, 1u + ((state >> 4) % 3u), !r.fifo.blocked);
+            CHECK(r.l.permit_withdraw_frames >= r.l.permit_withdraw_transmitted + r.l.permit_withdraw_lost);
+        }
+        grants_before_ledger = r.tx.sent[OAMR_CAN_TX_CLASS_TARGET];
+        r.fifo.blocked = false;
+        tick(&r, 120, true);
+        CHECK(r.l.permit_withdraw_frames == r.l.permit_withdraw_transmitted + r.l.permit_withdraw_lost);
+        CHECK(!r.l.deny_inflight && !r.l.deny_pending);
+        CHECK(grants_before_ledger <= r.tx.sent[OAMR_CAN_TX_CLASS_TARGET]);
+    }
+}
+
 int main(void)
 {
     RUN(test_the_mapping_tells_acceptance_from_transmission);
@@ -552,5 +636,7 @@ int main(void)
     RUN(test_a_refused_deny_then_recovered_evidence_still_sends_the_deny_first);
     RUN(test_heartbeats_cannot_use_up_the_room_of_a_deny);
     RUN(test_a_flapping_decision_delivers_the_latest_denial_reason);
+    RUN(test_a_second_withdrawal_before_the_first_deny_transmits_is_booked);
+    RUN(test_every_accepted_deny_is_booked_in_every_overlap_of_withdrawals_and_retries);
     return TEST_END();
 }

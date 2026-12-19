@@ -44,6 +44,7 @@ ${BLOCK_FW6}             8
 ${BLOCK_SUPERVISOR}      16
 ${BLOCK_DRIVE_FAULT}     32
 ${BLOCK_MOTION_VIEW}     64
+${BLOCK_HOST}            128
 ${MOTION_SUP_STATE_AT}   8
 ${SUP_ENABLED}           2
 ${HOST_STEP}             0.02
@@ -115,8 +116,25 @@ Create Board
     Set Battery Ok
 
 Create Board Without Battery
-    [Documentation]    The machine as the script builds it, with the battery sources of FW-6 not set: FW-6 has no valid state and inhibits motion (board_bms_motion_inhibit()), which since the
-    ...    19 Dec spot-check also withdraws the lift permit.
+    [Documentation]    The machine as the script builds it, with a live host (the host heartbeat of the base controller every 100 ms) and with the battery sources of FW-6 not set: FW-6 has no
+    ...    valid state and inhibits motion (board_bms_motion_inhibit()), which since the 19 Dec spot-check also withdraws the lift permit.
+    Create Machine
+    Start Host Beat
+
+Create Board Without Host Beat
+    [Documentation]    The machine with a healthy battery and NO host: the host heartbeat has never been seen (the observer of the host interface), which is the eighth cause that blocks the lift permit.
+    Create Machine
+    Set Battery Ok
+
+Start Host Beat
+    [Documentation]    The host of step 2.4, as a test instrument: a new host_hb_seq every 100 ms of virtual time (the observer of the firmware wants a changed counter within 500 ms).
+    ${address}=    Symbol Address    board_host_if
+    Execute Command    arms HostBeatStart ${address} 100
+
+Stop Host Beat
+    Execute Command    arms HostBeatStop
+
+Create Machine
     Reset Emulation
     Execute Command    $repo=@${REPO}
     Execute Command    $elf=@${ELF}
@@ -958,3 +976,40 @@ A Low Battery Withdraws The Permit
     Step Until Lift Record    permit    0    6.0    0.01
     Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
     Blocking Cause Should Be Set    ${BLOCK_FW6}
+
+Loss Of The Host Heartbeat Withdraws The Permit And Its Return Grants It Again
+    [Documentation]    The eighth cause that blocks the lift permit (independent firmware audit, 19 Dec round-4 spot-check; decided by Evans): the host heartbeat observer of the motion path (500 ms,
+    ...    a CHANGED host_hb_seq: not the operator's UI heartbeat and not /cmd_vel). Everything else grants (Y32 closed, drive configured, STOWED arms, the node on the bus, a healthy battery, a live
+    ...    host). The host stops: the permit is withdrawn with BASE_FAULT within the timeout and a pass, with the cause HOST in blocking_mask. The host comes back: the permit is granted again
+    ...    from fresh complete evidence (the arms keep feeding), with the cause cleared and the reason NONE. The base sent no lift command.
+    Require Deploy Image
+    Create Board
+    Granted Base
+    Lift Record Should Be    blocking_mask    0
+    Stop Host Beat
+    Step Until Lift Record    permit    0    0.8    0.01
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_HOST}
+    Run For    0.5
+    Lift Record Should Be    permit    0
+    Start Host Beat
+    Step Until Lift Record    permit    1    3.0    0.01
+    Lift Record Should Be    reason_wire    ${R_NONE}
+    Lift Record Should Be    blocking_mask    0
+    The Base Sent No Lift Command
+
+A Host That Was Never Heard Keeps The Permit Withdrawn
+    [Documentation]    The same grant conditions with a healthy battery and NO host from the start: the host heartbeat has never been seen, the permit is not granted (BASE_FAULT after the
+    ...    first second, the cause HOST set) however long it waits; when the host appears the permit is granted.
+    Require Deploy Image
+    Create Board Without Host Beat
+    Drive Y32 Contacts    closed
+    Boot To Configured
+    Arms Start
+    Run For    3.0
+    Lift Record Should Be    permit    0
+    Lift Record Should Be    reason_wire    ${R_BASE_FAULT}
+    Blocking Cause Should Be Set    ${BLOCK_HOST}
+    Start Host Beat
+    Step Until Lift Record    permit    1    3.0    0.01
+    Lift Record Should Be    blocking_mask    0

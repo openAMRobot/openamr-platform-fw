@@ -110,6 +110,44 @@ target_compile_definitions(test_image_rules PRIVATE
     OAMR_BOARD_DIR="${REPO_ROOT}/boards/stm32/OpenAMRobot/"
     OAMR_REPO_DIR="${REPO_ROOT}/")
 
+# The inner time guard of board_lift_poll() in App/Src/board_lift.c, the real file for the host (the stand-ins of the board are in the test).
+add_executable(test_board_lift_clock_guard test_board_lift_clock_guard.c
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_lift.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_permit.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_link.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_tx.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_blocking.c
+    ${REPO_ROOT}/firmware/transport/src/can_tx_tracker.c
+    ${REPO_ROOT}/firmware/safety/src/base_permit.c
+    ${REPO_ROOT}/firmware/safety/src/motion_interlock.c
+    ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
+    ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c)
+target_include_directories(test_board_lift_clock_guard PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+    ${REPO_ROOT}/firmware/common/include
+    ${REPO_ROOT}/firmware/base_status/include
+    ${REPO_ROOT}/firmware/bms_daly/include
+    ${REPO_ROOT}/firmware/transport/include
+    ${REPO_ROOT}/firmware/canopen/include
+    ${REPO_ROOT}/firmware/drive/include
+    ${REPO_ROOT}/firmware/drive/zltech_canopen/include
+    ${REPO_ROOT}/firmware/drive_core/include
+    ${REPO_ROOT}/firmware/motion_safety/include
+    ${REPO_ROOT}/firmware/safety/include
+    ${REPO_ROOT}/firmware/lift_link/include
+    ${REPO_ROOT}/firmware/safety_io/include
+    ${REPO_ROOT}/firmware/timebase/include
+    ${REPO_ROOT}/firmware/battery_monitor/include
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/Config)
+target_link_libraries(test_board_lift_clock_guard PRIVATE m)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_lift_clock_guard PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_lift_clock_guard COMMAND test_board_lift_clock_guard)
+
 # The accessors of the shared base_stopped rule in App/Src/board_base_status.c, the real file for the host.
 add_executable(test_board_base_stopped test_board_base_stopped.c
     ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_base_status.c

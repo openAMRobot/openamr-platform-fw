@@ -21,6 +21,10 @@
 //   arms ReportSession 6                         the session the reports carry (default: the same as Session); a different value is a "wrong session"
 //   arms SequenceBackwards                       the next message carries a sequence that goes backwards
 //   arms Messages | Running                      counters (printed in hex)
+//   arms HostBeatStart <address of board_host_if> 100   the host heartbeat of the base controller (host_hb_seq, the word at byte 12 of the host interface): a new counter value every
+//                                                100 ms of virtual time, as the host of step 2.4 will do; the 500 ms host heartbeat observer of the firmware sees a live host
+//   arms HostBeatStop                            no more heartbeats: the observer calls the host lost 500 ms after the last one
+//   arms HostBeats                               the number of heartbeats written
 //
 using System;
 
@@ -64,6 +68,26 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public uint Messages { get { lock(sync) { return messages; } } }
         public uint Torn { get { lock(sync) { return torn ? 1u : 0u; } } }
         public uint Running { get { lock(sync) { return running ? 1u : 0u; } } }
+        public uint HostBeats { get { lock(sync) { return hostBeats; } } }
+
+        public void HostBeatStart(ulong address, uint periodMs)
+        {
+            lock(sync)
+            {
+                hostAddress = address;
+                hostPeriodMs = Math.Max(1u, periodMs);
+                hostSinceMs = 0;
+                hostRunning = true;
+            }
+        }
+
+        public void HostBeatStop()
+        {
+            lock(sync)
+            {
+                hostRunning = false;
+            }
+        }
 
         public void Start(ulong address, uint periodMs)
         {
@@ -143,6 +167,17 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         {
             lock(sync)
             {
+                if(hostRunning)
+                {
+                    hostSinceMs++;
+                    if(hostSinceMs >= hostPeriodMs)
+                    {
+                        hostSinceMs = 0;
+                        hostCounter++;
+                        hostBeats++;
+                        machine.SystemBus.WriteDoubleWord(hostAddress + 12UL, hostCounter); // oamr_host_if_t.host_hb_seq
+                    }
+                }
                 if(!running || torn)
                 {
                     return;
@@ -195,6 +230,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private uint periodMs = 50;
         private uint sinceMs;
         private bool running;
+        private bool hostRunning;
+        private ulong hostAddress;
+        private uint hostPeriodMs = 100;
+        private uint hostSinceMs;
+        private uint hostCounter = 5000;
+        private uint hostBeats;
         private uint sequence = 100;
         private uint counter = 1000; // even: a complete generation
         private uint messages;
