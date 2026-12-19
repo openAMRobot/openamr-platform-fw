@@ -270,8 +270,9 @@ static void send_permit(oamr_lift_link_t *l, uint64_t now_us, bool withdraw)
         l->permit_withdraw_frames++; /* counted only here: a frame whose payload is the deny, accepted by the controller */
         l->deny_pending = false;
         if (l->cfg.send_class != NULL) {
-            l->deny_inflight = true; /* delivered only when the controller reports its transmission (oamr_lift_link_poll) */
-            l->deny_token = token;
+            l->deny_tokens[l->deny_n++] = token; /* booked: delivered only when the controller reports its transmission (oamr_lift_link_poll); a place is free (checked by the caller) */
+            l->deny_newest = token;
+            l->deny_inflight = true;
         } else {
             l->permit_withdraw_transmitted++; /* no delivery report on this interface: acceptance is taken for transmission */
         }
@@ -315,29 +316,42 @@ void oamr_lift_link_poll(oamr_lift_link_t *l, uint64_t now_us)
         }
     }
 
-    /* The deny of a withdrawal that the controller accepted: what became of it? Transmitted = delivered; cancelled, flushed or unknown = sent again. */
-    if (l->deny_inflight) {
-        switch (l->cfg.tx_status(l->cfg.send_ctx, l->deny_token, now_us)) {
-        case OAMR_LIFT_TX_TRANSMITTED:
-            l->deny_inflight = false;
-            l->permit_withdraw_transmitted++;
-            break;
-        case OAMR_LIFT_TX_NOT_SENT:
-            l->deny_inflight = false;
+    /* The ledger of the accepted denies (independent firmware audit, 19 Dec round-4 spot-check, H3 deny accounting): what became of EACH of them? Transmitted = delivered;
+     * cancelled, flushed or unknown = lost. A deny that is lost and is the LATEST one (the one with the latest denial reason) is sent again; one that is lost while a later
+     * deny exists is covered by that later one. Every accepted deny leaves the ledger exactly once, as transmitted or as lost. */
+    if (l->deny_n != 0u) {
+        uint8_t i = 0u;
+        bool newest_lost = false;
+
+        while (i < l->deny_n) {
+            const oamr_lift_tx_status_t st = l->cfg.tx_status(l->cfg.send_ctx, l->deny_tokens[i], now_us);
+
+            if (st == OAMR_LIFT_TX_PENDING) {
+                i++;
+                continue;
+            }
+            if (st == OAMR_LIFT_TX_TRANSMITTED) {
+                l->permit_withdraw_transmitted++;
+            } else {
+                l->permit_withdraw_lost++;
+                newest_lost = newest_lost || (l->deny_tokens[i] == l->deny_newest);
+            }
+            memmove(&l->deny_tokens[i], &l->deny_tokens[i + 1u], (size_t)(l->deny_n - i - 1u) * sizeof(l->deny_tokens[0]));
+            l->deny_n--;
+        }
+        l->deny_inflight = (l->deny_n != 0u);
+        if (newest_lost && !l->deny_pending) {
             l->deny_pending = true;
             l->deny_retry_us = now_us + (l->cfg.permit_period_us / 5u);
-            l->permit_withdraw_lost++;
-            break;
-        case OAMR_LIFT_TX_PENDING:
-        default:
-            break;
         }
     }
 
     /* The permit frame: the latched deny first and at once; while its transmission is not known no other permit frame goes out (a grant least of all); then periodic by
      * the live flag. */
     if (l->deny_pending) {
-        if (now_us >= l->deny_retry_us) {
+        if (l->deny_n >= OAMR_LIFT_DENY_TRACKED) {
+            l->permit_deny_held++; /* every place of the ledger is taken: the latched deny waits until the fate of one of them is known (none is forgotten) */
+        } else if (now_us >= l->deny_retry_us) {
             send_permit(l, now_us, true);
         }
     } else if (l->deny_inflight) {

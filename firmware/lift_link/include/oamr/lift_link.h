@@ -122,6 +122,9 @@ typedef struct {
     uint8_t status_counter;
 } oamr_lift_status_t;
 
+/* How many accepted denies are followed at once (a deny is held, not forgotten, while all places are taken). */
+#define OAMR_LIFT_DENY_TRACKED 4u
+
 typedef struct {
     oamr_lift_link_cfg_t cfg;
     bool configured;
@@ -137,8 +140,10 @@ typedef struct {
     uint8_t reason;
     bool deny_pending;   /* a withdrawal (1 to 0) whose DENY frame has not been accepted by the controller yet: latched, see oamr_lift_link_set_permit() */
     uint8_t deny_reason; /* the reason of that withdrawal, latched with it; never 0 (0 is only for a grant) */
-    bool deny_inflight;  /* the deny frame of a withdrawal was ACCEPTED by the controller and its transmission is not known yet: no permit frame is sent meanwhile */
-    uint32_t deny_token; /* the token of that frame */
+    bool deny_inflight;  /* at least one deny frame was ACCEPTED by the controller and its transmission is not known yet (deny_n != 0): no permit frame is sent meanwhile */
+    uint8_t deny_n;      /* the accepted denies whose fate is not known yet, in the order they were accepted: the ledger (a second withdrawal does not forget the first) */
+    uint32_t deny_tokens[OAMR_LIFT_DENY_TRACKED];
+    uint32_t deny_newest; /* the token of the LATEST accepted deny: the one that carries the latest denial reason */
     uint64_t deny_retry_us; /* a deny that the controller did not send is queued again not before this time (a fifth of the permit period), so that a controller that never reports does not turn it into a flood */
     /* TPDO1 */
     oamr_lift_status_t status;
@@ -152,7 +157,8 @@ typedef struct {
     uint32_t permit_frames;
     uint32_t permit_withdraw_frames; /* DENY frames ACCEPTED by the CAN controller for a latched withdrawal (into the TX FIFO: no proof that the bus delivered it or that CTL-017 acted) */
     uint32_t permit_withdraw_transmitted; /* of those, the ones whose transmission the controller reported (TXBTO): the DELIVERED withdrawals. Not an acknowledgement from CTL-017 */
-    uint32_t permit_withdraw_lost;        /* accepted denies that the controller cancelled or flushed or no longer knows: the deny is sent again */
+    uint32_t permit_withdraw_lost;        /* accepted denies that the controller cancelled or flushed or no longer knows: the latest of them is sent again. LEDGER: accepted = transmitted + lost + deny_n */
+    uint32_t permit_deny_held;            /* passes in which a latched deny waited because all places of the ledger were taken */
     uint32_t permit_grants_withheld;      /* passes in which a permit frame was due and withheld because the deny of a withdrawal was not known to be transmitted */
     uint32_t permit_tx_failed;
     uint32_t hb_frames;

@@ -589,7 +589,8 @@ static void test_every_accepted_deny_is_booked_in_every_overlap_of_withdrawals_a
         rig_t r;
         unsigned step;
         bool decision = true;
-        uint32_t grants_before_ledger = 0u;
+        uint32_t grants_at_start;
+        bool outstanding_at_start;
 
         rig_init(&r, 1u);
         oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
@@ -613,16 +614,47 @@ static void test_every_accepted_deny_is_booked_in_every_overlap_of_withdrawals_a
             default:
                 break;
             }
+            grants_at_start = r.tx.sent[OAMR_CAN_TX_CLASS_TARGET];
+            outstanding_at_start = r.l.deny_inflight || r.l.deny_pending;
             tick(&r, 1u + ((state >> 4) % 3u), !r.fifo.blocked);
             CHECK(r.l.permit_withdraw_frames >= r.l.permit_withdraw_transmitted + r.l.permit_withdraw_lost);
+            if (outstanding_at_start && (r.l.deny_inflight || r.l.deny_pending)) {
+                CHECK(r.tx.sent[OAMR_CAN_TX_CLASS_TARGET] == grants_at_start); /* while a deny is outstanding no grant is accepted */
+            }
         }
-        grants_before_ledger = r.tx.sent[OAMR_CAN_TX_CLASS_TARGET];
         r.fifo.blocked = false;
         tick(&r, 120, true);
         CHECK(r.l.permit_withdraw_frames == r.l.permit_withdraw_transmitted + r.l.permit_withdraw_lost);
         CHECK(!r.l.deny_inflight && !r.l.deny_pending);
-        CHECK(grants_before_ledger <= r.tx.sent[OAMR_CAN_TX_CLASS_TARGET]);
     }
+}
+
+/* The ledger has four places. Four withdrawals pile up in a stuck bus (the FIFO has four elements); the fifth is HELD, not forgotten and not overwriting a place; when the bus
+ * moves again all five are accepted, transmitted and booked. */
+static void test_a_full_ledger_holds_the_next_withdrawal_and_forgets_none(void)
+{
+    rig_t r;
+    unsigned i;
+
+    rig_init(&r, 1u);
+    oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
+    tick(&r, 60, true);
+    r.fifo.blocked = true;
+    for (i = 0u; i < 5u; ++i) {
+        oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_BASE_MOVING);
+        tick(&r, 1, false);
+        oamr_lift_link_set_permit(&r.l, true, OAMR_LIFT_REASON_NONE);
+        tick(&r, 1, false);
+    }
+    CHECK(r.l.permit_withdraw_frames == 4u && r.l.deny_n == 4u);
+    oamr_lift_link_set_permit(&r.l, false, OAMR_LIFT_REASON_ARM_MOTION_ACTIVE);
+    tick(&r, 3, false);
+    CHECK(r.l.deny_pending && r.l.permit_deny_held > 0u); /* the fifth waits for a place */
+    r.fifo.blocked = false;
+    tick(&r, 40, true);
+    CHECK(r.l.permit_withdraw_frames == 5u);
+    CHECK(r.l.permit_withdraw_transmitted == 5u && r.l.permit_withdraw_lost == 0u);
+    CHECK(!r.l.deny_inflight && !r.l.deny_pending && r.l.deny_n == 0u);
 }
 
 int main(void)
@@ -638,5 +670,6 @@ int main(void)
     RUN(test_a_flapping_decision_delivers_the_latest_denial_reason);
     RUN(test_a_second_withdrawal_before_the_first_deny_transmits_is_booked);
     RUN(test_every_accepted_deny_is_booked_in_every_overlap_of_withdrawals_and_retries);
+    RUN(test_a_full_ledger_holds_the_next_withdrawal_and_forgets_none);
     return TEST_END();
 }
