@@ -75,8 +75,11 @@ void board_loop_pass(void)
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
 
-  /* Last step of the pass: thread mode only, and only after every check above. */
-  if (oamr_loop_gate_may_refresh(&gate))
+  /* Last step of the pass: thread mode only, and only after every check above, and only on NEW checked
+   * progress of the clock (board_clock_take_progress), so that an old proof cannot keep feeding the
+   * independent watchdog while both TIM13 and the HAL tick stand still. The switch from the boot period to the
+   * run period is a separate, intentional reload (board_watchdog_switch_to_run), not a refresh by the loop. */
+  if (oamr_loop_gate_may_refresh(&gate) && board_clock_take_progress())
   {
     (void)board_watchdog_refresh();
   }

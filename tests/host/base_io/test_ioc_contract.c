@@ -635,6 +635,54 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
     free(loop);
 }
 
+/* The class behind finding H1 (independent firmware audit, 19 Dec round-4 spot-check): every path of the board code
+ * that reports time as valid, or services the independent watchdog, goes through the proof of the clock. A path
+ * that tested the status alone (oamr_tick_status_ok) would accept the start credit again. */
+static void test_every_path_that_reports_time_valid_goes_through_the_proof(void)
+{
+    static const char *const sources[] = {
+        "Core/Src/main.c", "Core/Src/stm32h7xx_it.c", "Core/Src/stm32h7xx_hal_msp.c", "App/Src/board_boot.c",
+        "App/Src/board_clock.c", "App/Src/board_debug.c", "App/Src/board_io.c", "App/Src/board_sense.c",
+        "App/Src/board_loop.c", "App/Src/board_watchdog.c", "App/Src/board_stdio.c", "App/Src/stm32h7_reset_flags.c",
+    };
+    char *loop = read_board_file("App/Src/board_loop.c");
+    size_t i;
+    unsigned int readers = 0u;
+
+    CHECK(loop != NULL);
+    for (i = 0u; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        char *text = read_board_file(sources[i]);
+
+        CHECK(text != NULL);
+        if (text == NULL) {
+            continue;
+        }
+        /* The status alone is never a test of validity in board code. */
+        CHECK(count_substr(text, "oamr_tick_status_ok(") == 0u);
+        /* Time is read by the loop and by the clock module only, and judged by the loop only. */
+        if (strstr(sources[i], "board_loop.c") == NULL && strstr(sources[i], "board_clock.c") == NULL) {
+            CHECK(count_substr(text, "board_clock_now_us(") == 0u);
+            CHECK(count_substr(text, "board_clock_usable(") == 0u);
+            CHECK(count_substr(text, "board_clock_take_progress(") == 0u);
+        } else {
+            readers++;
+        }
+        free(text);
+    }
+    CHECK(readers == 2u);
+    if (loop != NULL) {
+        /* The validity of a pass is the usable test, one test, and nothing else sets it. */
+        CHECK(count_substr(loop, "board_clock_usable(") == 1u);
+        CHECK(strstr(loop, "clock_ok = board_clock_usable(status);") != NULL);
+        CHECK(count_substr(loop, "time_valid = ") == 2u); /* init and the pass */
+        CHECK(strstr(loop, "time_valid = clock_ok;") != NULL);
+        /* The refresh needs the gate AND new checked progress. */
+        CHECK(count_substr(loop, "board_clock_take_progress(") == 1u);
+        CHECK(strstr(loop, "if (oamr_loop_gate_may_refresh(&gate) && board_clock_take_progress())") != NULL);
+        free(loop);
+    }
+}
+
 static void test_inputs_match_ioc(void)
 {
     struct in {
@@ -1013,6 +1061,7 @@ int main(void)
     RUN(test_watchdog_key_sequence_and_bounded_wait);
     RUN(test_reset_cause_log_and_debug_stall_hook);
     RUN(test_watchdog_refresh_is_last_step_of_the_loop);
+    RUN(test_every_path_that_reports_time_valid_goes_through_the_proof);
     RUN(test_inputs_match_ioc);
     RUN(test_adc_matches_ioc_and_init);
     RUN(test_reserved_pins_stay_free);

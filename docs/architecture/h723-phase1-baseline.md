@@ -120,6 +120,26 @@ gap above 2 ms, a loop slower than 63 ms) stops the refresh within 80 ms; a heal
 keeps it, with a refresh of the proof every window; a healthy stall of 45 ms (the service budget) keeps it, and a longer
 healthy stall withholds the refresh until one window of ordinary passes has completed (20 ms later).
 
+*Start and service (independent firmware audit, 19 Dec round-4 spot-check).* The clock starts **unproven**. Before, the first sample
+credited the proof (`proof_ref_ms` was set to the reference time of the start), so STARTED and every pass until the proof
+aged counted as usable: an unchanged first pass refreshed the watchdog, and a TIM13 frozen from the start was still usable
+65 ms after the first sample (invalid only at 130 ms). The proof is now earned by a completed window of 20 ms of proven time, and nothing else (`proof_valid`);
+every break in continuity (RESYNCED, BACKWARDS, a latched failure) clears it. Age is measured in reference time, so a
+reference that does not advance would have kept any proof fresh for ever, and both inputs frozen after 40 healthy ms fed the
+watchdog on 10,000 of 10,000 passes. Two rules end that: (1) more than 8 consecutive updates in which neither TIM13 nor the HAL
+tick moved make the proof void (`unchanged_passes`; a pass takes at least some hundred cycles, so 8 passes do not fit in one
+1 us tick of TIM13 on any board estimate, but that is an estimate: bench item 22 measures the shortest pass, and a loop faster
+than that loses validity for a few passes at a time, the safe side); (2) the watchdog is refreshed only on **new, checked
+progress** (`board_clock_take_progress`, true once per checked advance of the HAL tick and only while proven), as an extra
+condition after the loop gate. A loop faster than 1 ms therefore refreshes once per HAL tick, not once per pass. The consumers
+that accept equal time, the debounce of the inputs and the age of the A/M reading, are called only from the `clock_ok` branch of
+`board_loop_pass()`; the class "every path that reports time valid or serves the watchdog goes through the proof" is held by
+`test_every_path_that_reports_time_valid_goes_through_the_proof` (no `oamr_tick_status_ok` in board code, one judge, one refresh
+behind gate and progress). The switch from the boot period to the run period (`board_watchdog_switch_to_run`) is a separate,
+intentional reload and is not a refresh by the loop. After the start the first 19 passes of 1 ms are invalid by design (the inputs
+are dropped, nothing is refreshed) and the first refresh is one window plus one pass later, well inside the 95 ms run period
+(`_Static_assert` in `oamr_board_config.h`); the time from the start to the first refresh on the board is a bench item (22).
+
 *Jumps.* Service mode (`oamr_tick_clock_init_service`, used by `board_clock_init`) latches the first unexpected
 jump: a step in which the counter and the HAL tick disagree by more than the tolerance (RESYNCED; a counter that jumps, a
 tick that is held off for 3 ms) or a reference that goes backwards. There is no deliberate re-baseline in service, so

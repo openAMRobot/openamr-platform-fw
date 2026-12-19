@@ -48,10 +48,25 @@ extern "C" {
  *   - when a window has collected window_ms (10 tolerances) of proven time without leaving
  *     the tolerance, the proof is refreshed.
  *
- * oamr_tick_clock_proven() is true while the last refresh is not older than proof_max_age_ms
- * (4 windows by default, 80 ms for the board) and nothing has failed. A caller that uses time to
- * decide something safety-relevant must require both oamr_tick_status_ok(status) and proven
- * (use oamr_tick_clock_usable()).
+ * The clock starts UNPROVEN (independent firmware audit, 19 Dec round-4 spot-check): a counter that has
+ * been read once proves nothing, so the first sample, STARTED, and every step before the first completed
+ * window are not usable. The proof is earned by a window and by nothing else.
+ *
+ * oamr_tick_clock_proven() is true while a window has been completed, the last completion is not older than
+ * proof_max_age_ms (4 windows by default, 80 ms for the board), nothing has failed, and the inputs have not
+ * both stood still: more than max_unchanged_passes (8) consecutive updates in which neither the fine counter
+ * nor the reference moved. Age is measured in reference time, so a reference that does not advance would
+ * keep any proof fresh for ever; the unchanged-pass rule is what ends it. The rule assumes that 8 passes
+ * of the loop do not fit in one tick of the fine counter (1 us): a pass includes the 64-bit divisions of the
+ * time conversion, some hundred cycles each at 550 MHz, so a pass takes at least 0.3 us by that estimate
+ * alone. That is an estimate, not a measurement (bench item 22 measures the shortest pass); a loop that
+ * really were that fast would lose its time validity for a few passes at a time, which is the safe side. A caller that uses time to decide something safety-relevant must require both
+ * oamr_tick_status_ok(status) and proven (use oamr_tick_clock_usable()).
+ *
+ * Recurring service is tied to NEW, checked progress: oamr_tick_clock_take_progress() returns true once for
+ * each stretch of reference time that advanced in a step that passed every check, and only while the clock
+ * is proven. A watchdog that is serviced only when it returns true is not kept alive by an old proof when
+ * both inputs stand still, however many passes the loop makes.
  *
  * What a step proves. A running counter is proven for any gap up to the range less the tolerance
  * (its raw delta is then within the tolerance of the elapsed time). A stopped counter is proven
@@ -102,6 +117,10 @@ typedef struct {
     uint64_t window_fine_ticks; /* fine ticks added to the open window */
     uint32_t proof_ref_ms;      /* reference time of the last completed proof window */
     uint32_t proof_max_age_ms;  /* the proof is stale after this long */
+    bool proof_valid;           /* a window has been completed since the start or the last break in continuity */
+    bool progress_pending;      /* the reference advanced in a checked step that nobody has taken yet */
+    uint32_t unchanged_passes;  /* consecutive updates in which neither input moved */
+    uint32_t max_unchanged_passes;
     bool latch_jumps;           /* service mode: RESYNCED and BACKWARDS latch the failure */
     bool failed;                /* latched: the cumulative check failed */
     bool started;
@@ -156,14 +175,22 @@ static inline bool oamr_tick_status_ok(oamr_tick_status_t status)
 bool oamr_tick_clock_failed(const oamr_tick_clock_t *clock);
 
 /*
- * True while the proof that the fine counter is running is fresh (see above): not failed
- * and the last completed proof window is at most proof_max_age_ms of reference time old.
+ * True while the proof that the fine counter is running is fresh (see above): a window has been
+ * completed, nothing has failed, the last completed proof window is at most proof_max_age_ms of
+ * reference time old, and the inputs have not both stood still for more than max_unchanged_passes.
  */
 bool oamr_tick_clock_proven(const oamr_tick_clock_t *clock);
 
 /*
+ * True once for each checked advance of the reference since the last call, and only while the clock is proven.
+ * For the recurring service of an independent watchdog: it is false in a loop that runs without the
+ * reference moving, however fresh the proof looks, and false for an unproven or failed clock.
+ */
+bool oamr_tick_clock_take_progress(oamr_tick_clock_t *clock);
+
+/*
  * The one test for "time may be used to decide something": the status of the update is OK
- * or STARTED and the proof is fresh.
+ * or STARTED and the proof is fresh (which implies that a window has been completed).
  */
 bool oamr_tick_clock_usable(const oamr_tick_clock_t *clock, oamr_tick_status_t status);
 

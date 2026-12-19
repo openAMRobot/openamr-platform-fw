@@ -53,6 +53,11 @@ bool board_clock_usable(oamr_tick_status_t status)
     return oamr_tick_clock_usable(&sim_clock, status);
 }
 
+bool board_clock_take_progress(void)
+{
+    return oamr_tick_clock_take_progress(&sim_clock);
+}
+
 void board_clock_init(void)
 {
     uint64_t first = 0u;
@@ -149,17 +154,21 @@ static void test_healthy_loop_refreshes_every_pass(void)
     for (i = 0u; i < 100000u; i++) {
         healthy(1u);
     }
-    CHECK(refreshes == 100000u);
+    /* The clock starts unproven: the first 19 passes are invalid (nothing refreshed, the inputs and the A/M
+     * reading dropped), the 20th completes the first proof window and every pass after it refreshes. */
+    CHECK(refreshes == 100000u - 19u);
     CHECK(!board_clock_failed());
-    CHECK(sense_invalidations == 0u);
-    CHECK(io_resets == 0u);
+    CHECK(sense_invalidations == 19u);
+    CHECK(io_resets == 19u);
     CHECK(board_loop_time_valid());
-    /* Passes faster than the HAL tick: three of four see the same millisecond. */
+    /* Passes faster than the HAL tick: three of four see the same millisecond and add no progress, so the
+     * watchdog is refreshed once per HAL tick (new checked progress), 100,000 times for 400,000 passes. */
     refreshes = 0u;
     for (i = 0u; i < 400000u; i++) {
         pass(((i % 4u) == 3u) ? 1u : 0u, 250u);
     }
-    CHECK(refreshes == 400000u);
+    CHECK(refreshes == 100000u);
+    CHECK(board_loop_time_valid());
     CHECK(!board_clock_failed());
 }
 
@@ -174,7 +183,8 @@ static void test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing(void)
         for (i = 0u; i < 3000u; i++) {
             healthy(period[p]);
         }
-        CHECK(refreshes == 3000u);
+        /* Valid from the pass in which 20 ms of proven reference time have been added. */
+        CHECK(refreshes == 3000u - (period[p] >= 20u ? 0u : ((20u + period[p] - 1u) / period[p]) - 1u));
         CHECK(!board_clock_failed());
     }
     /* 1 ms passes with a healthy stall of 45 ms (the service budget) every 200 passes. */
@@ -182,7 +192,7 @@ static void test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing(void)
     for (i = 0u; i < 4000u; i++) {
         healthy(((i % 200u) == 199u) ? 45u : 1u);
     }
-    CHECK(refreshes == 4000u);
+    CHECK(refreshes == 4000u - 19u);
     CHECK(!board_clock_failed());
     CHECK(board_loop_time_valid());
 }
@@ -213,7 +223,7 @@ static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy
     for (i = 0u; i < 200u + healthy_ms; i++) {
         healthy(1u);
     }
-    CHECK(refreshes == 200u + healthy_ms);
+    CHECK(refreshes == 200u + healthy_ms - 19u);
     freeze_at = sim_ref;
     /* TIM13 stops while the HAL tick runs. */
     for (i = 0u; i < 2000u; i++) {
@@ -409,7 +419,7 @@ static void test_the_time_guard_for_other_pollers(void)
             polls++;
         }
     }
-    CHECK(polls == 500u);
+    CHECK(polls == 500u - 19u);
     for (i = 0u; i < 500u; i++) {
         pass(1u, 0u);
         polls_unguarded++;
@@ -417,7 +427,7 @@ static void test_the_time_guard_for_other_pollers(void)
             polls++;
         }
     }
-    CHECK(polls <= 500u + 3u);
+    CHECK(polls <= 500u - 19u + 3u);
     CHECK(polls_unguarded == 1000u);
     CHECK(!board_loop_time_valid());
 }

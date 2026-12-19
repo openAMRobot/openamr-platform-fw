@@ -6,6 +6,7 @@
 #define OAMR_TICK_US_PER_S UINT64_C(1000000)
 #define OAMR_TICK_WINDOW_FACTOR 10u
 #define OAMR_TICK_PROOF_AGE_WINDOWS 4u
+#define OAMR_TICK_MAX_UNCHANGED_PASSES 8u
 
 uint64_t oamr_tick_clock_ticks_to_us(uint64_t ticks, uint32_t hz)
 {
@@ -44,6 +45,10 @@ bool oamr_tick_clock_init(oamr_tick_clock_t *clock, uint8_t fine_bits,
     clock->window_fine_ticks = 0u;
     clock->proof_ref_ms = 0u;
     clock->proof_max_age_ms = 0u;
+    clock->proof_valid = false;
+    clock->progress_pending = false;
+    clock->unchanged_passes = 0u;
+    clock->max_unchanged_passes = 0u;
     clock->latch_jumps = false;
     clock->failed = false;
     clock->started = false;
@@ -63,6 +68,7 @@ bool oamr_tick_clock_init(oamr_tick_clock_t *clock, uint8_t fine_bits,
     clock->tolerance_ticks = (uint32_t)tolerance;
     clock->window_ms = reference_tolerance_ms * OAMR_TICK_WINDOW_FACTOR;
     clock->proof_max_age_ms = clock->window_ms * OAMR_TICK_PROOF_AGE_WINDOWS;
+    clock->max_unchanged_passes = OAMR_TICK_MAX_UNCHANGED_PASSES;
     return true;
 }
 
@@ -99,6 +105,9 @@ static void oamr_tick_discontinuity(oamr_tick_clock_t *clock)
 {
     clock->epoch += 1u;
     clock->discontinuities += 1u;
+    /* Whatever was proven before says nothing about the counter after a break in continuity. */
+    clock->proof_valid = false;
+    clock->progress_pending = false;
 }
 
 static void oamr_tick_window_restart(oamr_tick_clock_t *clock)
@@ -126,6 +135,7 @@ static bool oamr_tick_window_add(oamr_tick_clock_t *clock, uint32_t delta_ref,
     }
     if (clock->window_ref_ms >= clock->window_ms) {
         clock->proof_ref_ms = reference_ms;
+        clock->proof_valid = true;
         oamr_tick_window_restart(clock);
     }
     return false;
@@ -139,7 +149,12 @@ static oamr_tick_status_t oamr_tick_start(oamr_tick_clock_t *clock,
     clock->last_ref_ms = reference_ms;
     clock->ticks = 0u;
     oamr_tick_window_restart(clock);
+    /* Started UNPROVEN: a sample taken once proves nothing about a counter that has been read only once. The
+     * proof is a completed window of proven steps. */
     clock->proof_ref_ms = reference_ms;
+    clock->proof_valid = false;
+    clock->progress_pending = false;
+    clock->unchanged_passes = 0u;
     clock->started = true;
     clock->epoch += 1u;
     *now_us = oamr_tick_publish(clock);
@@ -194,6 +209,14 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
 
     delta_fine = (fine - clock->last_fine) & clock->fine_mask;
     range = (uint64_t)clock->fine_mask + 1u;
+    if (delta_ref == 0u && delta_fine == 0u) {
+        /* Neither input moved since the last update: not evidence of anything. */
+        if (clock->unchanged_passes < UINT32_MAX) {
+            clock->unchanged_passes += 1u;
+        }
+    } else {
+        clock->unchanged_passes = 0u;
+    }
     expected = (uint64_t)delta_ref * clock->ticks_per_ms;
     low = expected > clock->tolerance_ticks ? expected - clock->tolerance_ticks : 0u;
     high = expected + clock->tolerance_ticks;
@@ -219,6 +242,9 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
         /* Time follows the reference, but the step proves nothing about the counter. */
         oamr_tick_window_restart(clock);
         clock->ticks += candidate;
+        if (delta_ref != 0u) {
+            clock->progress_pending = true;
+        }
         *now_us = oamr_tick_publish(clock);
         return OAMR_TICK_OK;
     }
@@ -230,6 +256,9 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
         return OAMR_TICK_FAILED;
     }
     clock->ticks += candidate;
+    if (delta_ref != 0u) {
+        clock->progress_pending = true;
+    }
     *now_us = oamr_tick_publish(clock);
     return OAMR_TICK_OK;
 }
@@ -268,10 +297,22 @@ bool oamr_tick_clock_failed(const oamr_tick_clock_t *clock)
 
 bool oamr_tick_clock_proven(const oamr_tick_clock_t *clock)
 {
-    if (clock == NULL || !clock->started || clock->failed) {
+    if (clock == NULL || !clock->started || clock->failed || !clock->proof_valid) {
+        return false;
+    }
+    if (clock->unchanged_passes > clock->max_unchanged_passes) {
         return false;
     }
     return (uint32_t)(clock->last_ref_ms - clock->proof_ref_ms) <= clock->proof_max_age_ms;
+}
+
+bool oamr_tick_clock_take_progress(oamr_tick_clock_t *clock)
+{
+    if (!oamr_tick_clock_proven(clock) || !clock->progress_pending) {
+        return false;
+    }
+    clock->progress_pending = false;
+    return true;
 }
 
 bool oamr_tick_clock_usable(const oamr_tick_clock_t *clock, oamr_tick_status_t status)

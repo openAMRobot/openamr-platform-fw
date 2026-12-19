@@ -381,6 +381,12 @@ _Static_assert(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS, "a stale re
 _Static_assert(OAMR_CLOCK_PROOF_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS,
                "a stale clock proof is noticed before the watchdog period ends");
 _Static_assert(OAMR_CLOCK_PROOF_WINDOW_MS < OAMR_CLOCK_PROOF_MAX_AGE_MS, "a proof window fits in the proof age");
+/* The clock starts UNPROVEN (independent firmware audit, 19 Dec round-4 spot-check): the loop does not refresh until a
+ * window of OAMR_CLOCK_PROOF_WINDOW_MS of proven time has completed after the first sample, and then only on new checked
+ * progress of the HAL tick. The first refresh therefore comes one window after the loop starts (plus one pass of the
+ * stall budget at worst), and that has to come before the first run period ends. */
+_Static_assert(OAMR_CLOCK_PROOF_WINDOW_MS + OAMR_MAIN_LOOP_STALL_BUDGET_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS,
+               "the first proof window completes before the first run period of the watchdog ends");
 _Static_assert(OAMR_CLOCK_MAX_PROVEN_GAP_MS >= UINT32_C(45), "a loop pass of up to the 45 ms stall budget still proves the counter");
 _Static_assert(OAMR_SENSE_M_ALL_OPEN_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "the open threshold is far below the pack range");
 _Static_assert(OAMR_SENSE_AM_CLOSE_MAX_MV < OAMR_SENSE_PACK_EMPTY_MV, "A - M is a small fraction of the pack voltage");
