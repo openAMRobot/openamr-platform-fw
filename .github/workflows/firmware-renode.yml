@@ -64,6 +64,7 @@ jobs:
           cmake --build --preset ${{ matrix.preset }}
 
       - name: Early boot check on the ${{ matrix.preset }} image
+        shell: bash   # -eo pipefail: a failing check must fail the step, not tee's status
         run: |
           mkdir -p renode-logs
           python3 tests/renode/early_boot/check_early_boot.py --renode "$RENODE" \
@@ -149,6 +150,7 @@ jobs:
         run: tools/ci/install_renode.sh
 
       - name: Stdio smoke check
+        shell: bash   # -eo pipefail: a failing check must fail the step, not tee's status
         run: |
           mkdir -p smoke
           python3 tests/renode/stdio_smoke/check_stdio.py --renode "$RENODE" --keep smoke | tee -a "$GITHUB_STEP_SUMMARY"

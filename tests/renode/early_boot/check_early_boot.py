@@ -58,6 +58,13 @@ def build_script(elf, base_repl, ram_repl, reset_addr, main_addr):
         mach = name.replace("-", "_")
         lines += [
             'mach create "%s"' % mach,
+            # A reset (the SYSRESETREQ of the timeout) leaves the CPU's vector table offset at 0, where this model has
+            # no memory (ITCM is unmapped on purpose); loading the image again points it at the flash, as the boot
+            # address does on the silicon.
+            "macro reset",
+            '"""',
+            "sysbus LoadELF @" + elf,
+            '"""',
             "machine LoadPlatformDescription @" + base_repl,
         ]
         if ram_first:

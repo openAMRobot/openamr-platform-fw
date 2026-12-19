@@ -45,6 +45,12 @@ class ParseTest(unittest.TestCase):
         for address in (0x10000, 0x08000000, 0x20020000, 0x24050000, 0x30008000, 0x38004000, 0x58024800):
             self.assertFalse(c.in_ram(address), hex(address))
 
+    def test_every_machine_reloads_the_image_on_reset(self):
+        script = c.build_script("/e.elf", "/b.repl", "/r.repl", "0x1", "0x2")
+        self.assertEqual(script.count("macro reset"), len(c.SCENARIOS))
+        self.assertEqual(script.count('"""'), 2 * len(c.SCENARIOS))
+        self.assertIn('macro reset\n"""\nsysbus LoadELF @/e.elf\n"""', script)
+
     def test_script_unmaps_ram_until_the_flag_is_set(self):
         script = c.build_script("/e.elf", "/b.repl", "/r.repl", "0x1", "0x2")
         never = script.split("SCENARIO never-ready")[1].split("mach rem")[0]
