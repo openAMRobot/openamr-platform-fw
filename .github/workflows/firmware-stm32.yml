@@ -59,6 +59,9 @@ jobs:
       - name: Ethernet DMA descriptors in RAM_D2
         run: python3 ../../../tools/ci/check_dma_placement.py build/${{ matrix.preset }}/OpenAMRobot.elf
 
+      - name: Early boot path has no stack use and no RAM write before ACTVOSRDY (disassembly)
+        run: python3 ../../../tools/ci/check_early_boot.py --header Config/oamr_early_boot.h build/${{ matrix.preset }}/OpenAMRobot.elf
+
       - name: STM32 memory policy (descriptors, stack, SRAM split)
         run: |
           python3 ../../../tools/ci/check_stm32_memory.py --profile memory-init \

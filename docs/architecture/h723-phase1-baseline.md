@@ -238,19 +238,39 @@ The first four are register writes with no waits (SysTick and flash setup). **Th
 function was not called): `Reset_Handler` calls `ExitRun0Mode` (system_stm32h7xx.c) first, before `.data`
 and `.bss` are initialised, which enables the LDO and waits for `PWR_CSR1.ACTVOSRDY`. The vendor loop had no
 limit, so a regulator that never reported ready hung the core before every safeguard in this document.
-The wait is now bounded (`oamr_early_wait_flag`, `OAMR_EARLY_PWR_READY_MAX_POLLS` reads, 640,001 at most,
-which is at least 10 ms at the 64 MHz reset clock and several times that in practice; the value is a
-design limit, TODO(Evans) in `oamr_early_boot.h`): when it runs out the core requests a system reset
-(`NVIC_SystemReset`) and does not go on to `SystemInit`, the data initialisation or any clock setting. The
-code uses no global or static data and no call but two small functions that the compiler inlines (the
-disassembly of the Release image shows only PWR_CR3, PWR_CSR1 and SCB_AIRCR accesses), so it is valid
-before the C runtime exists. A supply that never reports ready therefore gives a reset loop with one
-bounded wait per cycle; nothing but PWR_CR3 is written. Delayed and never-ready are covered by `test_early_wait`
-(host: the read count is exact at and around the bound), `test_ioc_contract` (no unbounded wait is left;
-the call is still first in `Reset_Handler`) and a Renode check on the real image with the PWR registers
-modelled as memory (`tests/renode/early_boot`: bounded resets, `main` never reached, no access to RCC or any
-other peripheral; ready at start, delayed ready and recovery after several resets reach `main`). The pin
-levels during these resets, and the real ready time, are bench items (bench checklist 18 and 19).
+
+*What is allowed there.* RM0468 (Rev 3) section 6.4.1 allows no RAM write in Run* mode until ACTVOSRDY is
+set. The first version of the bounded wait was C and was register-only in the Release image, but in the
+Debug image (-O0) the function called a helper that pushed LR, and the helper stored locals before its
+first read (independent firmware audit, 19 Dec spot-check). `ExitRun0Mode` is therefore now **naked
+assembly**: no prologue, no stack frame, only flash literals and the three registers PWR_CR3, PWR_CSR1 and
+SCB_AIRCR, in every build. `tools/ci/check_early_boot.py` disassembles every linked image (Debug and Release,
+in the STM32 workflow) and fails on a push or pop, a call, or a store that is not to PWR_CR3 or SCB_AIRCR
+through a flash-literal base, and checks that `Reset_Handler` stores nothing before it calls `ExitRun0Mode`
+and that the read-count literal is the one in `oamr_early_boot.h`; its unit tests include the Debug shape of the
+rejected version. The Renode check (`tests/renode/early_boot`, workflow `firmware-renode.yml`, Debug and Release,
+with a negative control that must fail on the image of the commit before this fix) leaves all RAM regions (ITCM,
+DTCM, AXI SRAM, SRAM1, SRAM2, SRAM4) unmapped until the regulator is ready, so that any RAM write before then
+fails the check. Setting SP and reading flash literals are fine and are all the path does.
+
+*What the bound is.* `OAMR_EARLY_PWR_READY_MAX_READS` = 643,000 reads of PWR_CSR1, and then a reset. It is a
+**count bound**, not a deadline. At the fastest HSI of the band quoted in DS13313 Table 36 (63.7 to 64.3 MHz;
+TODO(Evans) confirm and add the drift over temperature and supply) and at an impossible one cycle per
+iteration it is 10 ms, so the wait is **at least** 10 ms for any clock in the band; the real loop is five
+instructions with a read over the bus bridges and takes several cycles per iteration, so the real wait is
+several times longer, with no upper bound that anything depends on (no watchdog runs yet). 10 ms is a design
+limit, not a datasheet value, and DS13313 gives no maximum for the wait after the PWR_CR3 write (the 550 us of
+its Table 16 is the BOR0-release delay). The bench measures the time from the PWR_CR3 write to ACTVOSRDY and
+the cycles per iteration (bench checklist 18) and the limit is set from them with margin.
+
+*What a timeout does.* The core writes SCB_AIRCR (SYSRESETREQ) and never goes on to `SystemInit`, the data
+initialisation or any clock setting. SYSRESETREQ is **not a power-on reset** (RM0468 section 6.8.4): it cannot
+repair an invalid supply selection or wiring. A supply that never reports ready therefore gives a reset loop
+with one bounded wait per cycle and nothing but PWR_CR3 written, which recovers a transient only; a permanent
+supply fault needs supervised power-cycle handling outside this firmware, and the reset loop is acceptable only
+if the pins stay inactive through it (bench checklist 19). Covered in Renode: never-ready gives repeated resets,
+no `main`, no RAM write and no access to any peripheral but PWR; delayed-ready, ready-at-start and
+recovery-after-resets reach `main` with no RAM write before the flag.
 
 The second wait for the same flag, in `SystemClock_Config` (the `VOSRDY` loop in the table below, and the
 wait inside `HAL_PWREx_ConfigSupply`), is a different case: it runs after `HAL_Init` and after the

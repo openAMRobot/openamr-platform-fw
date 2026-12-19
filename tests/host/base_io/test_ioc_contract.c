@@ -849,8 +849,8 @@ static void test_early_power_wait_is_bounded(void)
 {
     char *sys = read_board_file("Core/Src/system_stm32h7xx.c");
     char *startup = read_board_file("startup_stm32h723xx.s");
-    const char *helper;
-    const char *reset;
+    const char *fn;
+    const char *fn_end;
     const char *exit_run0;
     const char *call;
     const char *data_copy;
@@ -861,20 +861,40 @@ static void test_early_power_wait_is_bounded(void)
         free(startup);
         return;
     }
-    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent
-     * firmware audit, 18 Dec, finding H4): each supply variant of ExitRun0Mode uses the bounded one. */
+    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent firmware
+     * audit, 18 Dec, finding H4). */
     CHECK(count_substr(sys, "while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY)") == 0u);
-    CHECK(count_substr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET();") == 9u);
-    helper = strstr(sys, "static void oamr_wait_actvosrdy_or_reset(void)");
-    CHECK(helper != NULL);
-    if (helper != NULL) {
-        reset = strstr(helper, "NVIC_SystemReset();");
-        CHECK(strstr(helper, "oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS)") != NULL);
-        CHECK(reset != NULL && reset < strstr(helper, "OAMR_WAIT_ACTVOSRDY_OR_RESET()"));
+    CHECK(strstr(sys, "early_wait.h") == NULL);
+    /* The function is naked assembly (19 Dec spot-check): a C version pushes LR and spills locals in a -O0
+     * build, which RM0468 section 6.4.1 forbids before ACTVOSRDY. */
+    fn = strstr(sys, "__attribute__((naked)) void ExitRun0Mode(void)");
+    CHECK(fn != NULL);
+    if (fn != NULL) {
+        fn_end = strstr(fn, "\n}\n");
+        CHECK(fn_end != NULL);
+        if (fn_end != NULL) {
+            const size_t len = (size_t)(fn_end - fn);
+            char *body = malloc(len + 1u);
+
+            CHECK(body != NULL);
+            if (body != NULL) {
+                memcpy(body, fn, len);
+                body[len] = '\0';
+                CHECK(strstr(body, "\"    ldr   r3, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
+                CHECK(strstr(body, "tst   r1, #0x2000") != NULL);
+                CHECK(strstr(body, "subs  r3, r3, #1") != NULL);
+                CHECK(strstr(body, "0x05FA0004") != NULL);
+                CHECK(strstr(body, "bx    lr") != NULL);
+                CHECK(strstr(body, "push") == NULL && strstr(body, "pop") == NULL && strstr(body, "bl ") == NULL);
+                CHECK(strstr(body, "sp") == NULL);
+                free(body);
+            }
+        }
     }
-    CHECK(strstr(sys, "static uint32_t oamr_read_pwr_csr1(void)") != NULL);
-    /* The wait still runs first in Reset_Handler, before the data and bss initialisation, which is why
-     * it may use no global or static data. */
+    /* No other supply variant is left to be selected by accident. */
+    CHECK(strstr(sys, "#error \"ExitRun0Mode: the stackless early path is written for the LDO supply") != NULL);
+    CHECK(strstr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET") == NULL);
+    /* The wait still runs first in Reset_Handler, before the data and bss initialisation. */
     call = strstr(startup, "bl  ExitRun0Mode");
     data_copy = strstr(startup, "CopyDataInit:");
     exit_run0 = strstr(startup, "Reset_Handler:");

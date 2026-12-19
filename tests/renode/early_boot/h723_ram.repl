@@ -1,0 +1,19 @@
+// The RAM regions of the STM32H723 (the memory regions of STM32H723xG_flash.ld): ITCM, DTCM, the AXI
+// SRAM (RAM_D1), SRAM1 and SRAM2 (RAM_D2) and SRAM4 (RAM_D3).
+itcm: Memory.MappedMemory @ sysbus 0x00000000
+    size: 0x10000
+
+dtcm: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x20000
+
+axi_sram: Memory.MappedMemory @ sysbus 0x24000000
+    size: 0x50000
+
+sram1: Memory.MappedMemory @ sysbus 0x30000000
+    size: 0x4000
+
+sram2: Memory.MappedMemory @ sysbus 0x30004000
+    size: 0x4000
+
+sram4: Memory.MappedMemory @ sysbus 0x38000000
+    size: 0x4000

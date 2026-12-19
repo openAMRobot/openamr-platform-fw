@@ -37,6 +37,8 @@ Image of this commit (Release / Debug, text data bss): 31400 16 7504 / 65412 16 
 
 ## H4: the regulator-ready wait before main was unbounded
 
+**Superseded by "H4, second round" below** (independent firmware audit, 19 Dec spot-check): the Debug image of this commit wrote to the stack before ACTVOSRDY.
+
 The commit that adds this section (the source of the image below; this file changes only `docs/`).
 `Reset_Handler` calls `ExitRun0Mode` before `.data`, `.bss`, SysTick, GPIO and the IWDG exist, and the
 vendor code waited for `PWR_CSR1.ACTVOSRDY` with no limit. It now polls at most 640,001 times
@@ -79,6 +81,66 @@ Not shown: the real regulator-ready time, how long the bounded wait really lasts
 times the 10 ms minimum, since a poll is a read over the bus bridges), and the state of CYCLE, MAKE and the
 inputs during the early reset loop; those are bench items 18 and 19. The later wait for the same flag in
 `SystemClock_Config` runs under the boot watchdog and is not changed.
+
+## H4, second round: the pre-ready path is stackless in every build
+
+Independent firmware audit, 19 Dec spot-check. **This supersedes the H4 section above:** the C
+implementation described there was register-only in the Release image but, in the Debug image, `ExitRun0Mode`
+(0x08000a4c in the CI artifact) branched to `oamr_wait_actvosrdy_or_reset`, which did `push {r7, lr}`, and the
+helper stored locals before the first read of PWR_CSR1: a RAM write before ACTVOSRDY, which RM0468 (Rev 3)
+section 6.4.1 does not allow in Run* mode. The same disassembly of the control (d7bf88b, built here with the
+same toolchain) shows the tail call (`b.w` to the helper) and the helper starting with `push {r7, lr}`.
+`ExitRun0Mode` is now naked assembly (`boards/stm32/OpenAMRobot/Core/Src/system_stm32h7xx.c`), the C
+`early_wait.h` and its host test are gone, and the count is documented as a lower bound (see the baseline,
+section 6, and `oamr_early_boot.h`).
+
+Disassembly of the linked images of this commit (arm-none-eabi-objdump -d, Arm GNU Toolchain 13.2.rel1),
+**identical in Debug and Release apart from the addresses**:
+
+```
+Release                                             Debug
+08006710 <Reset_Handler>:                           0800d938 <Reset_Handler>:
+ ldr.w sp, [pc, #56]   ; _estack                     ldr.w sp, [pc, #56]   ; _estack
+ bl    8000450 <ExitRun0Mode>                        bl    80004ac <ExitRun0Mode>
+08000450 <ExitRun0Mode>:                            080004ac <ExitRun0Mode>:
+ ldr  r2, [pc, #36]    ; 0x58024800 (PWR)            ldr  r2, [pc, #36]    ; 0x58024800 (PWR)
+ ldr  r3, [r2, #12]    ; PWR_CR3                     ldr  r3, [r2, #12]
+ orr.w r3, r3, #2      ; LDOEN                       orr.w r3, r3, #2
+ str  r3, [r2, #12]                                  str  r3, [r2, #12]
+ ldr  r3, [pc, #32]    ; 0x0009cfb8 = 643000         ldr  r3, [pc, #32]    ; 0x0009cfb8 = 643000
+ ldr  r1, [r2, #4]     ; PWR_CSR1  <-- loop          ldr  r1, [r2, #4]     <-- loop
+ tst.w r1, #8192       ; ACTVOSRDY                   tst.w r1, #8192
+ bne.n ready                                         bne.n ready
+ subs r3, #1                                         subs r3, #1
+ bne.n loop                                          bne.n loop
+ ldr  r1, [pc, #20]    ; 0xe000ed0c (SCB_AIRCR)      ldr  r1, [pc, #20]
+ ldr  r2, [pc, #24]    ; 0x05fa0004                  ldr  r2, [pc, #24]
+ str  r2, [r1, #0]                                   str  r2, [r1, #0]
+ dsb  sy                                             dsb  sy
+ b.n  .                ; wait for the reset          b.n  .
+ready: bx lr                                        ready: bx lr
+```
+
+No push, no pop, no call and no store but PWR_CR3 and SCB_AIRCR; the only memory read is of flash literals and
+PWR_CSR1; SP is set and not used. `tools/ci/check_early_boot.py` checks exactly that on every linked image (it
+passes on both, and fails on d7bf88b's Debug image: "a branch out of ExitRun0Mode is a tail call", only one of
+the two required stores, no return). Its unit tests (11) include the Debug shapes of the rejected version.
+
+| Check | Result |
+|---|---|
+| `test_early_boot` (4 tests, 100 checks): 643,000 reads is exactly 10.0 ms at 64.3 MHz and one cycle per read; at least 10 ms at every clock in 63.7 to 64.3 MHz; longer for any slower loop; the earlier count of 640,001 would have been 9.95 ms at 64.3 MHz. Proves a lower bound only | pass |
+| `test_ioc_contract` `test_early_power_wait_is_bounded`: no `while ((PWR->CSR1...` left, the function is `__attribute__((naked))` with the expected instructions and no `push`, `pop`, `bl` or `sp` in its body, no other supply variant, the call is still first in `Reset_Handler` before the data copy, the watchdog starts before `SystemClock_Config` | pass |
+| `tools/ci/check_early_boot.py` on the Release and Debug images; unit tests of the checker | pass; pass (11) |
+| Renode early-boot check (Debug and Release), RAM unmapped until ready, and the negative control on d7bf88b Debug; stdio smoke | **not run locally** (the shared sandbox has too little memory for Renode): run by `firmware-renode.yml` in CI, results on the pull request |
+
+Image of this commit (Release / Debug, text data bss): 31432 16 7504 / 65444 16 7520; Release `.elf`
+`20b594a335234b1c9bdbe0b235a5fc75d3b65e1857870849b7c3181d126a7c35`, `.bin`
+`b4b6ddef4c403a89374d5e0cb157ce9e9bbbf34b562bc629791fc6e6cfceeec1`, `.hex`
+`9f6eb0c7bb9f72a364f08573fd796e9e57ca0f9c9ab572bb6cb03ec865d44367`; Debug `.bin`
+`bfef61490e60e9c932c0b0cc579108fe0e9ede4ef79265bcab211731c58a687e`, `.hex`
+`f90c421a1c6d13380d0fe4be7cd7d3bf5de35c7d72db8422df36b5acfe55890c` (the Debug `.elf` embeds the build path).
+0 compiler warnings; the DMA, memory-policy and FDCAN checks pass. The H7 images in the section below are those of
+the commit before this one; every later image hash is in the section of its commit.
 
 ## H7: stdio hooks that nothing defines
 
