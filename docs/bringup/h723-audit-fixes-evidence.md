@@ -16,6 +16,8 @@ release; the CI results are reported on the pull request, not here.
 
 ## H1: a stopped TIM13 could keep the watchdog fed
 
+**Refined by "H1, second round" below** (independent firmware audit, 19 Dec spot-check): the window and the wrap counting described here had residual defects.
+
 Commit `ad2d58b`. The clock compared only the last call's fine delta with the last call's HAL tick
 delta and then moved both baselines, so a stopped counter with the tick advancing 1 ms per call passed
 every call. It now also compares the cumulative totals over a window of 20 reference ms and latches
@@ -35,7 +37,62 @@ Image of this commit (Release / Debug, text data bss): 31400 16 7504 / 65412 16 
 `3fec627ba9793cebde88e45b2926fa8cce3bb71493a7b1657d62b936cf8d37c7`, `.hex`
 `5d6584871cc9d78d748edb2f8e1f7de3f12383be79dbdce1f2ceeec4a69974e3`. 0 compiler warnings.
 
+## H1, second round: proof that the counter runs, separate from time
+
+Independent firmware audit, 19 Dec spot-check. Three residual defects of the first fix (`ad2d58b`) and what changed
+(see the baseline, "Clock health", for the design):
+
+| Defect | Evidence before | Change and test |
+|---|---|---|
+| Inferred whole wraps counted as measured progress | a constant count sampled every 65 ms passed 10,000 / 10,000 updates | only a step with no inferred wrap proves the counter; `test_constant_count_sampled_every_65_ms_proves_nothing` (gaps 3 to 100 ms, never moving counter: usable only while the start-up proof is fresh, never failed, never proven again) and `test_the_65_ms_constant_count_of_the_audit` (the real `board_loop.c`: at most 1 refresh of 10,000; a running counter at 65 ms keeps all 10,000) |
+| Window phase | 18 healthy ms then a freeze: last usable at 39 ms, failed at 40 ms, i.e. 21 ms after the freeze | the running difference is checked at every proven step; `test_detection_bound_holds_for_every_phase` (service and plain init, three step patterns, freeze after 0 to 69 healthy ms: last usable at most 5 reference ms after the freeze) and the same at the loop level for 45 phases and three patterns in `test_board_loop_clock` |
+| No jump latch | a 3 ms HAL-tick stall or a counter jump was reported and then forgotten | `oamr_tick_clock_init_service` (used by `board_clock_init`) latches RESYNCED and BACKWARDS: `test_jump_latch_in_service_mode`, `test_a_jump_is_latched`, `test_a_reference_stall_of_3_ms_is_a_jump_and_is_latched`; the limit is a test too: `test_a_phase_matched_reinitialisation_is_not_detectable` |
+
+Also: a running counter stays usable at every sampling gap up to 63 ms (`test_running_counter_sampled_slowly_stays_usable`
+and the loop at periods of 10, 20, 30, 45 and 63 ms; a healthy 45 ms stall every 200 passes loses no refresh); after a healthy
+stall longer than the proof age the refresh resumes exactly one window (20 passes of 1 ms) later
+(`test_stall_longer_than_the_proof_age_recovers_after_one_window`, `test_the_unusable_clock_stops_the_refresh_until_a_window_completes`);
+`test_the_time_guard_for_other_pollers` shows the `board_loop_time_valid()` pattern for pollers outside the loop block.
+The existing wrap and long-stall tests are unchanged and pass (the statuses of time reconstruction did not change).
+
+Mutations (each applied alone to a copy of the sources, the tests run): the proof never going stale fails 6 tests; checking the
+running difference only when the window is complete (the defect above) fails 8, including the phase tests at the unit and
+loop level; removing the jump latch fails 4. `test_board_config` asserts nothing new; the static asserts in
+`oamr_board_config.h` keep the proof age (80 ms) below the shortest run period (95.2 ms).
+
+Image of this commit (Release / Debug, text data bss): 31556 16 7520 / 65788 16 7536 (a few hundred bytes more than the
+previous commit); Release `.elf` `ef6ac4d3a99422f089a6c2d1f029300207c54aa2c5eb2124b48a358af5aaa3be`, `.bin`
+`d156e2f889ae2b278c42ddd73dfd6aabd17de193bdea55d623ab820b9f319df2`, `.hex`
+`c381aa8ea842caf28844b07231c6823b218474e076d191373e18d1b99d17cfa8`; Debug `.bin`
+`38b74a0ac6da6df7aa8ddf0745efa366b545f8f041f3da7c6d628333b299b106`, `.hex`
+`5eb6805ca101a3f127c44bdc0fd3c9f8e98a4914c9b30d85092463e9ee768e20` (the Debug `.elf` embeds the build path). 0 compiler
+warnings; the early-boot disassembly check, the DMA, memory-policy and FDCAN checks pass. Host tests with ASan and UBSan from a fresh clone:
+`base_io` 14/14, `common` 1/1, `drive` 11/11; `tools/ci` 78 tests and `tests/renode/early_boot` 5 tests.
+
+## IWDG debug-halt policy, option B (Debug freezes, Release does not)
+
+Independent firmware audit, 19 Dec spot-check. The freeze bit (`DBGMCU_APB4FZ1.DBG_IWDG1`, bit 18) was set in every build,
+so a Release image on a robot with a debugger attached and the core halted (a breakpoint, a "halt after reset", a
+probe that stops the core at connect) had no watchdog, and nothing in the repository said so. Option B of the audit:
+
+| Build | `board_watchdog_configure_debug_halt()` | A halted core |
+|---|---|---|
+| Debug (`DEBUG` is defined by `cmake/stm32cubemx`) | `__HAL_DBGMCU_FREEZE_IWDG1()` | the counter stops, a breakpoint does not reset the board |
+| Release | `__HAL_DBGMCU_UnFreeze_IWDG1()` | the counter keeps running, a halted core is reset like a hung one |
+
+The Release build clears the bit explicitly because `DBGMCU_APB4FZ1` is not reset by a system reset: a bit left by an
+earlier debug session (or by a Debug image that was flashed before) would otherwise stay set across a reset into the
+Release image. The call stays before `board_watchdog_start_boot()` (the contract test still checks the order).
+
+Checks: `test_iwdg_debug_halt_policy_depends_on_the_build_type` (the Debug branch has the freeze and no unfreeze, the Release
+branch the reverse, exactly one of each in the file, nothing else touches the bit); `tools/ci/check_iwdg_freeze.py` in the
+firmware CI looks at the linked image of each preset (an ORR of 0x40000 in the Debug function, a BIC of 0x40000 and no ORR in
+the Release one; five unit tests, including both wrong-build cases). Not verified on hardware, bench items 7 and 21: that a halted
+Debug core is not reset, that a halted Release core is, and that the bit really survives a reset and is cleared.
+
 ## H4: the regulator-ready wait before main was unbounded
+
+**Superseded by "H4, second round" below** (independent firmware audit, 19 Dec spot-check): the Debug image of this commit wrote to the stack before ACTVOSRDY.
 
 The commit that adds this section (the source of the image below; this file changes only `docs/`).
 `Reset_Handler` calls `ExitRun0Mode` before `.data`, `.bss`, SysTick, GPIO and the IWDG exist, and the
@@ -79,6 +136,66 @@ Not shown: the real regulator-ready time, how long the bounded wait really lasts
 times the 10 ms minimum, since a poll is a read over the bus bridges), and the state of CYCLE, MAKE and the
 inputs during the early reset loop; those are bench items 18 and 19. The later wait for the same flag in
 `SystemClock_Config` runs under the boot watchdog and is not changed.
+
+## H4, second round: the pre-ready path is stackless in every build
+
+Independent firmware audit, 19 Dec spot-check. **This supersedes the H4 section above:** the C
+implementation described there was register-only in the Release image but, in the Debug image, `ExitRun0Mode`
+(0x08000a4c in the CI artifact) branched to `oamr_wait_actvosrdy_or_reset`, which did `push {r7, lr}`, and the
+helper stored locals before the first read of PWR_CSR1: a RAM write before ACTVOSRDY, which RM0468 (Rev 3)
+section 6.4.1 does not allow in Run* mode. The same disassembly of the control (d7bf88b, built here with the
+same toolchain) shows the tail call (`b.w` to the helper) and the helper starting with `push {r7, lr}`.
+`ExitRun0Mode` is now naked assembly (`boards/stm32/OpenAMRobot/Core/Src/system_stm32h7xx.c`), the C
+`early_wait.h` and its host test are gone, and the count is documented as a lower bound (see the baseline,
+section 6, and `oamr_early_boot.h`).
+
+Disassembly of the linked images of this commit (arm-none-eabi-objdump -d, Arm GNU Toolchain 13.2.rel1),
+**identical in Debug and Release apart from the addresses**:
+
+```
+Release                                             Debug
+08006710 <Reset_Handler>:                           0800d938 <Reset_Handler>:
+ ldr.w sp, [pc, #56]   ; _estack                     ldr.w sp, [pc, #56]   ; _estack
+ bl    8000450 <ExitRun0Mode>                        bl    80004ac <ExitRun0Mode>
+08000450 <ExitRun0Mode>:                            080004ac <ExitRun0Mode>:
+ ldr  r2, [pc, #36]    ; 0x58024800 (PWR)            ldr  r2, [pc, #36]    ; 0x58024800 (PWR)
+ ldr  r3, [r2, #12]    ; PWR_CR3                     ldr  r3, [r2, #12]
+ orr.w r3, r3, #2      ; LDOEN                       orr.w r3, r3, #2
+ str  r3, [r2, #12]                                  str  r3, [r2, #12]
+ ldr  r3, [pc, #32]    ; 0x0009cfb8 = 643000         ldr  r3, [pc, #32]    ; 0x0009cfb8 = 643000
+ ldr  r1, [r2, #4]     ; PWR_CSR1  <-- loop          ldr  r1, [r2, #4]     <-- loop
+ tst.w r1, #8192       ; ACTVOSRDY                   tst.w r1, #8192
+ bne.n ready                                         bne.n ready
+ subs r3, #1                                         subs r3, #1
+ bne.n loop                                          bne.n loop
+ ldr  r1, [pc, #20]    ; 0xe000ed0c (SCB_AIRCR)      ldr  r1, [pc, #20]
+ ldr  r2, [pc, #24]    ; 0x05fa0004                  ldr  r2, [pc, #24]
+ str  r2, [r1, #0]                                   str  r2, [r1, #0]
+ dsb  sy                                             dsb  sy
+ b.n  .                ; wait for the reset          b.n  .
+ready: bx lr                                        ready: bx lr
+```
+
+No push, no pop, no call and no store but PWR_CR3 and SCB_AIRCR; the only memory read is of flash literals and
+PWR_CSR1; SP is set and not used. `tools/ci/check_early_boot.py` checks exactly that on every linked image (it
+passes on both, and fails on d7bf88b's Debug image: "a branch out of ExitRun0Mode is a tail call", only one of
+the two required stores, no return). Its unit tests (11) include the Debug shapes of the rejected version.
+
+| Check | Result |
+|---|---|
+| `test_early_boot` (4 tests, 100 checks): 643,000 reads is exactly 10.0 ms at 64.3 MHz and one cycle per read; at least 10 ms at every clock in 63.7 to 64.3 MHz; longer for any slower loop; the earlier count of 640,001 would have been 9.95 ms at 64.3 MHz. Proves a lower bound only | pass |
+| `test_ioc_contract` `test_early_power_wait_is_bounded`: no `while ((PWR->CSR1...` left, the function is `__attribute__((naked))` with the expected instructions and no `push`, `pop`, `bl` or `sp` in its body, no other supply variant, the call is still first in `Reset_Handler` before the data copy, the watchdog starts before `SystemClock_Config` | pass |
+| `tools/ci/check_early_boot.py` on the Release and Debug images; unit tests of the checker | pass; pass (11) |
+| Renode early-boot check (Debug and Release), RAM unmapped until ready, and the negative control on d7bf88b Debug; stdio smoke | **not run locally** (the shared sandbox has too little memory for Renode): run by `firmware-renode.yml` in CI, results on the pull request |
+
+Image of this commit (Release / Debug, text data bss): 31432 16 7504 / 65444 16 7520; Release `.elf`
+`20b594a335234b1c9bdbe0b235a5fc75d3b65e1857870849b7c3181d126a7c35`, `.bin`
+`b4b6ddef4c403a89374d5e0cb157ce9e9bbbf34b562bc629791fc6e6cfceeec1`, `.hex`
+`9f6eb0c7bb9f72a364f08573fd796e9e57ca0f9c9ab572bb6cb03ec865d44367`; Debug `.bin`
+`bfef61490e60e9c932c0b0cc579108fe0e9ede4ef79265bcab211731c58a687e`, `.hex`
+`f90c421a1c6d13380d0fe4be7cd7d3bf5de35c7d72db8422df36b5acfe55890c` (the Debug `.elf` embeds the build path).
+0 compiler warnings; the DMA, memory-policy and FDCAN checks pass. The H7 images in the section below are those of
+the commit before this one; every later image hash is in the section of its commit.
 
 ## H7: stdio hooks that nothing defines
 

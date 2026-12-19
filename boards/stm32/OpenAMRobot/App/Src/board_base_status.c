@@ -26,6 +26,8 @@ static oamr_base_stopped_t stopped;
 static uint32_t last_epoch;
 static bool status_pending;
 static bool aux_pending;
+static uint32_t status_dropped;
+static uint32_t aux_dropped;
 static uint32_t status_fills;
 static uint32_t aux_fills;
 static uint32_t status_published;
@@ -184,6 +186,24 @@ bool board_base_status_pending(void)
 bool board_base_aux_pending(void)
 {
   return aux_pending;
+}
+
+void board_base_status_drop_pending(void)
+{
+  if (status_pending)
+  {
+    status_pending = false;
+    status_dropped++;
+  }
+  if (aux_pending)
+  {
+    aux_pending = false;
+    aux_dropped++;
+  }
+  board_base_record[BOARD_BASE_REC_STATUS_PENDING] = 0U;
+  board_base_record[BOARD_BASE_REC_AUX_PENDING] = 0U;
+  board_base_record[BOARD_BASE_REC_STATUS_DROPPED] = status_dropped;
+  board_base_record[BOARD_BASE_REC_AUX_DROPPED] = aux_dropped;
 }
 
 void board_base_status_published(void)

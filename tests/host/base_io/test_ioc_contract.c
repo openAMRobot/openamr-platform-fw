@@ -410,7 +410,7 @@ static void test_watchdog_matches_header_and_init(void)
     /* The generated call stays in the sequence (the .ioc holds the run values); it returns at once because the
      * board code has already started the watchdog, see test_watchdog_starts_after_hal_init. */
     CHECK(strstr(main_text, "MX_IWDG1_Init();") != NULL);
-    CHECK(strstr(main_text, "board_watchdog_freeze_in_debug();") != NULL);
+    CHECK(strstr(main_text, "board_watchdog_configure_debug_halt();") != NULL);
     /* The generated IWDG call stays last in the sequence, after ADC1. */
     CHECK(strstr(main_text, "MX_UART5_Init();\n  MX_UART9_Init();\n  MX_ADC1_Init();\n  MX_IWDG1_Init();\n  /* USER CODE BEGIN 2 */") != NULL);
     {
@@ -440,7 +440,7 @@ static void test_watchdog_starts_after_hal_init_and_switches_before_the_loop(voi
 {
     const char *safe = strstr(main_text, "board_boot_safe_outputs();");
     const char *hal = strstr(main_text, "  HAL_Init();");
-    const char *freeze = strstr(main_text, "  board_watchdog_freeze_in_debug();");
+    const char *freeze = strstr(main_text, "  board_watchdog_configure_debug_halt();");
     const char *start = strstr(main_text, "board_watchdog_start_boot()");
     const char *clock = strstr(main_text, "  SystemClock_Config();\n");
     const char *gpio = strstr(main_text, "  MX_GPIO_Init();\n");
@@ -1053,8 +1053,8 @@ static void test_early_power_wait_is_bounded(void)
 {
     char *sys = read_board_file("Core/Src/system_stm32h7xx.c");
     char *startup = read_board_file("startup_stm32h723xx.s");
-    const char *helper;
-    const char *reset;
+    const char *fn;
+    const char *fn_end;
     const char *exit_run0;
     const char *call;
     const char *data_copy;
@@ -1065,20 +1065,40 @@ static void test_early_power_wait_is_bounded(void)
         free(startup);
         return;
     }
-    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent
-     * firmware audit, 18 Dec, finding H4): each supply variant of ExitRun0Mode uses the bounded one. */
+    /* No unbounded wait for the regulator-ready flag is left in the pre-main code (independent firmware
+     * audit, 18 Dec, finding H4). */
     CHECK(count_substr(sys, "while ((PWR->CSR1 & PWR_CSR1_ACTVOSRDY)") == 0u);
-    CHECK(count_substr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET();") == 9u);
-    helper = strstr(sys, "static void oamr_wait_actvosrdy_or_reset(void)");
-    CHECK(helper != NULL);
-    if (helper != NULL) {
-        reset = strstr(helper, "NVIC_SystemReset();");
-        CHECK(strstr(helper, "oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS)") != NULL);
-        CHECK(reset != NULL && reset < strstr(helper, "OAMR_WAIT_ACTVOSRDY_OR_RESET()"));
+    CHECK(strstr(sys, "early_wait.h") == NULL);
+    /* The function is naked assembly (19 Dec spot-check): a C version pushes LR and spills locals in a -O0
+     * build, which RM0468 section 6.4.1 forbids before ACTVOSRDY. */
+    fn = strstr(sys, "__attribute__((naked)) void ExitRun0Mode(void)");
+    CHECK(fn != NULL);
+    if (fn != NULL) {
+        fn_end = strstr(fn, "\n}\n");
+        CHECK(fn_end != NULL);
+        if (fn_end != NULL) {
+            const size_t len = (size_t)(fn_end - fn);
+            char *body = malloc(len + 1u);
+
+            CHECK(body != NULL);
+            if (body != NULL) {
+                memcpy(body, fn, len);
+                body[len] = '\0';
+                CHECK(strstr(body, "\"    ldr   r3, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
+                CHECK(strstr(body, "tst   r1, #0x2000") != NULL);
+                CHECK(strstr(body, "subs  r3, r3, #1") != NULL);
+                CHECK(strstr(body, "0x05FA0004") != NULL);
+                CHECK(strstr(body, "bx    lr") != NULL);
+                CHECK(strstr(body, "push") == NULL && strstr(body, "pop") == NULL && strstr(body, "bl ") == NULL);
+                CHECK(strstr(body, "sp") == NULL);
+                free(body);
+            }
+        }
     }
-    CHECK(strstr(sys, "static uint32_t oamr_read_pwr_csr1(void)") != NULL);
-    /* The wait still runs first in Reset_Handler, before the data and bss initialisation, which is why
-     * it may use no global or static data. */
+    /* No other supply variant is left to be selected by accident. */
+    CHECK(strstr(sys, "#error \"ExitRun0Mode: the stackless early path is written for the LDO supply") != NULL);
+    CHECK(strstr(sys, "OAMR_WAIT_ACTVOSRDY_OR_RESET") == NULL);
+    /* The wait still runs first in Reset_Handler, before the data and bss initialisation. */
     call = strstr(startup, "bl  ExitRun0Mode");
     data_copy = strstr(startup, "CopyDataInit:");
     exit_run0 = strstr(startup, "Reset_Handler:");
@@ -1119,6 +1139,93 @@ static void test_stdio_has_no_absent_hook_path(void)
     free(syscalls);
 }
 
+/* The statements of board_watchdog_configure_debug_halt() that the compiler keeps in a build: the text between
+ * "#ifdef DEBUG" and "#else" in a Debug build, between "#else" and "#endif" in any other. Returned in a static buffer. */
+static const char *debug_halt_statements(const char *text, int debug_build)
+{
+    static char buffer[1024];
+    const char *fn = strstr(text, "void board_watchdog_configure_debug_halt(void)");
+    const char *ifdef = fn != NULL ? strstr(fn, "#ifdef DEBUG\n") : NULL;
+    const char *els = ifdef != NULL ? strstr(ifdef, "#else\n") : NULL;
+    const char *endif_ = els != NULL ? strstr(els, "#endif\n") : NULL;
+    const char *from;
+    const char *to;
+    size_t len;
+
+    if (ifdef == NULL || els == NULL || endif_ == NULL) {
+        return NULL;
+    }
+    from = debug_build ? ifdef + strlen("#ifdef DEBUG\n") : els + strlen("#else\n");
+    to = debug_build ? els : endif_;
+    len = (size_t)(to - from);
+    if (len >= sizeof buffer) {
+        return NULL;
+    }
+    memcpy(buffer, from, len);
+    buffer[len] = '\0';
+    return buffer;
+}
+
+/* The receive FIFOs of FDCAN stay in blocking mode (finding H6, dormant defect): the overwrite branch of the receive path wrapped its index wrongly and has no test, so nothing may enable the mode. */
+static void test_the_receive_fifos_stay_in_blocking_mode(void)
+{
+    static const char *const files[] = {"Core/Src/main.c", "App/Src/board_can.c", "App/Src/board_can2.c", "App/Src/board_fdcan_rx.c"};
+    unsigned int i;
+    char *rx = read_board_file("App/Src/board_fdcan_rx.c");
+
+    for (i = 0u; i < sizeof files / sizeof files[0]; i++) {
+        char *text = read_board_file(files[i]);
+
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "HAL_FDCAN_ConfigRxFifoOverwrite") == NULL); /* the only call that selects the overwrite mode */
+            CHECK(strstr(text, "RXF0C =") == NULL && strstr(text, "RXF0C |=") == NULL && strstr(text, "RXF1C =") == NULL && strstr(text, "RXF1C |=") == NULL); /* nor a register write */
+            CHECK(strstr(text, "FDCAN_RX_FIFO_OVERWRITE") == NULL || strcmp(files[i], "App/Src/board_fdcan_rx.c") == 0); /* the name appears only in the dormant test of the receive path */
+        }
+        free(text);
+    }
+    CHECK(rx != NULL);
+    if (rx != NULL) {
+        CHECK(strstr(rx, "(get_index + 1U) & (") == NULL); /* the HAL's wrap with "& size" is not used */
+        CHECK(strstr(rx, "% ((hfdcan->Instance->RXF0C & FDCAN_RXF0C_F0S) >> FDCAN_RXF0C_F0S_Pos)") != NULL);
+    }
+    free(rx);
+}
+
+static void test_iwdg_debug_halt_policy_depends_on_the_build_type(void)
+{
+    char *wd = read_board_file("App/Src/board_watchdog.c");
+    const char *debug_build;
+    char debug_copy[1024];
+    const char *release_build;
+
+    CHECK(wd != NULL);
+    if (wd == NULL) {
+        return;
+    }
+    /* Independent firmware audit, 19 Dec spot-check, option B: the watchdog is frozen while a debugger halts the
+     * core only in a Debug build; a Release build clears the freeze bit explicitly. One statement each, none shared. */
+    CHECK(count_substr(wd, "__HAL_DBGMCU_FREEZE_IWDG1();") == 1u);
+    CHECK(count_substr(wd, "__HAL_DBGMCU_UnFreeze_IWDG1();") == 1u);
+    debug_build = debug_halt_statements(wd, 1);
+    CHECK(debug_build != NULL);
+    if (debug_build != NULL) {
+        (void)snprintf(debug_copy, sizeof debug_copy, "%s", debug_build);
+        CHECK(strstr(debug_copy, "__HAL_DBGMCU_FREEZE_IWDG1();") != NULL);
+        CHECK(strstr(debug_copy, "UnFreeze") == NULL);
+    }
+    release_build = debug_halt_statements(wd, 0);
+    CHECK(release_build != NULL);
+    if (release_build != NULL) {
+        CHECK(strstr(release_build, "__HAL_DBGMCU_UnFreeze_IWDG1();") != NULL);
+        CHECK(strstr(release_build, "__HAL_DBGMCU_FREEZE_IWDG1();") == NULL);
+    }
+    /* The old unconditional function is gone, and nothing else touches the freeze bit. */
+    CHECK(strstr(wd, "freeze_in_debug") == NULL);
+    CHECK(strstr(main_text, "FREEZE_IWDG1") == NULL && strstr(main_text, "UnFreeze_IWDG1") == NULL);
+    free(wd);
+}
+
 int main(void)
 {
     if (!load_ioc()) {
@@ -1147,6 +1254,8 @@ int main(void)
     RUN(test_ethernet_is_kept_but_not_initialised);
     RUN(test_early_power_wait_is_bounded);
     RUN(test_stdio_has_no_absent_hook_path);
+    RUN(test_iwdg_debug_halt_policy_depends_on_the_build_type);
+    RUN(test_the_receive_fifos_stay_in_blocking_mode);
     free(ioc_text);
     free(main_text);
     return TEST_END();

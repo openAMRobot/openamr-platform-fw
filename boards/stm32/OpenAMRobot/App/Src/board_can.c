@@ -34,6 +34,8 @@ volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
 
 static oamr_can_tx_t can1_tx;
 static uint64_t last_stop_request_us;
+static uint32_t last_stop_seq; /* the identity of the last stop-class request (CONTROL or STOP_ZERO) */
+static bool stop_zero_marked;  /* the zero velocity frame that is being sent is the supervisor's, part of a stop */
 
 static uint32_t tx_hw_free(void *ctx)
 {
@@ -112,6 +114,9 @@ static void tx_sync_record(void)
   r[BOARD_CAN_TX_REC_SENT_ZERO] = can1_tx.sent[OAMR_CAN_TX_CLASS_ZERO];
   r[BOARD_CAN_TX_REC_SENT_CONTROL] = can1_tx.sent[OAMR_CAN_TX_CLASS_CONTROL];
   r[BOARD_CAN_TX_REC_SENT_OTHER] = can1_tx.sent[OAMR_CAN_TX_CLASS_OTHER];
+  r[BOARD_CAN_TX_REC_SENT_STOP_ZERO] = can1_tx.sent[OAMR_CAN_TX_CLASS_STOP_ZERO];
+  r[BOARD_CAN_TX_REC_COALESCED] = can1_tx.coalesced;
+  r[BOARD_CAN_TX_REC_RETIRED_BEFORE_REUSE] = can1_tx.retired_before_reuse;
   r[BOARD_CAN_TX_REC_REFUSED_RESERVED] = can1_tx.refused_reserved;
   r[BOARD_CAN_TX_REC_REFUSED_FULL] = can1_tx.refused_full;
   r[BOARD_CAN_TX_REC_ERRORS] = can1_tx.errors;
@@ -122,7 +127,7 @@ static void tx_sync_record(void)
   r[BOARD_CAN_TX_REC_UNKNOWN_COMPLETIONS] = can1_tx.unknown_completions;
   r[BOARD_CAN_TX_REC_RESERVE_TARGET] = can1_tx.reserve_target;
   r[BOARD_CAN_TX_REC_RESERVE_OTHER] = can1_tx.reserve_other;
-  bus_us = oamr_can_tx_bus_time_of(&can1_tx, last_stop_request_us);
+  (void)oamr_can_tx_outcome(&can1_tx, last_stop_seq, &bus_us); /* the transmission of THAT request, not of a later frame of the same class */
   r[BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_LO] = (uint32_t)(last_stop_request_us & 0xFFFFFFFFU);
   r[BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_HI] = (uint32_t)(last_stop_request_us >> 32);
   r[BOARD_CAN_TX_REC_LAST_STOP_BUS_US_LO] = (uint32_t)(bus_us & 0xFFFFFFFFU);
@@ -142,9 +147,9 @@ void board_can1_cancel_obsolete_targets(void)
   tx_sync_record();
 }
 
-uint64_t board_can1_bus_time_of(uint64_t request_us)
+void board_can1_mark_stop_zero(bool marked)
 {
-  return oamr_can_tx_first_bus_time_since(&can1_tx, request_us);
+  stop_zero_marked = marked;
 }
 
 bool board_can1_start(void)
@@ -270,11 +275,44 @@ bool board_can1_tx_ready(void *ctx)
 
 bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
 {
+  (void)ctx;
+  return board_can1_send_ex(frame, NULL);
+}
+
+board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us)
+{
+  uint64_t now_us = 0U;
+  uint64_t t = 0U;
+  oamr_can_tx_outcome_t outcome;
+
+  if (can1_stats.started == 0U)
+  {
+    return BOARD_CAN1_TX_LOST;
+  }
+  (void)board_clock_now_us(&now_us);
+  oamr_can_tx_poll(&can1_tx, now_us);
+  outcome = oamr_can_tx_outcome(&can1_tx, seq, &t);
+  if (outcome == OAMR_CAN_TX_OUTCOME_TRANSMITTED)
+  {
+    if (bus_us != NULL)
+    {
+      *bus_us = t;
+    }
+    return BOARD_CAN1_TX_DONE;
+  }
+  return (outcome == OAMR_CAN_TX_OUTCOME_PENDING) ? BOARD_CAN1_TX_PENDING : BOARD_CAN1_TX_LOST;
+}
+
+bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq)
+{
   uint64_t now_us = 0U;
   oamr_can_tx_class_t cls;
   oamr_can_tx_result_t result;
 
-  (void)ctx;
+  if (seq != NULL)
+  {
+    *seq = 0U;
+  }
   if (can1_stats.started == 0U || frame == NULL || frame->extended || frame->dlc > 8U)
   {
     can1_stats.tx_error++;
@@ -282,14 +320,23 @@ bool board_can1_send(void *ctx, const oamr_co_frame_t *frame)
   }
   (void)board_clock_now_us(&now_us);
   cls = oamr_can_tx_classify_canopen(frame->id, frame->dlc, frame->data, OAMR_ZLAC_NODE_ID);
-  result = oamr_can_tx_send(&can1_tx, frame, frame->id, cls, now_us); /* a stop-class frame first cancels the targets that are still queued */
-  if (result == OAMR_CAN_TX_SENT)
+  if (cls == OAMR_CAN_TX_CLASS_ZERO && stop_zero_marked)
   {
-    if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_ZERO)
+    cls = OAMR_CAN_TX_CLASS_STOP_ZERO; /* the zero of a stop has the last element; the cyclic zero of a disabled drive is coalesced and has not */
+  }
+  result = oamr_can_tx_send_ex(&can1_tx, frame, frame->id, cls, now_us, seq); /* a stop-class frame first cancels the targets that are still queued */
+  if (result == OAMR_CAN_TX_SENT || result == OAMR_CAN_TX_COALESCED)
+  {
+    if ((cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_STOP_ZERO) && seq != NULL)
+    {
+      last_stop_request_us = now_us;
+      last_stop_seq = *seq;
+    }
+    else if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_STOP_ZERO)
     {
       last_stop_request_us = now_us;
     }
-    can1_stats.tx_ok++;
+    can1_stats.tx_ok++; /* a coalesced zero is accepted: a zero frame that is waiting serves it (counted apart in board_can_tx_record) */
     tx_sync_record();
     return true;
   }

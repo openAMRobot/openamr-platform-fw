@@ -143,6 +143,94 @@ void oamr_motion_on_controlword_response(oamr_motion_t *m, bool ok)
     }
 }
 
+/* A new stop decision starts a new episode: nothing of the last one is kept as evidence. */
+static void begin_episode(oamr_motion_t *m)
+{
+    m->stop_episode += 1u;
+    m->first_frame_us = 0u;
+    m->confirm_us = 0u;
+    m->stop_cw_us = 0u;
+    m->stop_tx_us = 0u;
+    m->confirm_block = OAMR_CONFIRM_NONE;
+    m->disable_cw_us = 0u;
+    m->disable_tx_us = 0u;
+    m->disable_confirm_us = 0u;
+    m->disable_block = OAMR_CONFIRM_NONE;
+    m->first_cw_set = false;
+    (void)memset(&m->ev, 0, sizeof(m->ev));
+}
+
+static void evidence_block(oamr_motion_t *m, oamr_confirm_block_t why)
+{
+    m->ev.block = why;
+    if (m->ev.first) {
+        m->confirm_block = why;
+    }
+    if (m->ev.cw == OAMR_CW_DISABLE_VOLTAGE) {
+        m->disable_block = why;
+    }
+}
+
+/* The states from which the command changes the drive: only then can a later statusword show that the command was obeyed. */
+static bool command_changes_state(uint16_t cw, oamr_cia402_t pre)
+{
+    if (cw == OAMR_CW_QUICK_STOP) {
+        return pre == OAMR_CIA402_OPERATION_ENABLED;
+    }
+    return pre == OAMR_CIA402_OPERATION_ENABLED || pre == OAMR_CIA402_QUICK_STOP_ACTIVE || pre == OAMR_CIA402_SWITCHED_ON || pre == OAMR_CIA402_READY_TO_SWITCH_ON;
+}
+
+/* A stop controlword was accepted by the controller: follow THIS request. A retry of the command that is being followed does not change the request (the controller sends in order, the first is the
+ * one that the drive answers) unless that request is known not to have gone out. */
+static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
+{
+    const uint32_t request = (m->ops.last_controlword_request != NULL) ? m->ops.last_controlword_request(m->ops.ctx) : 0u;
+
+    if (m->ev.active && m->ev.cw == cw && !m->ev.done) {
+        if (m->ev.block != OAMR_CONFIRM_NO_TX_EVIDENCE) {
+            return;
+        }
+        m->ev.request = request;
+        m->ev.enqueue_us = now_us;
+        m->ev.tx_us = 0u;
+        m->ev.block = (request == 0u) ? OAMR_CONFIRM_NO_TX_EVIDENCE : OAMR_CONFIRM_NONE;
+        if (m->ev.first) {
+            m->stop_cw_us = now_us;
+            m->confirm_block = m->ev.block;
+        }
+        if (cw == OAMR_CW_DISABLE_VOLTAGE) {
+            m->disable_cw_us = now_us;
+            m->disable_block = m->ev.block;
+        }
+        return;
+    }
+    if (m->ev.active && !m->ev.done && m->ev.block == OAMR_CONFIRM_NONE) {
+        evidence_block(m, OAMR_CONFIRM_SUPERSEDED); /* the drive had not answered the earlier command when this one was sent */
+    }
+    (void)memset(&m->ev, 0, sizeof(m->ev));
+    m->ev.active = true;
+    m->ev.first = !m->first_cw_set;
+    m->first_cw_set = true;
+    m->ev.cw = cw;
+    m->ev.request = request;
+    m->ev.enqueue_us = now_us;
+    m->ev.pre_state = m->obs_state;
+    m->ev.session = m->session;
+    if (m->ev.first) {
+        m->stop_cw_us = now_us;
+    }
+    if (cw == OAMR_CW_DISABLE_VOLTAGE) {
+        m->disable_cw_us = now_us;
+    }
+    if (request == 0u) {
+        evidence_block(m, OAMR_CONFIRM_NO_TX_EVIDENCE);
+    } else if (m->obs_state == OAMR_CIA402_UNKNOWN) {
+        evidence_block(m, OAMR_CONFIRM_NO_PRIOR_STATE);
+    } else if (!command_changes_state(cw, m->obs_state)) {
+        evidence_block(m, OAMR_CONFIRM_INDEPENDENT_STATE); /* already disabled, in a fault, restarting: whatever the drive shows next, it is not the answer to this command */
+    }
+}
+
 static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 {
     if (m->ops.send_controlword != NULL && m->ops.send_controlword(m->ops.ctx, cw)) {
@@ -150,6 +238,9 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         m->controlwords_sent += 1u;
         if (m->first_frame_us == 0u && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
             m->first_frame_us = now_us;
+        }
+        if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
+            arm_evidence(m, cw, now_us);
         }
         return true;
     }
@@ -177,8 +268,7 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
     m->qs_pending = false;
     m->state = OAMR_MOTION_DISABLING;
     if (!was_stopping) {
-        m->first_frame_us = 0u;
-        m->confirm_us = 0u;
+        begin_episode(m);
     }
     m->disable_attempts = 0u;
     m->disable_pending = true;
@@ -377,10 +467,7 @@ static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         }
     }
     if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
-        m->state = OAMR_MOTION_DISABLED; /* the drive finished the quick stop by itself (its option code 605Ah) */
-        if (m->confirm_us == 0u && m->first_frame_us != 0u) {
-            m->confirm_us = in->now_us;
-        }
+        m->state = OAMR_MOTION_DISABLED; /* the drive finished the quick stop by itself (its option code 605Ah): it is not confirmed as the answer to a command of ours */
         return;
     }
     if ((in->wheels_stopped && !m->qs_pending) || in->now_us - m->stop_us >= m->cfg.ramp_max_us) {
@@ -463,10 +550,7 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         const oamr_cia402_t st = oamr_cia402_decode(in->statusword);
         if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY || st == OAMR_CIA402_FAULT ||
             st == OAMR_CIA402_FAULT_REACTION_ACTIVE) {
-            m->state = OAMR_MOTION_DISABLED;
-            if (m->confirm_us == 0u) {
-                m->confirm_us = in->now_us; /* the drive's own statusword ended the disable: that is its confirmation, whatever else was seen before */
-            }
+            m->state = OAMR_MOTION_DISABLED; /* the drive is not enabled: the supervisor may be asked again. That is not a confirmation of the command (see evaluate_evidence) */
             return;
         }
     }
@@ -575,8 +659,7 @@ static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
             m->state = OAMR_MOTION_STOPPING;
             m->stop_us = in->now_us;
             m->stop_type = oamr_stop_type(c);
-            m->first_frame_us = 0u;
-            m->confirm_us = 0u;
+            begin_episode(m);
             begin_quick_stop(m, in->now_us); /* the first frame: the quick-stop controlword (transition 11) */
         }
         return;
@@ -585,22 +668,74 @@ static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     tick_stopping(m, in);
 }
 
-/* The confirmation by the drive of a stop: the first statusword after the first frame that is not "operation enabled" (quick stop active, switch on disabled, fault, ...). */
-static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+/* The statusword of this pass, as the state it shows (UNKNOWN when it is not fresh), and the drive's session. */
+static void observe_statusword(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
-    /* PROVISIONAL (pending the owner's decision on the H2 design question): the rule "a supervisor that is DISABLED with a first frame sent and no confirmation counts that as the drive's confirmation" (commit bc82a6e) exists because the Renode row "readback" of "Every Cause Of A Stop" failed in the Release and Release-Robot images with confirm_us 0 although the supervisor was DISABLED, after the fixes 497ef5d and f91706c. The root cause of those two failures was NOT found. The rule may record a confirmation that the drive never sent: read confirm_us as "the supervisor reached DISABLED after the first frame", and take the CAN log (first power-up item 52) as the evidence. */
-    if (m->state == OAMR_MOTION_DISABLED && m->confirm_us == 0u && m->first_frame_us != 0u && in->now_us >= m->first_frame_us) {
-        m->confirm_us = in->now_us; /* DISABLED is reached only by the drive's own statusword after the stop was sent: that is the confirmation */
-    }
-    if ((m->state == OAMR_MOTION_STOPPING || m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_DISABLED) && m->confirm_us == 0u && m->first_frame_us != 0u &&
-        in->statusword_valid && in->now_us >= m->first_frame_us) {
-        const oamr_cia402_t st = oamr_cia402_decode(in->statusword);
+    m->obs_state = in->statusword_valid ? oamr_cia402_decode(in->statusword) : OAMR_CIA402_UNKNOWN;
+    m->session = in->drive_session;
+}
 
-        /* Any state that is not "operation enabled" is the drive's own answer to the stop (quick stop active, switch on disabled, fault, and "not ready to switch on" when the drive restarted, e.g. after a read-back mismatch);
-         * only a pattern that is no CiA 402 state at all says nothing. */
-        if (st != OAMR_CIA402_OPERATION_ENABLED && st != OAMR_CIA402_UNKNOWN) {
-            m->confirm_us = in->now_us;
+/* The confirmation by the drive (independent firmware audit, 19 Dec spot-check, finding H2). It comes ONLY from a statusword that was received after the controller reported THIS request
+ * transmitted, in the same drive session, and that shows the state the command causes, the state before the request being one that the command changes. The receipt time stamped by the
+ * receive path is the time of the confirmation, not the time of this pass. Everything else leaves the time at 0 and says why in the block. */
+static void evaluate_evidence(oamr_motion_t *m, const oamr_motion_inputs_t *in)
+{
+    oamr_cia402_t st;
+    oamr_cia402_t want;
+
+    if (!m->ev.active || m->ev.done || m->ev.block != OAMR_CONFIRM_NONE) {
+        return;
+    }
+    if (m->ev.tx_us == 0u) {
+        uint64_t tx_us = 0u;
+        oamr_motion_tx_t r = OAMR_MOTION_TX_LOST;
+
+        if (m->ops.controlword_tx != NULL) {
+            r = m->ops.controlword_tx(m->ops.ctx, m->ev.request, &tx_us);
         }
+        if (r == OAMR_MOTION_TX_PENDING) {
+            return;
+        }
+        if (r != OAMR_MOTION_TX_DONE || tx_us == 0u || tx_us < m->ev.enqueue_us) {
+            evidence_block(m, OAMR_CONFIRM_NO_TX_EVIDENCE);
+            return;
+        }
+        m->ev.tx_us = tx_us;
+        if (m->ev.first) {
+            m->stop_tx_us = tx_us;
+        }
+        if (m->ev.cw == OAMR_CW_DISABLE_VOLTAGE) {
+            m->disable_tx_us = tx_us;
+        }
+    }
+    if (in->drive_session != m->ev.session) {
+        evidence_block(m, OAMR_CONFIRM_SESSION_CHANGED);
+        return;
+    }
+    if (!in->statusword_valid || in->statusword_us <= m->ev.tx_us) {
+        return; /* nothing was received after the transmission yet (a cached or earlier statusword proves nothing) */
+    }
+    st = oamr_cia402_decode(in->statusword);
+    want = (m->ev.cw == OAMR_CW_QUICK_STOP) ? OAMR_CIA402_QUICK_STOP_ACTIVE : OAMR_CIA402_SWITCH_ON_DISABLED;
+    if (st == want) {
+        m->ev.done = true;
+        if (m->ev.first) {
+            m->confirm_us = in->statusword_us;
+        }
+        if (m->ev.cw == OAMR_CW_DISABLE_VOLTAGE) {
+            m->disable_confirm_us = in->statusword_us;
+        }
+        return;
+    }
+    switch (st) {
+    case OAMR_CIA402_OPERATION_ENABLED:
+    case OAMR_CIA402_QUICK_STOP_ACTIVE:
+    case OAMR_CIA402_SWITCHED_ON:
+    case OAMR_CIA402_READY_TO_SWITCH_ON:
+        break; /* the drive has not got there yet */
+    default:
+        evidence_block(m, OAMR_CONFIRM_INDEPENDENT_STATE); /* a fault, a restart or a state that this command does not lead to: not an answer to it */
+        break;
     }
 }
 
@@ -609,6 +744,7 @@ void oamr_motion_tick(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     if (m == NULL || in == NULL) {
         return;
     }
+    observe_statusword(m, in);
     tick_core(m, in);
-    note_confirmation(m, in);
+    evaluate_evidence(m, in);
 }

@@ -17,9 +17,13 @@ extern "C" {
  * ENQUEUE, not the delivery; a full FIFO refuses the first stop frame. A frame that is already on the wire cannot be recalled.
  *
  * What this module does, on top of the controller's registers (TXBRP request pending, TXBTO transmission occurred, TXBCF cancellation finished, TXBCR cancel):
- *   - every frame is of a CLASS: TARGET (a non-zero velocity RPDO), ZERO (an all-zero velocity RPDO), CONTROL (the controlword SDO 6040h) or OTHER;
- *   - ROOM is reserved for the stop traffic: a TARGET is accepted only while more than reserve_target elements are free, an OTHER frame only while more than reserve_other
- *     are free; CONTROL and ZERO may use the last element. A refusal is counted (reserved or full) and returned, never hidden;
+ *   - every frame is of a CLASS: TARGET (a non-zero velocity RPDO), ZERO (a ROUTINE all-zero velocity RPDO: the cyclic zero of a disabled drive), STOP_ZERO (the zero RPDO of a stop,
+ *     marked by the caller), CONTROL (a STOP controlword: 6040h written with 0x0000, disable voltage, or 0x0002, quick stop) or OTHER (everything else, the enable sequence and the
+ *     fault reset controlwords included);
+ *   - ROOM is reserved for ACTUAL stop commands (independent firmware audit, 19 Dec spot-check, finding H2): a TARGET is accepted only while more than reserve_target elements are
+ *     free; an OTHER frame and a routine ZERO only while more than reserve_other are free; only CONTROL and STOP_ZERO may use the last element. A routine zero that finds a zero
+ *     frame already waiting is COALESCED into it (counted, no element used), so that cyclic zeros can never fill the FIFO; a STOP_ZERO is coalesced only into a waiting STOP_ZERO.
+ *     A refusal is counted (reserved or full) and returned, never hidden;
  *   - the elements of pending TARGETs are tracked by their buffer index; oamr_can_tx_cancel_targets() requests the cancellation of every pending TARGET (the obsolete
  *     targets of a motion that was just inhibited). It is called before a CONTROL or ZERO frame is queued, and by the board whenever the supervisor withdraws the permit;
  *   - the outcome of each tracked element is read from the controller: transmitted (TXBTO), cancelled (TXBCF), or - for a cancel that lost the race to the bus - transmitted
@@ -31,20 +35,22 @@ extern "C" {
 typedef enum {
     OAMR_CAN_TX_CLASS_NONE = 0,
     OAMR_CAN_TX_CLASS_TARGET,  /* a velocity RPDO with a non-zero target */
-    OAMR_CAN_TX_CLASS_ZERO,    /* a velocity RPDO with all targets zero */
-    OAMR_CAN_TX_CLASS_CONTROL, /* the controlword SDO (6040h) */
-    OAMR_CAN_TX_CLASS_OTHER
+    OAMR_CAN_TX_CLASS_ZERO,    /* a velocity RPDO with all targets zero: the ROUTINE zero (the classifier gives this; the caller marks the zero of a stop as STOP_ZERO) */
+    OAMR_CAN_TX_CLASS_CONTROL, /* a STOP controlword: the SDO download of 6040h with 0x0000 (disable voltage) or 0x0002 (quick stop) */
+    OAMR_CAN_TX_CLASS_OTHER,
+    OAMR_CAN_TX_CLASS_STOP_ZERO /* the zero velocity RPDO that the supervisor sends as part of a stop */
 } oamr_can_tx_class_t;
 
 typedef enum {
     OAMR_CAN_TX_SENT = 0,
-    OAMR_CAN_TX_REFUSED_RESERVED, /* a TARGET or OTHER frame while the reserved elements are all that is free */
+    OAMR_CAN_TX_REFUSED_RESERVED, /* a TARGET, OTHER or routine ZERO frame while the reserved elements are all that is free */
     OAMR_CAN_TX_REFUSED_FULL,     /* no element free (after the obsolete targets were cancelled) */
-    OAMR_CAN_TX_ERROR
+    OAMR_CAN_TX_ERROR,
+    OAMR_CAN_TX_COALESCED /* a zero frame that is already waiting serves this one: nothing was queued, *seq is the identity of the waiting frame */
 } oamr_can_tx_result_t;
 
 #define OAMR_CAN_TX_MAX_ELEMENTS 32u
-#define OAMR_CAN_TX_DONE_RING 8u
+#define OAMR_CAN_TX_DONE_RING 16u
 
 typedef struct {
     uint32_t (*free_level)(void *ctx);                                  /* free elements of the transmit FIFO */
@@ -59,12 +65,21 @@ typedef struct {
     uint64_t request_us;
     uint64_t bus_us; /* 0 = not seen transmitted */
     uint32_t id;
+    uint32_t seq;    /* the identity of the request (oamr_can_tx_send_ex) */
     oamr_can_tx_class_t cls;
 } oamr_can_tx_done_t;
+
+/* What became of one request, by its identity (stop-class frames only: the others are not kept after their completion). */
+typedef enum {
+    OAMR_CAN_TX_OUTCOME_PENDING = 0,         /* queued and not finished, or not finished as far as the last poll saw */
+    OAMR_CAN_TX_OUTCOME_TRANSMITTED,         /* the controller reported it transmitted; *bus_us is the poll that saw it (an upper bound of the transmission) */
+    OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED      /* cancelled, finished with no flag, or the evidence is gone: no claim is made that it went out */
+} oamr_can_tx_outcome_t;
 
 typedef struct {
     oamr_can_tx_class_t cls;
     uint32_t id;
+    uint32_t seq;
     uint64_t request_us;
     bool cancel_requested;
 } oamr_can_tx_element_t;
@@ -78,8 +93,11 @@ typedef struct {
     oamr_can_tx_element_t element[OAMR_CAN_TX_MAX_ELEMENTS];
     oamr_can_tx_done_t done[OAMR_CAN_TX_DONE_RING];
     uint32_t done_next;
+    uint32_t next_seq; /* the identity of the next accepted request (never 0) */
     /* counters */
-    uint32_t sent[5];                 /* by class */
+    uint32_t sent[6];                 /* by class */
+    uint32_t coalesced;               /* zero frames that a waiting zero frame served */
+    uint32_t retired_before_reuse;    /* elements whose completion was accounted at the moment the controller reused their buffer */
     uint32_t refused_reserved;        /* TARGET and OTHER refused to keep the room for the stop */
     uint32_t refused_full;            /* a stop-class frame that found no free element */
     uint32_t errors;
@@ -97,6 +115,13 @@ bool oamr_can_tx_init(oamr_can_tx_t *t, const oamr_can_tx_hw_t *hw, void *ctx, u
 oamr_can_tx_class_t oamr_can_tx_classify_canopen(uint32_t id, uint8_t dlc, const uint8_t *data, uint8_t node);
 
 oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us);
+
+/* The same, and the accepted frame gets an identity (*seq, never 0; 0 when the frame was not accepted): what became of THIS request is asked for with oamr_can_tx_outcome(). The time of a request is
+ * not an identity: two frames of one pass have the same time. */
+oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us, uint32_t *seq);
+
+/* What became of the request seq: only a transmission that the controller reported for this very request is TRANSMITTED; a later frame of the same class never counts for it. */
+oamr_can_tx_outcome_t oamr_can_tx_outcome(const oamr_can_tx_t *t, uint32_t seq, uint64_t *bus_us);
 
 /* Read the outcome of the tracked elements. Call every main-loop pass. */
 void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us);

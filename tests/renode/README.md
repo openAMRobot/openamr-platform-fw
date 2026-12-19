@@ -1,14 +1,32 @@
-# Renode checks (not part of CI)
+# Renode checks
 
-`early_boot/` runs the real Release image up to and past `ExitRun0Mode()` (the regulator-ready wait
-that Reset_Handler makes before `.data`, SysTick, GPIO and the IWDG exist) on a minimal STM32H723
-model in which the PWR registers are plain memory, so the test decides what PWR_CSR1 reads.
-Independent firmware audit, 18 Dec, finding H4.
+Independent firmware audit, 18 Dec (H4, H7) and 19 Dec spot-check. They run in CI
+(`.github/workflows/firmware-renode.yml`, Renode 1.17.1 pinned by SHA-256) and can be run by hand with the
+commands below. Renode counts instructions, not bus cycles, so its virtual time is not the time on the
+silicon: the checks test behaviour (bounded, resets, no RAM write, no clock access), not durations.
 
-    python3 tests/renode/early_boot/check_early_boot.py --renode <path to renode> \
-        --elf boards/stm32/OpenAMRobot/build/Release/OpenAMRobot.elf --nm arm-none-eabi-nm
+## early_boot
 
-It needs Renode 1.17 and the image built with the Arm GNU Toolchain; no workflow runs it, the result is
-recorded in the build evidence by hand. Renode counts instructions, not bus cycles, so the virtual
-time is not the time on silicon: the test checks the behaviour (bounded, resets, no clock access), not
-the duration.
+Runs the real image (Debug and Release) from reset on a minimal STM32H723 model: the Cortex-M7, the flash
+and the PWR block as plain memory (`h723_pwr_model.repl`), so that the test decides what PWR_CSR1 reads.
+The RAM regions (`h723_ram.repl`: ITCM, DTCM, AXI SRAM, SRAM1, SRAM2, SRAM4) are **unmapped until the
+regulator is ready**, so any write to RAM before ACTVOSRDY is logged as a write to a non-existing
+peripheral and fails the check (RM0468 section 6.4.1 allows none). Scenarios:
+
+| Scenario | Expected |
+|---|---|
+| never-ready | resets repeatedly, never reaches `main`, no RAM write, no access to any peripheral but PWR |
+| ready-at-start | RAM mapped, ready set: reaches `main` once, no reset |
+| delayed-ready | flag set 0.5 ms (virtual) in, RAM mapped then: no RAM write before, reaches `main`, no reset |
+| recovers-after-resets | flag clear for several resets, then set: no RAM write before, reaches `main` |
+
+    python3 tests/renode/early_boot/check_early_boot.py --renode <renode> \
+        --elf boards/stm32/OpenAMRobot/build/Debug/OpenAMRobot.elf --nm arm-none-eabi-nm
+
+The workflow also builds the image of commit d7bf88b (before the stackless fix) and requires this check to
+**fail** on its Debug image: the negative control that shows the check can see a pre-ready RAM write.
+
+## stdio_smoke
+
+Builds a small image that really links newlib-nano with and without `App/Src/board_stdio.c` and checks what
+`write`, `read`, `printf`, `fflush` and `fgetc` return (`check_stdio.py`).

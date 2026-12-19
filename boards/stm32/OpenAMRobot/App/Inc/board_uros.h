@@ -83,6 +83,9 @@ extern volatile uint32_t board_uros_record[BOARD_UROS_REC_WORDS];
 
 void board_uros_init(void);
 void board_uros_poll(void);
+/* The clock of the loop cannot be trusted (board_loop_time_valid() is false): the client is not polled, and what it held for a later publication or retry is dropped (the retry of a
+ * message built before, a status or aux message that was waiting), so that nothing derived from a time that was lost is published when the clock is usable again. Safe to call every pass. */
+void board_uros_clock_lost(void);
 
 #ifdef __cplusplus
 }

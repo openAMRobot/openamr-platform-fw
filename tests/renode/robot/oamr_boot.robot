@@ -106,7 +106,7 @@ ${DRIVE_RECORD_SIZE}    160
 # board_drive_readback_t (App/Inc/board_drive.h), 32 entries of six words: key, expected, value, size, result, abort code.
 ${READBACK_ENTRIES}     32
 # board_motion_record (App/Inc/board_motion.h): one 32-bit word per BOARD_MOTION_REC_* entry; the indexes are read from the header itself.
-${MOTION_RECORD_BYTES}  272
+${MOTION_RECORD_BYTES}  320
 # board_base_record (App/Inc/board_base_status.h) and board_uros_record (App/Inc/board_uros.h): 32 words each; the indexes are read from the headers.
 ${BASE_RECORD_BYTES}    128
 ${UROS_RECORD_BYTES}    128
@@ -166,6 +166,7 @@ ${CAN_STATS_SIZE}       52
 # board_can_tx_record (App/Inc/board_can.h, finding H2): byte offsets of the words.
 &{CAN_TX_AT}            sent_target=0    sent_zero=4    sent_control=8    sent_other=12    refused_reserved=16    refused_full=20    errors=24    cancel_requests=28
 ...                     targets_cancelled=32    cancel_lost_race=36    transmitted=40    unknown_completions=44    reserve_target=48    reserve_other=52
+...                     sent_stop_zero=72    coalesced=76    retired_before_reuse=80
 &{CAN_AT}               started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
 ...                     bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44    rx_malformed=48
 # board_drive_state_t and board_drive_fault_t (board_drive.h).
@@ -828,6 +829,37 @@ Motion Time
     ${hi}=    Motion Record    ${name}_hi
     RETURN    ${{ ${hi} * 4294967296 + ${lo} }}
 
+Committed Stop Record
+    [Documentation]    The stop record of ONE committed publication (independent firmware audit, 19 Dec spot-check, finding H2). The firmware writes the motion record in the middle of its pass, with the
+    ...    commit marker (the word generation) odd while it writes and even when it is done; this test reads the record while the CPU is paused, and a pause can fall inside the writing, so that the state
+    ...    word is new and the time words are old (the "confirmation 0 with the supervisor disabled" of the Release images). The words are therefore taken between two readings of the marker: when the marker
+    ...    is odd or has changed the virtual time advances by half a millisecond (the firmware finishes the writing) and the words are read again. The 64-bit times are returned under their base names,
+    ...    the stop episode is one number. A drive that never answers is not waited for here: the caller compares what a committed record says, a time of 0 included.
+    @{words}=    Create List    sup_state    stop_episode    stop_cause    stop_type    stop_confirm_block    disable_confirm_block    last_cw    quick_stops_sent    controlwords_sent
+    @{times}=    Create List    stop_us    first_frame_us    stop_cw_us    stop_bus_us    confirm_us    disable_cw_us    disable_bus_us    disable_confirm_us
+    FOR    ${attempt}    IN RANGE    200
+        ${g1}=    Motion Record    generation
+        IF    ${g1} % 2 == 1
+            Run For    0.0005
+            CONTINUE
+        END
+        ${rec}=    Create Dictionary    generation=${g1}
+        FOR    ${name}    IN    @{words}
+            ${value}=    Motion Record    ${name}
+            Set To Dictionary    ${rec}    ${name}=${value}
+        END
+        FOR    ${name}    IN    @{times}
+            ${value}=    Motion Time    ${name}
+            Set To Dictionary    ${rec}    ${name}=${value}
+        END
+        ${g2}=    Motion Record    generation
+        IF    ${g1} == ${g2}
+            RETURN    ${rec}
+        END
+        Run For    0.0005
+    END
+    Fail    no committed motion record in 200 attempts (the generation word kept changing or stayed odd)
+
 Motion Record Should Be
     [Arguments]    ${field}    ${expected}
     ${value}=    Motion Record    ${field}
@@ -999,6 +1031,7 @@ A Stop Stays A Stop
         ${seen}=    Host Run Until    sup_state    ${SUP_DISABLED}    3.0
         Motion Record Should Be    stop_type    ${STOP_TYPE_DISABLE}
     END
+    Run For    0.1    # the confirmation is the receipt time of a statusword that comes after the transmission (every 20 ms): it is not there in the pass that disables
     Motion Record Should Be    stop_cause    ${cause}
     Motion Record Should Be    stop_first_cause    ${cause}
     IF    '${kind}' == 'unconfirmed'
@@ -1019,25 +1052,40 @@ A Stop Stays A Stop
         ${late}=    Evaluate    (lambda fr, t: [f for f in fr if f[0] > t and f[1] == 0x301 and f[2] != '0000000000000000'])($frames, $first[0])
         Should Be Empty    ${late}    a velocity target followed the first frame of the stop
     END
-    # The first frame of the stop in three times (finding H2): the request (the enqueue), the bus (the poll that saw the controller transmit it) and the confirmation by the drive.
-    ${req}=    Motion Time    first_frame_us
-    ${bus}=    Motion Time    stop_bus_us
-    ${conf}=    Motion Time    confirm_us
-    Should Be True    ${req} > 0    the request time of the first frame was not recorded
-    Should Be True    ${bus} >= ${req}    the bus time (${bus}) is before the request (${req})
-    Should Be True    ${bus} - ${req} < 20000    the controller transmitted the first frame ${{ ${bus} - ${req} }} us after the request
-    ${state_now}=    Zlac Value    Cia402State
-    ${sup_now}=    Motion Record    sup_state
-    ${stop_us}=    Motion Time    stop_us
-    ${cause_now}=    Motion Record    stop_cause
-    ${last_cw_now}=    Motion Record    last_cw
-    ${cw_sent_now}=    Motion Record    controlwords_sent
-    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, stop ${stop_us} cause ${cause_now}, last controlword ${last_cw_now}, controlwords sent ${cw_sent_now}, supervisor state ${sup_now}, model state ${state_now}
-    Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req}): ${why}
-    Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request
-    Log To Console    ${trigger}: request ${req} us, bus +${{ ${bus} - ${req} }} us, drive confirmation +${{ ${conf} - ${req} }} us
+    # The stop in four times (finding H2, independent firmware audit, 19 Dec spot-check), all from ONE committed record of ONE episode: the decision, the enqueue of the first frame and of the controlword,
+    # the transmission of THAT controlword as the controller reported it (a poll: an upper bound) and the confirmation, the RECEIPT time of a statusword that came after the transmission and shows the state the
+    # command causes. A fault that is the cause of the stop is never a confirmation: the drive was already in it.
+    ${rec}=    Committed Stop Record
+    ${decision}=    Set Variable    ${rec}[stop_us]
+    ${req}=    Set Variable    ${rec}[first_frame_us]
+    ${cwq}=    Set Variable    ${rec}[stop_cw_us]
+    ${bus}=    Set Variable    ${rec}[stop_bus_us]
+    ${conf}=    Set Variable    ${rec}[confirm_us]
+    ${why}=    Set Variable    episode ${rec}[stop_episode], decision ${decision}, request ${req}, controlword enqueue ${cwq}, bus ${bus}, confirmation ${conf}, block ${rec}[stop_confirm_block], disable enqueue ${rec}[disable_cw_us] bus ${rec}[disable_bus_us] confirmation ${rec}[disable_confirm_us] block ${rec}[disable_confirm_block], cause ${rec}[stop_cause], last controlword ${rec}[last_cw], controlwords sent ${rec}[controlwords_sent], supervisor state ${rec}[sup_state]
+    Should Be True    ${rec}[stop_episode] >= 1 and ${decision} > 0 and ${req} >= ${decision}    the decision and the request of the stop are not in order: ${why}
+    Should Be True    ${cwq} >= ${req}    the controlword was enqueued before the first frame: ${why}
+    IF    '${trigger}' == 'drive_fault'
+        Should Be Equal As Integers    ${conf}    0    the drive was already in a fault: its statusword is not the answer to the stop: ${why}
+        Should Be True    ${rec}[stop_confirm_block] != 0    the record does not say why the confirmation is unset: ${why}
+        Log To Console    ${trigger}: request ${req} us, no confirmation (the fault was the cause), block ${rec}[stop_confirm_block]
+    ELSE
+        Should Be True    ${bus} >= ${cwq}    the bus time (${bus}) is before the enqueue of the controlword (${cwq}): ${why}
+        Should Be True    ${bus} - ${cwq} < 20000    the controller transmitted the controlword ${{ ${bus} - ${cwq} }} us after the enqueue: ${why}
+        Should Be True    ${conf} > ${bus}    the confirmation by the drive (${conf}) is not after the transmission (${bus}): ${why}
+        Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request: ${why}
+        Should Be Equal As Integers    ${rec}[stop_confirm_block]    0    ${why}
+        IF    '${kind}' == 'controlled'
+            # the quick stop and the final disable are two milestones with two times
+            Should Be True    ${rec}[disable_cw_us] > ${conf} and ${rec}[disable_bus_us] >= ${rec}[disable_cw_us] and ${rec}[disable_confirm_us] > ${rec}[disable_bus_us]    the final disable is not in order after the quick stop: ${why}
+        ELSE
+            Should Be Equal As Integers    ${rec}[disable_confirm_us]    ${conf}    an immediate stop is one controlword: ${why}
+        END
+        Log To Console    ${trigger}: request ${req} us, enqueue +${{ ${cwq} - ${req} }} us, bus +${{ ${bus} - ${cwq} }} us, drive confirmation +${{ ${conf} - ${bus} }} us after the bus time
+    END
     ${tx_cancel_lost}=    Can Tx Record    cancel_lost_race
     Should Be Equal As Integers    ${tx_cancel_lost}    0    a velocity target went out although its cancellation had been requested
+    ${tx_refused_full}=    Can Tx Record    refused_full
+    Should Be Equal As Integers    ${tx_refused_full}    0    a stop frame found no element in the transmit FIFO
     ${nonzero}=    Zlac Value    RpdoNonZeroFrames
     ${writes}=    Zlac Value    ControlwordWrites
     ${accepted}=    Motion Record    enables_accepted
@@ -1077,6 +1125,10 @@ Unconfirmed Stop Stays Disabling
     ...    target, and refuses a new request (the last disable is not confirmed, the drive path is not configured).
     [Arguments]    ${reject_bit}
     Motion Record Should Be    sup_state    ${SUP_DISABLING}
+    # No answer from the drive: the confirmation stays unset in a committed record (it is not waited for, and it is not made up).
+    ${rec}=    Committed Stop Record
+    Should Be Equal As Integers    ${rec}[confirm_us]    0    a drive that never answered confirmed the stop: episode ${rec}[stop_episode], block ${rec}[stop_confirm_block]
+    Should Be Equal As Integers    ${rec}[disable_confirm_us]    0
     ${repeated}=    Motion Record    disables_repeated
     Should Be True    ${repeated} >= 5    the disable was not repeated (${repeated})
     Zlac Value Should Be    BrakeReleased    0
@@ -1666,20 +1718,20 @@ Three Lost Replies Of A Write Are A Fault
 
 The Read-Back Poll Is Paced
     [Documentation]    The core's read-back poll has no pause of its own (it ran at about 1000 requests per second against the model, 44 to 54 percent of the
-    ...    500 kbit/s bus). The board sets the pause between two requests to 10 ms (OAMR_ZLAC_READBACK_PAUSE_US): in two firmware seconds after the boot the model
-    ...    receives about 200 read requests, never more than 100 per second, and the boot still reaches configured.
+    ...    500 kbit/s bus). The board sets the pause between two requests to 10 ms (OAMR_ZLAC_READBACK_PAUSE_US): in two seconds of virtual time after the boot the model
+    ...    receives about 200 read requests, never more than 100 per second, and the boot still reaches configured. The window is TWO FIRMWARE SECONDS: on the 25 MHz image Renode ignores
+    ...    FRACN and a firmware second lasts 1.024 virtual seconds (Time Scale Of The Model), so the window is 2.048 virtual seconds there; counted over 2.0 virtual seconds the same
+    ...    poll gave 189 to 195 and the lower bound of 190 was hit by the phase of the window (the same correction as the bus-load test, independent firmware audit, 19 Dec spot-check).
     Boot To Configured
     Run For    0.5
-    # The window is TWO FIRMWARE SECONDS (the same correction as the bus-load test of the Phase 2 branch, independent firmware audit, 19 Dec spot-check): on the 25 MHz image Renode ignores FRACN, so
-    # that is 2.048 virtual seconds there and 2.0 everywhere else. Two virtual seconds on that image are 1.95 firmware seconds, which left the lower bound of 190 reads (of the ideal 200) a margin of one request.
     ${scale}=    Time Scale Of The Model
     ${window}=    Evaluate    2.0 * ${scale}
     ${before}=    Zlac Value    SdoReads
     Run For    ${window}
     ${after}=    Zlac Value    SdoReads
     ${reads}=    Evaluate    ${after} - ${before}
-    Log To Console    read-back requests in ${window} virtual s (2 firmware s): ${reads}
-    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in two firmware seconds (${window} virtual s)
+    Log To Console    read-back requests in 2 firmware s (${window} virtual s): ${reads}
+    Should Be True    190 <= ${reads} <= 202    ${reads} read requests in 2 firmware s (${window} virtual s)
     Drive Record Should Be    fault    0
     Drive Record Should Be    readback    2
 
@@ -1689,6 +1741,13 @@ The Bus Load Of The Whole Drive Path Is Counted
     ...    with the worst-case stuffing (47 + 8n + floor((34 + 8n - 1) / 4), Davis et al., Real-Time Systems 35, 2007); the monitor's own count must equal the sum of the kinds.
     Boot To Configured
     Run For    0.5
+    # The window is TWO FIRMWARE SECONDS (independent firmware audit, 19 Dec spot-check): on the 25 MHz image Renode ignores FRACN, so that is 2.048 virtual seconds there and 2.0 everywhere else.
+    ${scale}=    Time Scale Of The Model
+    ${window}=    Evaluate    2.0 * ${scale}
+    # TODO(Evans): the agreed control deadline for the velocity frame. None is written down in the repository (the period of 20 ms is a setting, OAMR_CONTROL_PERIOD_MS; the drive's own communication-loss
+    # watchdog, object 2000h, is 200 to 300 ms). The default here is TWO control periods: one late tick is tolerated, two missed ones are not.
+    ${CONTROL_DEADLINE_MS}=    Evaluate    2 * ${BOARD['control_period_ms']}
+    Execute Command    zlac ClearMasterLog
     ${reads0}=    Zlac Value    SdoReads
     ${writes0}=    Zlac Value    SdoWrites
     ${recv0}=    Zlac Value    FramesReceived
@@ -1696,7 +1755,7 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${hb0}=    Zlac Value    HeartbeatsSent
     ${sent0}=    Zlac Value    FramesSent
     ${mon0}=    Monitor Number    can1mon FrameCount
-    Run For    2.0
+    Run For    ${window}
     ${reads}=    Zlac Value    SdoReads
     ${writes}=    Zlac Value    SdoWrites
     ${recv}=    Zlac Value    FramesReceived
@@ -1712,13 +1771,20 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${n_all}=    Evaluate    ${mon} - ${mon0}
     ${lo}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 111 + ${n_tpdo} * (111 * 2 + 63) / 3 + ${n_hb} * 55
     ${hi}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 135 + ${n_tpdo} * (135 * 2 + 75) / 3 + ${n_hb} * 65
-    ${lo_pct}=    Evaluate    ${lo} / 2.0 / 500000 * 100
-    ${hi_pct}=    Evaluate    ${hi} / 2.0 / 500000 * 100
-    Log To Console    CAN1 in 2 s: ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
+    ${lo_pct}=    Evaluate    ${lo} / ${window} / 500000 * 100
+    ${hi_pct}=    Evaluate    ${hi} / ${window} / 500000 * 100
+    # The velocity frames in the log of the master: the gaps between them against the control deadline. The mean of a count cannot qualify the timing of the targets.
+    ${frames}=    Master Frames
+    ${stamps}=    Evaluate    [t for t, i, d in $frames if i == 0x301]
+    ${gaps_ms}=    Evaluate    [(b - a) / 1000.0 / ${scale} for a, b in zip($stamps, $stamps[1:])]
+    ${gap_max}=    Evaluate    max($gaps_ms + [0.0])
+    Log To Console    CAN1 in ${window} virtual s (2 firmware s): ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
-    # The lower bound is a tolerance of the model: the tick is taken at the first main-loop pass after it is due, and a pass is long in virtual time (90 frames: a period up to 22.2 ms).
-    Should Be True    90 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
+    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two firmware seconds at 20 ms: ${n_rpdo} (window ${window} virtual s)
+    Should Be True    len($stamps) >= 90    the log of the master holds only ${{ len($stamps) }} velocity frames
+    Log To Console    velocity frames: ${{ len($stamps) }} in the log, the longest gap ${gap_max} firmware ms (control deadline ${CONTROL_DEADLINE_MS} ms)
+    Should Be True    ${gap_max} <= ${CONTROL_DEADLINE_MS}    two velocity frames were ${gap_max} firmware ms apart: the control deadline is ${CONTROL_DEADLINE_MS} ms
 
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
@@ -2290,10 +2356,13 @@ The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets
     Can Tx Record Should Be    reserve_target    2
     Can Tx Record Should Be    reserve_other    1
     ${zero}=    Can Tx Record    sent_zero
+    ${stop_zero}=    Can Tx Record    sent_stop_zero
     ${control}=    Can Tx Record    sent_control
     ${other}=    Can Tx Record    sent_other
-    ${sent}=    Evaluate    ${targets} + ${zero} + ${control} + ${other}
+    ${coalesced}=    Can Tx Record    coalesced
+    ${sent}=    Evaluate    ${targets} + ${zero} + ${stop_zero} + ${control} + ${other}
     ${done}=    Can Tx Record    transmitted
+    Log To Console    transmit tracker in two seconds: ${targets} targets, ${zero} routine zeros (${coalesced} coalesced), ${stop_zero} stop zeros, ${control} stop controlwords, ${other} others, ${done} seen transmitted
     Should Be True    ${done} >= ${sent} - 4    the tracker saw only ${done} of ${sent} frames transmitted
 
 A Latched Drive Fault Is Reset Only By Its Own Request
@@ -2719,7 +2788,8 @@ The Session Is Created In Parts With The Loop Serviced Between Them
     Should Be Equal As Integers    ${{ ${support} + ${entities} }}    ${total}    the two parts are the whole creation
     Should Be True    ${support} < ${timeout_us}    the session took longer than the entity timeout of the library
     Should Be True    ${total} < 5000000    the creation took ${total} us
-    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation (the watchdog window is about 100 ms)
+    # The design budget of a stall of the main loop is 45 ms (h723-phase1-baseline, the run watchdog of 95.2 ms at the fastest LSI less the margin). The first CI runs measured 5 to 18 ms with an agent that answers and one loaded runner 22 ms: 45 ms is kept with that margin.
+    Should Be True    ${gap} < 45000    the main loop was not serviced for ${gap} us during the creation (the design budget of a stall is 45 ms)
 
 A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
     [Documentation]    The agent is stopped (SIGSTOP to its process group) while the client waits for it in the middle of the creation of the entities (a stage after the session). The wait for that one entity ends at the
@@ -2761,7 +2831,7 @@ A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
     Uros Record Should Be    state    1
     Should Be True    ${total} >= ${timeout_us} * 0.9    the creation ended after ${total} us, before the entity timeout
     Should Be True    ${total} <= ${timeout_us} + 3000000    the creation took ${total} us: more than one entity timeout and the stages before it
-    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation
+    Should Be True    ${gap} < 45000    the main loop was not serviced for ${gap} us during the creation (the design budget of a stall is 45 ms)
     ${tick_after}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
     Should Be True    ${tick_after} > ${tick_before} + 3000    the controller was reset or the loop stopped (uwTick ${tick_before} to ${tick_after})
     Motion Record Should Be    sup_state    ${SUP_DISABLED}

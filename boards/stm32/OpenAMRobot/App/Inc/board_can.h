@@ -66,19 +66,33 @@ typedef enum {
   BOARD_CAN_TX_REC_LAST_STOP_REQUEST_US_HI = 15,
   BOARD_CAN_TX_REC_LAST_STOP_BUS_US_LO = 16,     /* the poll that saw that frame transmitted (0 = not seen yet); one main-loop pass of resolution */
   BOARD_CAN_TX_REC_LAST_STOP_BUS_US_HI = 17,
-  BOARD_CAN_TX_REC_WORDS = 18
+  BOARD_CAN_TX_REC_SENT_STOP_ZERO = 18,          /* the zero velocity frames of a stop (the routine cyclic zeros are SENT_ZERO) */
+  BOARD_CAN_TX_REC_COALESCED = 19,               /* zero frames served by a zero frame that was already waiting: no element used */
+  BOARD_CAN_TX_REC_RETIRED_BEFORE_REUSE = 20,    /* elements accounted at the moment the controller reused their buffer */
+  BOARD_CAN_TX_REC_WORDS = 21
 } board_can_tx_rec_index_t;
 extern volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
 
 /* Request the cancellation of the velocity targets that are still queued (the permit was withdrawn). Main loop only. */
 void board_can1_cancel_obsolete_targets(void);
-/* The bus time (a main-loop poll) of the first stop-class frame requested at or after request_us (the supervisor's first_frame_us), 0 when not known yet. */
-uint64_t board_can1_bus_time_of(uint64_t request_us);
+/* The zero velocity frame that is sent while this is true is the supervisor's, part of a stop (STOP_ZERO: it may use the last element); every other zero frame is the routine one of a disabled
+ * drive (coalesced, and it leaves the last element to a stop). Main loop only. */
+void board_can1_mark_stop_zero(bool marked);
+
+/* What became of the request seq (the identity board_can1_send_ex returned): the tracker is polled first. bus_us is the poll that saw THAT request transmitted (an upper bound). */
+typedef enum {
+  BOARD_CAN1_TX_PENDING = 0,
+  BOARD_CAN1_TX_DONE = 1,
+  BOARD_CAN1_TX_LOST = 2
+} board_can1_tx_t;
+board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us);
 
 /* Configure the acceptance filter, enable the receive interrupt, start the controller. false on a HAL error. */
 bool board_can1_start(void);
 
 bool board_can1_send(void *ctx, const oamr_co_frame_t *frame);
+/* The same, and the accepted frame gets an identity (*seq, never 0; 0 when it was not accepted). */
+bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq);
 bool board_can1_tx_ready(void *ctx);
 
 /* Oldest queued frame and its receive time; false when the queue is empty. Main loop only. */

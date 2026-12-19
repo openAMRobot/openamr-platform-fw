@@ -135,13 +135,34 @@ typedef struct {
     uint64_t disable_retry_us;       /* the disable controlword is sent again after this long without confirmation */
 } oamr_motion_config_t;
 
+/* What became of one controlword request (finding H2, independent firmware audit, 19 Dec spot-check). */
+typedef enum {
+    OAMR_MOTION_TX_PENDING = 0, /* not finished as far as the last poll saw */
+    OAMR_MOTION_TX_DONE,        /* the controller reported THIS request transmitted; *tx_us is the poll that saw it (an upper bound of the transmission) */
+    OAMR_MOTION_TX_LOST         /* cancelled, finished without the flag, or the evidence is gone: no claim that it went out */
+} oamr_motion_tx_t;
+
 typedef struct {
     /* true when the CAN controller accepted the frame (the board's guard decides what may go out) */
     bool (*send_controlword)(void *ctx, uint16_t controlword);
     /* a velocity RPDO with both targets zero; true when accepted */
     bool (*send_zero_targets)(void *ctx);
     void *ctx;
+    /* Optional, together: the identity of the request that the last accepted send_controlword created (0 = none), and what became of the request with that identity. Without them
+     * the supervisor has no evidence that a stop frame went out and never records a confirmation. */
+    uint32_t (*last_controlword_request)(void *ctx);
+    oamr_motion_tx_t (*controlword_tx)(void *ctx, uint32_t request, uint64_t *tx_us);
 } oamr_motion_ops_t;
+
+/* Why the confirmation of a stop controlword is left unset (oamr_motion_t.confirm_block and disable_block). */
+typedef enum {
+    OAMR_CONFIRM_NONE = 0,          /* nothing wrong: waiting for the drive, or confirmed */
+    OAMR_CONFIRM_NO_TX_EVIDENCE,    /* the controller did not report this request transmitted (no support, lost, cancelled) */
+    OAMR_CONFIRM_INDEPENDENT_STATE, /* the drive was already in, or went by itself to, a state that the command would not have caused: fault, restart, already disabled */
+    OAMR_CONFIRM_SESSION_CHANGED,   /* the drive started a new session (a boot-up) between the request and the observation */
+    OAMR_CONFIRM_SUPERSEDED,        /* a later stop controlword took the place of this one before the drive answered */
+    OAMR_CONFIRM_NO_PRIOR_STATE     /* no fresh statusword when the request was made: it is not known what the command changed */
+} oamr_confirm_block_t;
 
 typedef struct {
     uint64_t now_us;
@@ -164,7 +185,23 @@ typedef struct {
     bool config_ok;          /* geometry, limits, odometry, counts per revolution valid */
     bool drive_configured;   /* the boot configuration is finished (the drive has been started) */
     bool wheels_stopped;     /* standstill from the drive's feedback: the shared base_stopped rule (both wheels below the threshold for the hold time) */
+    uint64_t statusword_us;  /* the time of RECEIPT of the frame that carried statusword, as the receive path stamped it (0 = unknown): not the time of this pass */
+    uint32_t drive_session;  /* changes whenever the drive's session starts again */
 } oamr_motion_inputs_t;
+
+/* The evidence for one stop controlword (the quick stop, or the disable voltage): its request, its transmission, the state the drive was in, and the session. */
+typedef struct {
+    bool active;
+    bool first;               /* the first stop controlword of the episode */
+    bool done;
+    uint16_t cw;
+    uint32_t request;
+    uint64_t enqueue_us;
+    uint64_t tx_us;
+    oamr_cia402_t pre_state;
+    uint32_t session;
+    oamr_confirm_block_t block;
+} oamr_motion_evidence_t;
 
 typedef struct {
     oamr_motion_config_t cfg;
@@ -177,7 +214,24 @@ typedef struct {
     uint64_t step_us;
     uint64_t stop_us;             /* when the cause was seen */
     uint64_t first_frame_us;      /* the REQUEST time of the first frame of the stop sequence: when the controller accepted it (the enqueue), 0 = none yet. Not the bus time: the bus time is kept by the transmit tracker of the board (finding H2) */
-    uint64_t confirm_us;          /* the time at which the drive's own statusword first showed that the stop took effect (no longer "operation enabled") after the first frame, 0 = not yet: the confirmation by the drive, apart from the request and the bus time. PROVISIONAL: a supervisor that is DISABLED with a first frame and no confirmation also sets it (the root cause of the Renode failures that led to this rule was not found; see motion_supervisor.c) */
+    /* The stop in four times, apart (finding H2): the DECISION (stop_us), the ENQUEUE (first_frame_us for the first frame of any kind, stop_cw_us and disable_cw_us for the controlwords),
+     * the controller-reported TRANSMISSION (stop_tx_us, disable_tx_us: the poll that saw THAT request transmitted, an upper bound) and the CONFIRMATION. The confirmation is the RECEIPT time of a
+     * statusword that arrived after the transmission, in the same drive session, and shows the state the command causes (quick stop active after the quick stop, switch on disabled after the
+     * disable voltage), the state before the request being one that the command changes. Fault, restart, already disabled or a statusword received before the transmission do not confirm: the
+     * time stays 0 and confirm_block says why. A supervisor that is DISABLED is not by that fact confirmed. */
+    uint64_t confirm_us;          /* confirmation of the first stop controlword of the episode (0 = not confirmed) */
+    uint64_t stop_cw_us;          /* enqueue of the first stop controlword (the latest request of it that is followed) */
+    uint64_t stop_tx_us;          /* its transmission, as the controller reported it */
+    oamr_confirm_block_t confirm_block;
+    uint64_t disable_cw_us;       /* enqueue of the disable-voltage controlword (the final disable of a controlled stop, or the first of an immediate one) */
+    uint64_t disable_tx_us;
+    uint64_t disable_confirm_us;
+    oamr_confirm_block_t disable_block;
+    uint32_t stop_episode;        /* counts the stop decisions; a record that carries one number is one episode */
+    bool first_cw_set;
+    oamr_motion_evidence_t ev;    /* the controlword that is being followed */
+    oamr_cia402_t obs_state;      /* the state of the statusword of this pass (UNKNOWN when it is not fresh) */
+    uint32_t session;             /* drive_session of this pass */
     uint64_t enabled_us;
     bool qs_pending;              /* the quick-stop controlword was not accepted yet */
     uint64_t qs_sent_us;

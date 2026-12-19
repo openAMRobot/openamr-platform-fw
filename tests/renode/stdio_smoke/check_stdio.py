@@ -9,8 +9,8 @@ syscalls.c and sysmem.c and the newlib-nano of the Arm GNU Toolchain:
            library routine pulled them in (the call of the missing __io_putchar/__io_getchar is
            resolved to a no-op: the write is reported as done, the read as done with no data)
   with     App/Src/board_stdio.c added: every transfer fails with -1 and errno = ENOSYS
-and runs both in one Renode session (the PWR registers are plain memory, see
-../early_boot/h723_pwr_model.repl), then reads the result block of smoke_main.c. Exit status 0 only
+and runs both in one Renode session (the PWR registers are plain memory and the RAM is mapped, see
+../early_boot/h723_pwr_model.repl and h723_ram.repl), then reads the result block of smoke_main.c. Exit status 0 only
 if "with" fails every transfer with ENOSYS and "without" shows the defect (so that the check itself
 is known to see it).
 """
@@ -58,12 +58,12 @@ def symbol(nm, elf, name):
     return None
 
 
-def run_renode(renode, images, repl, timeout):
+def run_renode(renode, images, repls, timeout):
     """images: list of (name, elf, address of smoke_result). One Renode session, one machine at a time."""
     lines = ["using sysbus"]
     for name, elf, addr in images:
-        lines += ['mach create "%s"' % name, "machine LoadPlatformDescription @" + repl,
-                  "sysbus LoadELF @" + elf, "sysbus WriteDoubleWord 0x58024804 0x2000",
+        lines += ['mach create "%s"' % name] + ["machine LoadPlatformDescription @" + r for r in repls]
+        lines += ["sysbus LoadELF @" + elf, "sysbus WriteDoubleWord 0x58024804 0x2000",
                   'emulation RunFor "0.05"', 'log "FIELDS %s"' % name]
         lines += ["sysbus ReadDoubleWord 0x%X" % (addr + 4 * i) for i in range(len(FIELDS))]
         lines += ['log "ENDFIELDS %s"' % name, 'mach rem "%s"' % name]
@@ -98,7 +98,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--keep", help="directory in which to keep the two smoke images and maps")
     a = ap.parse_args()
-    repl = os.path.abspath(os.path.join(HERE, "..", "early_boot", "h723_pwr_model.repl"))
+    model = os.path.join(HERE, "..", "early_boot")
+    repls = [os.path.abspath(os.path.join(model, "h723_pwr_model.repl")), os.path.abspath(os.path.join(model, "h723_ram.repl"))]
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
         outdir = a.keep or tmp
@@ -110,7 +111,7 @@ def main():
             images.append((name, base + ".elf", symbol(a.nm, base + ".elf", "smoke_result")))
             syms = {s: symbol(a.nm, base + ".elf", s) for s in ("__io_putchar", "__io_getchar", "board_stdio_unsupported")}
             print(name, "symbols:", {k: (hex(v) if v is not None else "absent") for k, v in syms.items()})
-        results = run_renode(a.renode, images, repl, a.timeout)
+        results = run_renode(a.renode, images, repls, a.timeout)
     for name in ("without", "with"):
         print(name, results[name])
 

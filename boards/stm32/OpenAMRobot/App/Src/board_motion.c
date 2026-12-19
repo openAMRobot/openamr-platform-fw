@@ -12,6 +12,7 @@
 #include "board_lift.h"
 #include "oamr/drive_safety_hooks.h"
 #include "oamr/lift_blocking.h"
+#include "main.h"
 #include "oamr_drive_config.h"
 
 #include <math.h>
@@ -51,8 +52,7 @@ static oamr_host_if_t last_snapshot;
 static uint64_t last_control_us;
 static oamr_motion_state_t last_state;
 static uint32_t last_epoch;
-static uint64_t bus_for_request_us; /* the request time for which bus_us_latched was looked up */
-static uint64_t bus_us_latched;
+static uint32_t last_cw_request; /* the identity of the request that the last accepted controlword created */
 static oamr_stop_cause_t first_cause;
 static uint32_t request_state_calls;
 static uint32_t fault_reports;
@@ -138,20 +138,44 @@ static bool ops_send_controlword(void *ctx, uint16_t controlword)
     cw_refused++;
     return false;
   }
-  return board_can1_send(NULL, &frame);
+  return board_can1_send_ex(&frame, &last_cw_request);
+}
+
+static uint32_t ops_last_controlword_request(void *ctx)
+{
+  (void)ctx;
+  return last_cw_request;
+}
+
+static oamr_motion_tx_t ops_controlword_tx(void *ctx, uint32_t request, uint64_t *tx_us)
+{
+  (void)ctx;
+  switch (board_can1_tx_outcome(request, tx_us))
+  {
+  case BOARD_CAN1_TX_DONE:
+    return OAMR_MOTION_TX_DONE;
+  case BOARD_CAN1_TX_PENDING:
+    return OAMR_MOTION_TX_PENDING;
+  case BOARD_CAN1_TX_LOST:
+  default:
+    return OAMR_MOTION_TX_LOST;
+  }
 }
 
 static bool ops_send_zero_targets(void *ctx)
 {
   const oamr_wheel_speeds_t zero = {0.0f, 0.0f};
+  bool accepted;
 
   (void)ctx;
-  if (control.backend.ops->set_wheel_velocities(control.backend.ctx, &zero, current_us) == OAMR_STATUS_OK)
+  board_can1_mark_stop_zero(true); /* the frame that the backend sends now is the zero of a stop */
+  accepted = (control.backend.ops->set_wheel_velocities(control.backend.ctx, &zero, current_us) == OAMR_STATUS_OK);
+  board_can1_mark_stop_zero(false);
+  if (accepted)
   {
     zero_sent++;
-    return true;
   }
-  return false;
+  return accepted;
 }
 
 /* ---- configuration -------------------------------------------------------------------------------------------------------------------- */
@@ -197,6 +221,8 @@ oamr_drive_control_t *board_motion_init(uint64_t now_us, oamr_drive_backend_t ba
   mops.send_controlword = ops_send_controlword;
   mops.send_zero_targets = ops_send_zero_targets;
   mops.ctx = NULL;
+  mops.last_controlword_request = ops_last_controlword_request;
+  mops.controlword_tx = ops_controlword_tx;
   oamr_motion_init(&sup, &mcfg, &mops);
   first_cause = OAMR_STOP_NONE;
   last_state = OAMR_MOTION_DISABLED;
@@ -289,6 +315,8 @@ static void write_record(uint64_t now_us, const oamr_drive_backend_state_t *st, 
 
   (void)now_us;
   (void)st;
+  r[BOARD_MOTION_REC_GENERATION] = r[BOARD_MOTION_REC_GENERATION] + 1U; /* odd: the record is being written, a reader that finds it odd (or changed) takes the words again */
+  __DMB();
   r[BOARD_MOTION_REC_SUP_STATE] = (uint32_t)sup.state;
   r[BOARD_MOTION_REC_STOP_CAUSE] = (uint32_t)sup.cause;
   r[BOARD_MOTION_REC_LAST_REJECT] = sup.last_reject;
@@ -354,20 +382,24 @@ static void write_record(uint64_t now_us, const oamr_drive_backend_state_t *st, 
   r[BOARD_MOTION_REC_BATTERY_INHIBIT] = board_bms_motion_inhibit() ? 1U : 0U;
   r[BOARD_MOTION_REC_STANDSTILL] = board_base_stopped() ? 1U : 0U;
   r[BOARD_MOTION_REC_FAULT_RESETS_FAILED] = sup.fault_resets_failed;
-  /* The first frame of the stop in three times: the request (first_frame_us above, the enqueue), the bus (the transmit tracker of FDCAN1) and the confirmation by the drive (confirm_us). */
-  if (sup.first_frame_us != bus_for_request_us)
-  {
-    bus_for_request_us = sup.first_frame_us;
-    bus_us_latched = 0U;
-  }
-  if (bus_us_latched == 0U && sup.first_frame_us != 0U)
-  {
-    bus_us_latched = board_can1_bus_time_of(sup.first_frame_us);
-  }
-  r[BOARD_MOTION_REC_STOP_BUS_US_LO] = lo(bus_us_latched);
-  r[BOARD_MOTION_REC_STOP_BUS_US_HI] = hi(bus_us_latched);
+  /* The stop in four times, apart: the decision (stop_us), the enqueue (first_frame_us, stop_cw_us), the transmission of THAT request as the controller reported it (stop_tx_us) and the confirmation (the receipt time of the statusword). */
+  r[BOARD_MOTION_REC_STOP_BUS_US_LO] = lo(sup.stop_tx_us);
+  r[BOARD_MOTION_REC_STOP_BUS_US_HI] = hi(sup.stop_tx_us);
   r[BOARD_MOTION_REC_CONFIRM_US_LO] = lo(sup.confirm_us);
   r[BOARD_MOTION_REC_CONFIRM_US_HI] = hi(sup.confirm_us);
+  r[BOARD_MOTION_REC_STOP_EPISODE] = sup.stop_episode;
+  r[BOARD_MOTION_REC_STOP_CW_US_LO] = lo(sup.stop_cw_us);
+  r[BOARD_MOTION_REC_STOP_CW_US_HI] = hi(sup.stop_cw_us);
+  r[BOARD_MOTION_REC_DISABLE_CW_US_LO] = lo(sup.disable_cw_us);
+  r[BOARD_MOTION_REC_DISABLE_CW_US_HI] = hi(sup.disable_cw_us);
+  r[BOARD_MOTION_REC_DISABLE_BUS_US_LO] = lo(sup.disable_tx_us);
+  r[BOARD_MOTION_REC_DISABLE_BUS_US_HI] = hi(sup.disable_tx_us);
+  r[BOARD_MOTION_REC_DISABLE_CONFIRM_US_LO] = lo(sup.disable_confirm_us);
+  r[BOARD_MOTION_REC_DISABLE_CONFIRM_US_HI] = hi(sup.disable_confirm_us);
+  r[BOARD_MOTION_REC_STOP_CONFIRM_BLOCK] = (uint32_t)sup.confirm_block;
+  r[BOARD_MOTION_REC_DISABLE_CONFIRM_BLOCK] = (uint32_t)sup.disable_block;
+  __DMB();
+  r[BOARD_MOTION_REC_GENERATION] = r[BOARD_MOTION_REC_GENERATION] + 1U; /* even: the record is committed */
 }
 
 const oamr_base_obs_t *board_motion_obs(void)
@@ -467,6 +499,8 @@ void board_motion_poll(uint64_t now_us)
   in.feedback_valid = st.left.valid && st.right.valid;
   in.statusword_valid = st.statusword_valid;
   in.statusword = st.statusword;
+  in.statusword_us = st.statusword_us;
+  in.drive_session = st.session_generation;
   in.drive_fault = st.emcy_active || (st.drive_fault_code != 0U);
   in.emcy_active = st.emcy_active;
   in.bus_ok = (st.inhibit & OAMR_DRIVE_INHIBIT_BUS) == 0U;

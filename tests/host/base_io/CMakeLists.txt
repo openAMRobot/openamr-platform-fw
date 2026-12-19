@@ -66,7 +66,7 @@ oamr_add_base_io_test(test_reset_cause)
 oamr_add_base_io_test(test_loop_gate)
 oamr_add_base_io_test(test_debounce)
 oamr_add_base_io_test(test_iwdg_timing)
-oamr_add_base_io_test(test_early_wait)
+oamr_add_base_io_test(test_early_boot)
 oamr_add_base_io_test(test_board_config)
 oamr_add_base_io_test(test_clock_config)
 # The same file again for the 25 MHz source: the header's static asserts and the
