@@ -41,3 +41,34 @@ BMS/FW-6 state are not advanced on an untrusted time; and the watchdog is withhe
 (`oamr_base_stopped_reset`: UNKNOWN until a new valid sample) and the BMS (`oamr_bms_daly_restart`, already there). Tests: `test_board_loop_clock` of #96 ported to this loop (with stand-ins for the drive path, the BMS, the status and the micro-ROS client) and extended: after the stopped TIM13 is caught nothing of
 those is polled again and nothing refreshes the watchdog; `test_a_clock_discontinuity_forgets_the_receipt_times`, `test_a_clock_discontinuity_makes_the_stopped_state_unknown`.
 
+## H2: the follow-up fixes, and a PROVISIONAL rule
+
+The push of finding H2 (4f411e0) needed three follow-up fixes before the Renode boot job was green (the brief allows two; the design question is passed to the owner):
+
+| Commit | Change | Result of the Renode boot job |
+|---|---|---|
+| 497ef5d | `not ready to switch on` counts as the drive's answer to a stop (the drive restarted after a read-back mismatch) | failed: row "readback" in Release and Release-Robot, `confirm_us` 0 |
+| f91706c | the confirmation is also recorded where the drive's statusword ends the disable; the Robot failure message names the states | failed: the same row in the same two images |
+| bc82a6e | a supervisor that is DISABLED with a first frame and no confirmation records the confirmation at that tick; the failure message carries the stop time, cause and controlword count | all green (16 of 16 check runs of the dispatched run) |
+
+**PROVISIONAL.** The rule of bc82a6e ("DISABLED reached after the first frame counts as the drive's confirmation") is not understood: **the root cause of the two earlier failures was not found.** In the failing rows the supervisor was DISABLED (state 0) and the model's statusword showed switch on disabled (state 1), the first frame had been sent, and `confirm_us` was still 0. The paths that move the supervisor to DISABLED all need the drive's statusword, and each of them was changed to record the confirmation, so the failures should not have survived the second fix; they did, in two of the six images and in none of the other four. The rule may therefore record a confirmation that the drive never sent. It is marked PROVISIONAL in `motion_supervisor.c`, `motion_supervisor.h`, [fdcan-frame-handling](../hardware/stm32h723/fdcan-frame-handling.md) and first power-up item 52, and the Robot failure message of the row keeps the extra fields. It is not iterated on further; the decision is the owner's (TODO(Evans): keep the rule, replace it by a check of the statusword frame on the bus, or find the cause in the Renode run).
+
+## H5: the entity timeouts of the micro-ROS library
+
+**Finding.** The header said the creation of the session and of the entities waits at most 200 ms (`OAMR_UROS_SESSION_TIMEOUT_MS`); nothing used the macro, and the library was built with its default of 1000 ms for the creation and the destroy of an entity and for a reliable publish. Nothing compared the two.
+
+**Change.** (1) `tools/uros/colcon.meta` names `RMW_UXRCE_ENTITY_CREATION_TIMEOUT`, `RMW_UXRCE_ENTITY_DESTROY_TIMEOUT` and `RMW_UXRCE_PUBLISH_RELIABLE_TIMEOUT` one by one, all 1000 (the old combined key `RMW_UXRCE_ENTITY_CREATION_DESTROY_TIMEOUT` is a valid key of the Jazzy library that sets the first two, so the old build was not "ignoring" it: it was never checked, which is the finding). (2) `OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS` and `OAMR_UROS_ENTITY_DESTROY_BUILD_MS` (1000) replace the unused macro; `board_uros.c` has a `_Static_assert` against the generated `config.h`. (3) `tools/ci/check_uros_rmw_config.py` (with a unit test) compares colcon.meta, the generated `config.h` and the firmware header; the library workflow runs it on the generated file. (4) `board_uros_record` version 2: words 22 to 28 (`handshake_us`, `support_init_us`, `entities_us`, `create_max_gap_us`, `create_stage_now`, `create_us_max`, `attempts`). (5) the board-number dump prints `microros_entity_creation_timeout_ms`. (6) two Robot tests (see micro-ros-status.md section 6). The effective value is **kept at 1000 ms**; whether it should be 200 ms is an open question for Evans (TODO(Evans) in `oamr_base_config.h`).
+
+**CI.** The push (2fd5638) ran the two new Robot tests green in both micro-ROS images. Figures: creation 39.3 to 40.0 ms in parts (ping 1.4 ms, session 1.7 ms, entities 37.6 to 38.3 ms), longest gap between two loop passes 9.8 and 15.3 ms, a creation stuck in the first publisher ended after 1014 ms with a longest gap of 5.1 to 5.3 ms. The bounds I had guessed (90 ms, one timeout plus three seconds) held with margin.
+
+**Local checks.** gcc-13 13.3.0: host projects pass; the new Python test and the existing CI tool tests pass; arm-none-eabi-gcc 13.2.1: the four images and the three micro-ROS images (Release-Robot, Release-Robot-921600, Debug) build without warnings against the libmicroros of the CI artifact of 6db0e52, the `_Static_assert` holds. The Robot suites pass `--dryrun` against a stub of the Renode keywords; **the two new Robot tests have not been run anywhere before the CI**: their bounds (90 ms for the gap between two loop passes, one timeout plus three seconds for a failed creation) are my estimates.
+
+
+
+## The additional items of H5 (stages, slots, the watchdog freeze policy)
+
+- **Partial creation.** `oamr_stage_seq` (`firmware/transport`, host test `test_stage_seq`: order of creation, reverse teardown, every partial length from 0 to 9 releases only what exists, a failing release counted and the rest released, a second teardown releases nothing) replaces the flag that made the teardown call every finaliser. Record words 29 (`stages_created`) and 30 (`teardowns`). The Robot tests check the mask of a creation that failed in a given stage (agent stopped mid-creation) and 0x1FF after a good one.
+- **Slots.** `board_uros.c` asserts the node, publisher and subscription slots against the generated `config.h`; [micro-ros-status section 7b](../hardware/stm32h723/micro-ros-status.md) records that there is no spare slot (an ArmStatus subscription needs a rebuilt library). TODO(Evans): the subscription budget.
+- **The watchdog while a debugger halts the core.** [iwdg-debug-freeze-policy](../hardware/stm32h723/iwdg-debug-freeze-policy.md): today's behaviour (frozen in every build), what it implies for a robot, and four options. Nothing is changed. TODO(Evans).
+- **First power-up items.** 42 (a halted-debugger reset, the freeze) and 43 (the creation record after the hour) are extended; 41 got the creation record in the H5 push.
+\n

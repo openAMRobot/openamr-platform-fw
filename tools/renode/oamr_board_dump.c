@@ -71,6 +71,7 @@ int main(void)
     (void)printf("base_stopped_rpm_x100=%lu\n", (unsigned long)OAMR_BASE_STOPPED_RPM_X100_VALUE);
     (void)printf("base_stopped_hold_ms=%lu\n", (unsigned long)OAMR_BASE_STOPPED_HOLD_MS_VALUE);
     (void)printf("uros_tx_ring_bytes=%lu\n", (unsigned long)OAMR_UROS_TX_RING_BYTES);
+    (void)printf("microros_entity_creation_timeout_ms=%lu\n", (unsigned long)OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS);
     (void)printf("bms_board_number=%lu\n", (unsigned long)OAMR_BMS_BOARD_NUMBER);
     (void)printf("bms_poll_period_ms=%lu\n", (unsigned long)OAMR_BMS_POLL_PERIOD_MS);
     (void)printf("bms_stale_periods=%lu\n", (unsigned long)OAMR_BMS_STALE_PERIODS);

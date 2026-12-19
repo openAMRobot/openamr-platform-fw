@@ -65,8 +65,16 @@
 #define OAMR_UROS_PING_PERIOD_MS 1000u
 #define OAMR_UROS_PING_TIMEOUT_MS 40
 #define OAMR_UROS_PING_MISSES 2u
-/* The creation of the session and of the entities: each exchange waits at most this long (the main loop goes on meanwhile, see board_uros.c). */
-#define OAMR_UROS_SESSION_TIMEOUT_MS 200
+/* The creation of the session and of the entities: the library waits at most this long for the agent to confirm ONE entity (the session, the node, a publisher, a subscription, ...). It is a value of the BUILD of
+ * libmicroros (tools/uros/colcon.meta, RMW_UXRCE_ENTITY_CREATION_TIMEOUT), not a setting of the firmware: these two macros repeat the values of that build, board_uros.c checks them against the library's generated
+ * config.h (a changed key or a library built with other values stops the build), and tools/ci/check_uros_rmw_config.py checks colcon.meta, the generated config.h and this file against each other in CI.
+ * The wait runs board_loop_service() (t_read in board_uros.c), so the safety path goes on whatever the agent does. The destroy wait is in the library too; the firmware sets the destroy session timeout of the context
+ * to 0 (board_uros.c), so a teardown does not wait for an agent that is gone.
+ * Until 19 Dec this header said 200 ms (OAMR_UROS_SESSION_TIMEOUT_MS) but nothing used the macro and the library ran at its default of 1000 ms; the effective value is kept at 1000 ms.
+ * TODO(Evans): decide whether the creation of one entity should be bounded at 200 ms instead of 1000 ms (a creation that the agent never answers then fails five times faster; a slow agent on a loaded Jetson might fail
+ * a creation that 1000 ms would have allowed). Changing it means changing colcon.meta and this macro together and rebuilding the library. */
+#define OAMR_UROS_ENTITY_CREATION_TIMEOUT_MS 1000
+#define OAMR_UROS_ENTITY_DESTROY_BUILD_MS 1000
 /* The transmit ring of the UART (bytes, a power of two) and the longest wait of a write for room in it (ms). */
 /* A publish on a reliable stream returns an error unless the agent has confirmed it within this time (rmw_publish: uxr_run_session_until_confirm_delivery). The wait is a pass of
  * board_loop_service(), so the safety path goes on; a message that is not confirmed in time stays pending and is sent again. */

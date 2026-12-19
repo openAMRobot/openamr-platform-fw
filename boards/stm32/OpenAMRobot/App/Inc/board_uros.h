@@ -21,13 +21,27 @@ extern "C" {
  * is a hang of the loop: the watchdog resets the controller.
  */
 #define BOARD_UROS_RECORD_MAGIC UINT32_C(0x55524F53) /* "UROS" */
-#define BOARD_UROS_RECORD_VERSION UINT32_C(1)
+#define BOARD_UROS_RECORD_VERSION UINT32_C(2)
 
 typedef enum {
   BOARD_UROS_STATE_DISABLED = 0,    /* built without libmicroros */
   BOARD_UROS_STATE_WAIT_AGENT = 1,
   BOARD_UROS_STATE_CONNECTED = 2
 } board_uros_state_t;
+
+/* The stages of the creation (oamr_stage_seq): created in this order, released in the reverse order and only if they exist. */
+typedef enum {
+  BOARD_UROS_STAGE_SUPPORT = 0,
+  BOARD_UROS_STAGE_NODE = 1,
+  BOARD_UROS_STAGE_PUB_STATUS = 2,
+  BOARD_UROS_STAGE_PUB_AUX = 3,
+  BOARD_UROS_STAGE_SUB_CMD_VEL = 4,
+  BOARD_UROS_STAGE_SUB_HEARTBEAT = 5,
+  BOARD_UROS_STAGE_SUB_ENABLE = 6,
+  BOARD_UROS_STAGE_SUB_FAULT_RESET = 7,
+  BOARD_UROS_STAGE_EXECUTOR = 8,
+  BOARD_UROS_STAGE_COUNT = 9
+} board_uros_stage_t;
 
 typedef enum {
   BOARD_UROS_REC_MAGIC = 0,
@@ -52,6 +66,16 @@ typedef enum {
   BOARD_UROS_REC_LAST_STAGE = 19,       /* the stage of the creation that failed last (0 none) */
   BOARD_UROS_REC_DESTROY_ERRORS = 20,   /* entity teardowns in which a call failed */
   BOARD_UROS_REC_FAULT_RESET_RX = 21,   /* messages received on the fault reset request topic (provisional name) */
+  /* The creation of the session, in parts (finding H5). Times in microseconds of the board clock, saturated at 2^32 - 1. */
+  BOARD_UROS_REC_HANDSHAKE_US = 22,     /* the ping that found the agent, of the last attempt */
+  BOARD_UROS_REC_SUPPORT_INIT_US = 23,  /* rclc_support_init (the session with the agent), of the last attempt; a failed attempt: the time until the failure */
+  BOARD_UROS_REC_ENTITIES_US = 24,      /* the node, publishers, subscriptions and executor, of the last attempt (0 if the session was not created) */
+  BOARD_UROS_REC_CREATE_MAX_GAP_US = 25, /* since boot: the longest time between two passes of board_loop_service() while a creation was running */
+  BOARD_UROS_REC_CREATE_STAGE_NOW = 26, /* the stage of the creation that is running now (the numbers of LAST_STAGE), 0 when none */
+  BOARD_UROS_REC_CREATE_US_MAX = 27,    /* since boot: the longest creation (session plus entities, failed or not), without the ping */
+  BOARD_UROS_REC_ATTEMPTS = 28,         /* creations started (the agent answered the ping) */
+  BOARD_UROS_REC_STAGES_CREATED = 29,   /* bit i: stage i (BOARD_UROS_STAGE_*) existed at the end of the last creation, before its teardown */
+  BOARD_UROS_REC_TEARDOWNS = 30,        /* teardowns of a creation that had at least one stage (a lost agent, a failed creation) */
   BOARD_UROS_REC_WORDS = 32
 } board_uros_rec_index_t;
 

@@ -588,6 +588,7 @@ static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 /* The confirmation by the drive of a stop: the first statusword after the first frame that is not "operation enabled" (quick stop active, switch on disabled, fault, ...). */
 static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
+    /* PROVISIONAL (pending the owner's decision on the H2 design question): the rule "a supervisor that is DISABLED with a first frame sent and no confirmation counts that as the drive's confirmation" (commit bc82a6e) exists because the Renode row "readback" of "Every Cause Of A Stop" failed in the Release and Release-Robot images with confirm_us 0 although the supervisor was DISABLED, after the fixes 497ef5d and f91706c. The root cause of those two failures was NOT found. The rule may record a confirmation that the drive never sent: read confirm_us as "the supervisor reached DISABLED after the first frame", and take the CAN log (first power-up item 52) as the evidence. */
     if (m->state == OAMR_MOTION_DISABLED && m->confirm_us == 0u && m->first_frame_us != 0u && in->now_us >= m->first_frame_us) {
         m->confirm_us = in->now_us; /* DISABLED is reached only by the drive's own statusword after the stop was sent: that is the confirmation */
     }

@@ -761,9 +761,9 @@ Dump Uros Logs
     END
 
 Uros Record Should Be
-    [Arguments]    ${field}    ${expected}
+    [Arguments]    ${field}    ${expected}    ${message}=
     ${value}=    Uros Record    ${field}
-    Should Be Equal As Integers    ${value}    ${expected}    board_uros_record.${field}
+    Should Be Equal As Integers    ${value}    ${expected}    board_uros_record.${field} ${message}
 
 Base Record
     [Documentation]    A word of the status record (the symbol board_base_record, BOARD_BASE_REC_* of board_base_status.h in lower case).
@@ -2678,6 +2678,84 @@ A Restarted Agent Is Reconnected
     ${after}=    Evaluate    [r for r in $status if r['t'] > $status[-1]['t'] - 3.0]
     ${gaps}=    Evaluate    [(a['seq'], b['seq']) for a, b in zip($after, $after[1:]) if (b['seq'] - a['seq']) & 0xFFFFFFFF not in (0, 1)]
     Should Be Empty    ${gaps}    gaps in the sequence after the reconnection: ${gaps}
+
+The Session Is Created In Parts With The Loop Serviced Between Them
+    [Documentation]    The creation of the session (finding H5 of the independent firmware audit, 18 Dec) in parts, each timed on the controller's own clock: the ping that finds the agent, the session, the entities
+    ...    (board_uros_record handshake_us, support_init_us, entities_us). It is one attempt without a failure, the stage word is back to 0, and the longest time between two passes of the main loop during the creation
+    ...    (create_max_gap_us) is inside the watchdog window. The entity timeout that the library was built with is the one the firmware says (the build checks it; the dump of the board numbers carries it).
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup    with_probe=${False}
+    Run To Main Loop
+    Uros Run    8.0
+    Uros Record Should Be    sessions    1
+    Uros Record Should Be    create_failures    0
+    Uros Record Should Be    attempts    1
+    Uros Record Should Be    create_stage_now    0
+    Uros Record Should Be    stages_created    511    all nine stages of the creation existed (session, node, two publishers, four subscriptions, executor)
+    Uros Record Should Be    teardowns    0    a creation that succeeded is not torn down
+    ${handshake}=    Uros Record    handshake_us
+    ${support}=    Uros Record    support_init_us
+    ${entities}=    Uros Record    entities_us
+    ${total}=    Uros Record    create_us_max
+    ${gap}=    Uros Record    create_max_gap_us
+    ${timeout_us}=    Evaluate    ${BOARD['microros_entity_creation_timeout_ms']} * 1000
+    Log To Console    micro-ROS creation: ping ${handshake} us, session ${support} us, entities ${entities} us (together ${total} us), longest time between two passes of the main loop ${gap} us, entity timeout ${timeout_us} us
+    Should Be True    ${handshake} > 0 and ${support} > 0 and ${entities} > 0    a part of the creation was not timed
+    Should Be Equal As Integers    ${{ ${support} + ${entities} }}    ${total}    the two parts are the whole creation
+    Should Be True    ${support} < ${timeout_us}    the session took longer than the entity timeout of the library
+    Should Be True    ${total} < 5000000    the creation took ${total} us
+    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation (the watchdog window is about 100 ms)
+
+A Delayed Creation Is Bounded By The Entity Timeout And The Loop Goes On
+    [Documentation]    The agent is stopped (SIGSTOP to its process group) while the client waits for it in the middle of the creation of the entities (a stage after the session). The wait for that one entity ends at the
+    ...    entity timeout of the library (1000 ms as the build says, not 200), the creation fails once and is counted, the main loop was serviced throughout (the tick goes on, the longest time between
+    ...    two passes stays inside the watchdog window, the supervisor is untouched), and a new agent is found and the session created.
+    [Tags]    uros
+    [Teardown]    Uros Test Teardown
+    Uros Test Setup    with_probe=${False}
+    Run To Main Loop
+    ${stage}=    Set Variable    ${0}
+    FOR    ${i}    IN RANGE    1500
+        Run For    0.01
+        Sleep    0.02
+        ${stage}=    Uros Record    create_stage_now
+        ${sessions}=    Uros Record    sessions
+        Exit For Loop If    ${stage} in (3, 4, 5, 6, 7, 12) or ${sessions} > 0
+    END
+    Should Be True    ${stage} in (3, 4, 5, 6, 7, 12)    the client was never seen waiting for the agent inside the creation of an entity (stage ${stage}, sessions ${sessions})
+    Send Signal To Process    SIGSTOP    agent    group=${True}
+    ${tick_before}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
+    Uros Run    4.0
+    ${failures}=    Uros Record    create_failures
+    ${last_stage}=    Uros Record    last_stage
+    ${total}=    Uros Record    create_us_max
+    ${gap}=    Uros Record    create_max_gap_us
+    ${timeout_us}=    Evaluate    ${BOARD['microros_entity_creation_timeout_ms']} * 1000
+    Log To Console    micro-ROS delayed creation: stopped in stage ${stage}, failed in stage ${last_stage}, creation ${total} us (entity timeout ${timeout_us} us), longest time between two passes of the main loop ${gap} us
+    Should Be True    ${failures} >= 1    the creation did not fail with the agent stopped
+    # A partial creation: the stages before the one that failed existed, were torn down in the reverse order and nothing else was released (a finaliser called on an entity that was never created would count as a destroy error).
+    ${made}=    Evaluate    {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5, 7: 6, 12: 7}[${last_stage}]
+    ${created}=    Uros Record    stages_created
+    ${teardowns}=    Uros Record    teardowns
+    ${destroy_errors}=    Uros Record    destroy_errors
+    Log To Console    micro-ROS partial creation: failed in stage ${last_stage}, stages that existed 0x${{ '%X' % ${created} }}, teardowns ${teardowns}, destroy errors ${destroy_errors}
+    Should Be Equal As Integers    ${created}    ${{ (1 << ${made}) - 1 }}    the stages that existed when the creation failed in stage ${last_stage}
+    Should Be True    ${teardowns} >= 1    the stages that were created were not torn down
+    Uros Record Should Be    sessions    0
+    Uros Record Should Be    create_stage_now    0
+    Uros Record Should Be    state    1
+    Should Be True    ${total} >= ${timeout_us} * 0.9    the creation ended after ${total} us, before the entity timeout
+    Should Be True    ${total} <= ${timeout_us} + 3000000    the creation took ${total} us: more than one entity timeout and the stages before it
+    Should Be True    ${gap} < 90000    the main loop was not serviced for ${gap} us during the creation
+    ${tick_after}=    Read Word    ${BOARD['symbols']['uwTick']['address']}
+    Should Be True    ${tick_after} > ${tick_before} + 3000    the controller was reset or the loop stopped (uwTick ${tick_before} to ${tick_after})
+    Motion Record Should Be    sup_state    ${SUP_DISABLED}
+    Stop Uros Agent
+    Start Uros Agent    agent2
+    Uros Run    10.0
+    Uros Record Should Be    state    2
+    Uros Record Should Be    sessions    1
 
 The Link Load Is Measured
     [Documentation]    The bytes that the UART sent and received in ten seconds of virtual time with both topics at their rates and the three subscriptions fed (a heartbeat and /cmd_vel at 20 Hz, the enable counter at
