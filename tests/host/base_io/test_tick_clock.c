@@ -387,15 +387,17 @@ static void test_stopped_counter_small_steps_fails(void)
         ref += 1u;
         CHECK(oamr_tick_clock_update(&clock, (500u + (i + 1u) * 1000u) & 0xFFFFu, ref, &now) ==
               OAMR_TICK_OK);
+        CHECK(oamr_tick_clock_proven(&clock));
     }
     previous = now;
     /* TIM13 stops. The HAL tick advances 1 ms per call, so every single step has
-     * delta_fine 0 against an expected 1000 ticks: inside the 2 ms tolerance. */
+     * delta_fine 0 against an expected 1000 ticks: inside the 2 ms tolerance one by
+     * one, but the running difference leaves it at the third. */
     for (i = 0u; i < 200u; i++) {
         oamr_tick_status_t status;
 
         ref += 1u;
-        status = oamr_tick_clock_update(&clock, (500u + 101u * 1000u) & 0xFFFFu, ref, &now);
+        status = oamr_tick_clock_update(&clock, (500u + 100u * 1000u) & 0xFFFFu, ref, &now);
         if (status == OAMR_TICK_OK) {
             ok_after_stop++;
         } else if (failed_at == 0u) {
@@ -405,10 +407,10 @@ static void test_stopped_counter_small_steps_fails(void)
         CHECK(now >= previous);
         previous = now;
     }
-    /* The window is 10 x the tolerance, 20 ms: the 20th step completes it. */
-    CHECK(failed_at == 20u);
-    CHECK(ok_after_stop == 19u);
+    CHECK(failed_at == 3u);
+    CHECK(ok_after_stop == 2u);
     CHECK(oamr_tick_clock_failed(&clock));
+    CHECK(!oamr_tick_clock_proven(&clock));
     CHECK(!oamr_tick_status_ok(OAMR_TICK_FAILED));
     CHECK(oamr_tick_status_ok(OAMR_TICK_OK));
     CHECK(oamr_tick_status_ok(OAMR_TICK_STARTED));
@@ -484,9 +486,10 @@ static void test_stopped_counter_with_zero_or_one_ms_steps(void)
     }
     CHECK(steps_to_fail != 0u);
     CHECK(oamr_tick_clock_failed(&clock));
-    /* Lost as soon as the window of 20 reference ms is complete. */
-    CHECK(ref_ms_to_fail == 20u);
+    /* Lost as soon as 3 reference ms have gone by without the counter moving. */
+    CHECK(ref_ms_to_fail == 3u);
 }
+
 
 static void test_stopped_counter_with_larger_and_mixed_steps(void)
 {
@@ -496,54 +499,40 @@ static void test_stopped_counter_with_larger_and_mixed_steps(void)
     uint32_t ref = 5u;
     unsigned int i;
     unsigned int k;
-    unsigned int resynced = 0u;
-    unsigned int ok = 0u;
-    unsigned int failed = 0u;
+    unsigned int service;
 
-    for (k = 0u; k < sizeof step_set / sizeof step_set[0]; k++) {
-        unsigned int calls = 0u;
-        oamr_tick_status_t last = OAMR_TICK_OK;
+    for (service = 0u; service < 2u; service++) {
+        for (k = 0u; k < sizeof step_set / sizeof step_set[0]; k++) {
+            unsigned int calls = 0u;
+            unsigned int usable = 0u;
+            oamr_tick_status_t last = OAMR_TICK_OK;
 
-        CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
-        CHECK(oamr_tick_clock_update(&clock, 4321u, ref, &now) == OAMR_TICK_STARTED);
-        for (i = 0u; i < 1000u && last != OAMR_TICK_FAILED; i++) {
-            ref += step_set[k];
-            last = oamr_tick_clock_update(&clock, 4321u, ref, &now);
-            calls++;
-        }
-        /* Steps above the tolerance (3 ms and more) are RESYNCED, which is a failure
-         * for the caller each time; the 1 and 2 ms steps reach the window. */
-        if (step_set[k] <= TOL_MS) {
-            CHECK(last == OAMR_TICK_FAILED);
-            CHECK(oamr_tick_clock_failed(&clock));
-            CHECK(calls <= 20u);
-        } else {
-            CHECK(last != OAMR_TICK_OK);
-        }
-    }
-    /* A disagreeing 5 ms step (RESYNCED) alternating with a 1 ms step that the tolerance
-     * accepts must not keep a stopped counter alive: both count in the window. */
-    CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
-    CHECK(oamr_tick_clock_update(&clock, 4321u, ref, &now) == OAMR_TICK_STARTED);
-    for (i = 0u; i < 400u; i++) {
-        oamr_tick_status_t status;
-
-        ref += ((i % 2u) == 0u) ? 5u : 1u;
-        status = oamr_tick_clock_update(&clock, 4321u, ref, &now);
-        if (status == OAMR_TICK_RESYNCED) {
-            resynced++;
-        } else if (status == OAMR_TICK_OK) {
-            ok++;
-        } else if (status == OAMR_TICK_FAILED) {
-            failed++;
+            CHECK((service ? oamr_tick_clock_init_service : oamr_tick_clock_init)(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+            CHECK(oamr_tick_clock_update(&clock, 4321u, ref, &now) == OAMR_TICK_STARTED);
+            for (i = 0u; i < 1000u; i++) {
+                ref += step_set[k];
+                last = oamr_tick_clock_update(&clock, 4321u, ref, &now);
+                calls++;
+                if (oamr_tick_clock_usable(&clock, last)) {
+                    usable++;
+                }
+                if (last == OAMR_TICK_FAILED) {
+                    break;
+                }
+            }
+            if (step_set[k] <= TOL_MS) {
+                /* Within the tolerance one step at a time: caught by the running difference. */
+                CHECK(last == OAMR_TICK_FAILED);
+                CHECK(calls <= 3u);
+            } else {
+                /* A stopped counter over a longer gap is only explained by whole wraps (OK, but
+                 * nothing proven), or reported as a disagreement (RESYNCED). Never usable for
+                 * long: at most the steps while the start-up proof is fresh (80 ms). */
+                CHECK(usable <= 80u / step_set[k] + 1u);
+                CHECK(!oamr_tick_clock_proven(&clock));
+            }
         }
     }
-    /* Steps of 5, 1, 5, 1, 5, 1, 5 ms complete the 20 ms window: three OK steps, four
-     * RESYNCED, the last of them latches the failure. */
-    CHECK(ok == 3u);
-    CHECK(resynced == 4u);
-    CHECK(failed == 393u);
-    CHECK(oamr_tick_clock_failed(&clock));
 }
 
 static void test_wrong_rate_fails_and_small_errors_pass(void)
@@ -649,6 +638,229 @@ static void test_healthy_wrap_and_window_boundaries(void)
     CHECK(!oamr_tick_clock_failed(&clock));
 }
 
+static void test_constant_count_sampled_every_65_ms_proves_nothing(void)
+{
+    static const uint32_t gaps[] = {3u, 5u, 20u, 30u, 31u, 45u, 63u, 64u, 65u, 66u, 100u};
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    unsigned int g;
+    unsigned int i;
+
+    for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+        uint32_t ref = 9000u;
+        unsigned int usable = 0u;
+        unsigned int not_ok = 0u;
+
+        CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+        CHECK(oamr_tick_clock_update(&clock, 777u, ref, &now) == OAMR_TICK_STARTED);
+        /* The 16-bit counter never moves (a stopped TIM13). The reference runs. Inferred whole wraps
+         * make every step look consistent (status OK), none of them is proof. */
+        for (i = 0u; i < 10000u; i++) {
+            oamr_tick_status_t status;
+
+            ref += gaps[g];
+            status = oamr_tick_clock_update(&clock, 777u, ref, &now);
+            if (status != OAMR_TICK_OK) {
+                not_ok++;
+            }
+            if (oamr_tick_clock_usable(&clock, status)) {
+                usable++;
+            }
+        }
+        /* Usable only while the proof given at start-up is fresh: at most 80 ms of reference time. */
+        CHECK(usable <= 80u / gaps[g] + 1u);
+        CHECK(!oamr_tick_clock_proven(&clock));
+        CHECK(!oamr_tick_clock_failed(&clock));
+        /* Gaps of 64 to 66 ms (one whole wrap fits the tolerance) reconstruct as OK, the 65 ms case of the
+         * audit among them; the others disagree with a counter that did not move and are reported RESYNCED. */
+        CHECK(not_ok == ((gaps[g] >= 64u && gaps[g] <= 66u) ? 0u : 10000u));
+    }
+}
+
+static void test_running_counter_sampled_slowly_stays_usable(void)
+{
+    static const uint32_t gaps[] = {1u, 2u, 3u, 10u, 30u, 45u, 60u, 63u};
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    unsigned int g;
+    unsigned int i;
+
+    for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+        uint32_t ref = 123456u;
+        uint32_t fine = 4000u;
+        unsigned int bad = 0u;
+
+        CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+        CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
+        for (i = 0u; i < 5000u; i++) {
+            ref += gaps[g];
+            fine += gaps[g] * 1000u;
+            if (!oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now))) {
+                bad++;
+            }
+        }
+        CHECK(bad == 0u);
+        CHECK(!oamr_tick_clock_failed(&clock));
+    }
+}
+
+static void test_stall_longer_than_the_proof_age_recovers_after_one_window(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref = 500u;
+    uint32_t fine = 0u;
+    unsigned int i;
+    unsigned int steps_to_usable = 0u;
+
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 200u; i++) {
+        ref += 1u;
+        fine += 1000u;
+        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now)));
+    }
+    /* A healthy stall of 45 ms (the service budget): the proof is still fresh. */
+    ref += 45u;
+    fine += 45000u;
+    CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now)));
+    /* A healthy stall of 500 ms: the time is right (OK) but not proven, until a window of 1 ms
+     * steps completes, 20 ms later. */
+    ref += 500u;
+    fine += 500000u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    CHECK(!oamr_tick_clock_proven(&clock));
+    for (i = 0u; i < 100u && steps_to_usable == 0u; i++) {
+        ref += 1u;
+        fine += 1000u;
+        if (oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now))) {
+            steps_to_usable = i + 1u;
+        }
+    }
+    CHECK(steps_to_usable == 20u);
+    CHECK(!oamr_tick_clock_failed(&clock));
+}
+
+/* The freeze can start at any phase of the window; the bound is the same for all of them. */
+static void test_detection_bound_holds_for_every_phase(void)
+{
+    oamr_tick_clock_t clock;
+    unsigned int service;
+    unsigned int healthy_ms;
+    unsigned int pattern;
+
+    for (service = 0u; service < 2u; service++) {
+        for (pattern = 0u; pattern < 3u; pattern++) {
+            for (healthy_ms = 0u; healthy_ms < 70u; healthy_ms++) {
+                uint64_t now = 0u;
+                uint32_t ref = 7000u;
+                uint32_t fine = 100u;
+                uint32_t freeze_ref = 0u;
+                uint32_t last_usable_ref;
+                unsigned int i;
+
+                rng_state = 0x1234u + healthy_ms * 7u + pattern;
+                CHECK((service ? oamr_tick_clock_init_service : oamr_tick_clock_init)(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+                CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
+                last_usable_ref = ref;
+                for (i = 0u; i < 400u; i++) {
+                    uint32_t step;
+                    oamr_tick_status_t status;
+
+                    if (i < healthy_ms) {
+                        step = 1u;
+                    } else {
+                        step = pattern == 0u ? 1u : (pattern == 1u ? rng_next() % 2u : 1u + (rng_next() % 2u));
+                    }
+                    ref += step;
+                    if (i < healthy_ms) {
+                        fine += step * 1000u;
+                    } else if (i == healthy_ms) {
+                        freeze_ref = ref - step;
+                    }
+                    status = oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now);
+                    if (oamr_tick_clock_usable(&clock, status)) {
+                        last_usable_ref = ref;
+                    }
+                }
+                if (freeze_ref == 0u) {
+                    freeze_ref = ref;
+                }
+                /* At most 5 reference ms after the freeze (3 ms of lost progress plus a step and
+                 * the rounding of the start of the window), a fraction of the 20 ms window. */
+                CHECK((last_usable_ref - freeze_ref) <= 5u);
+                CHECK(oamr_tick_clock_failed(&clock));
+            }
+        }
+    }
+}
+
+static void test_jump_latch_in_service_mode(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint64_t before = 0u;
+    uint32_t ref = 1000u;
+    uint32_t fine = 5000u;
+    unsigned int i;
+
+    /* Service mode: a counter that jumps (here by 40 ms of ticks in 1 ms) is reported RESYNCED and then
+     * latched; a healthy counter afterwards does not clear it. */
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 50u; i++) {
+        ref += 1u;
+        fine += 1000u;
+        CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    }
+    ref += 1u;
+    fine += 40000u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_RESYNCED);
+    CHECK(oamr_tick_clock_failed(&clock));
+    before = now;
+    for (i = 0u; i < 1000u; i++) {
+        ref += 1u;
+        fine += 1000u;
+        CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_FAILED);
+        CHECK(now > before);
+        before = now;
+    }
+    /* A reference that goes backwards latches too. */
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    ref = 1000u;
+    CHECK(oamr_tick_clock_update(&clock, 0u, ref, &now) == OAMR_TICK_STARTED);
+    CHECK(oamr_tick_clock_update(&clock, 1000u, ref + 1u, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 2000u, ref, &now) == OAMR_TICK_BACKWARDS);
+    CHECK(oamr_tick_clock_failed(&clock));
+    CHECK(oamr_tick_clock_update(&clock, 3000u, ref + 1u, &now) == OAMR_TICK_FAILED);
+    /* Plain init keeps the earlier behaviour: reported, not latched. */
+    CHECK(oamr_tick_clock_init(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, 0u, ref, &now) == OAMR_TICK_STARTED);
+    CHECK(oamr_tick_clock_update(&clock, 1000u, ref + 1u, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_update(&clock, 41000u, ref + 2u, &now) == OAMR_TICK_RESYNCED);
+    CHECK(!oamr_tick_clock_failed(&clock));
+    CHECK(oamr_tick_clock_update(&clock, 42000u, ref + 3u, &now) == OAMR_TICK_OK);
+}
+
+/* The limit, stated as a test: a re-initialisation that leaves the counter consistent with the elapsed time
+ * (a phase-matched reset) is not a jump and cannot be detected. */
+static void test_a_phase_matched_reinitialisation_is_not_detectable(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref = 3000u;
+    unsigned int i;
+
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, 30000u, ref, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 100u; i++) {
+        ref += 1u;
+        /* The counter was restarted from 0 and happens to read what a running counter would. */
+        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, (30000u + (i + 1u) * 1000u) & 0xFFFFu, ref, &now)));
+    }
+    CHECK(!oamr_tick_clock_failed(&clock));
+}
+
 int main(void)
 {
     RUN(test_ticks_to_us);
@@ -673,5 +885,11 @@ int main(void)
     RUN(test_stopped_counter_with_larger_and_mixed_steps);
     RUN(test_wrong_rate_fails_and_small_errors_pass);
     RUN(test_healthy_wrap_and_window_boundaries);
+    RUN(test_constant_count_sampled_every_65_ms_proves_nothing);
+    RUN(test_running_counter_sampled_slowly_stays_usable);
+    RUN(test_stall_longer_than_the_proof_age_recovers_after_one_window);
+    RUN(test_detection_bound_holds_for_every_phase);
+    RUN(test_jump_latch_in_service_mode);
+    RUN(test_a_phase_matched_reinitialisation_is_not_detectable);
     return TEST_END();
 }

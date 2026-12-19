@@ -2,6 +2,8 @@
 #ifndef BOARD_LOOP_H
 #define BOARD_LOOP_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +26,24 @@ void board_loop_pass(void);
  * stops the Y32 stop, the supervisor or the watchdog refresh. Not for interrupts. Never calls board_uros_poll, so it can be called from inside it.
  */
 void board_loop_service(void);
+
+/*
+ * True if the clock check of the latest pass passed: the time of that pass may be used to
+ * decide something (board_clock_usable: a status of OK or STARTED AND the proof that the
+ * TIM13 counter is running). False before the first pass and after any pass in which the
+ * check failed, which includes the latched clock failure. Everything that acts on time,
+ * or that publishes something derived from it, and that is not already inside the
+ * "if (clock_ok)" block of board_loop_pass(), must stop when this is false: a poller
+ * added to the loop (the micro-ROS poll of a later phase, status or permit retries) is
+ * called from inside that block, or is guarded with
+ *
+ *     if (board_loop_time_valid()) { ...poll... }
+ *
+ * so that a failed clock stops it together with the drive, BMS, base and lift polling and
+ * the watchdog refresh. The result is that of the last pass and is not updated from an
+ * interrupt.
+ */
+bool board_loop_time_valid(void);
 
 #ifdef __cplusplus
 }

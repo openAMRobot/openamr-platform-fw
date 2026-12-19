@@ -51,7 +51,7 @@
 
 #include "stm32h7xx.h"
 #include <math.h>
-#include "oamr/early_wait.h"
+#include <stddef.h>
 #include "oamr_early_boot.h"
 
 #if !defined  (HSE_VALUE)
@@ -450,108 +450,67 @@ void SystemCoreClockUpdate (void)
 #endif /* DUAL_CORE && CORE_CM4 */
 }
 
-/* The PWR_CSR1.ACTVOSRDY wait, bounded (independent firmware audit, 18 Dec, H4). This
- * runs from Reset_Handler before .data and .bss are initialised, SysTick, GPIO and the
- * IWDG: no global or static data and no call except these two functions. If the flag
- * does not come within OAMR_EARLY_PWR_READY_MAX_POLLS reads the core resets itself and
- * the clock tree is never touched on an unconfirmed supply. */
-static uint32_t oamr_read_pwr_csr1(void)
-{
-  return PWR->CSR1;
-}
-
-static void oamr_wait_actvosrdy_or_reset(void)
-{
-  if (!oamr_early_wait_flag(oamr_read_pwr_csr1, PWR_CSR1_ACTVOSRDY, OAMR_EARLY_PWR_READY_MAX_POLLS))
-  {
-    NVIC_SystemReset();
-  }
-}
-
-#define OAMR_WAIT_ACTVOSRDY_OR_RESET() oamr_wait_actvosrdy_or_reset()
-
 /**
-  * @brief  Exit Run* mode and Configure the system Power Supply
+  * @brief  Exit Run* mode: select the LDO supply and wait, bounded, for the voltage level flag.
   *
-  * @note   This function exits the Run* mode and configures the system power supply
-  *         according to the definition to be used at compilation preprocessing level.
-  *         The application shall set one of the following configuration option:
-  *           - PWR_LDO_SUPPLY
-  *           - PWR_DIRECT_SMPS_SUPPLY
-  *           - PWR_EXTERNAL_SOURCE_SUPPLY
-  *           - PWR_SMPS_1V8_SUPPLIES_LDO
-  *           - PWR_SMPS_2V5_SUPPLIES_LDO
-  *           - PWR_SMPS_1V8_SUPPLIES_EXT_AND_LDO
-  *           - PWR_SMPS_2V5_SUPPLIES_EXT_AND_LDO
-  *           - PWR_SMPS_1V8_SUPPLIES_EXT
-  *           - PWR_SMPS_2V5_SUPPLIES_EXT
+  * Independent firmware audit, 18 Dec (finding H4) and 19 Dec spot-check. RM0468 section 6.4.1 allows no
+  * RAM write in Run* mode until PWR_CSR1.ACTVOSRDY is set, and this function runs from Reset_Handler
+  * before .data, .bss, SysTick, any GPIO and the IWDG. It is therefore a naked function written in
+  * assembly: no prologue, no push of LR, no stack frame and no spilled local in ANY build (a C version
+  * is only stackless where the optimiser inlines every callee, which -O0 does not do). It only reads
+  * flash literals and accesses PWR_CR3, PWR_CSR1 and SCB_AIRCR. tools/ci/check_early_boot.py
+  * disassembles every linked image (Debug and Release) and fails on any store that is not to one of
+  * those registers, on a push and on a call.
   *
-  * @note   The function modifies the PWR->CR3 register to enable or disable specific
-  *         power supply modes and waits until the voltage level flag is set, indicating
-  *         that the power supply configuration is stable.
+  *   PWR_CR3.LDOEN = 1 (the project's supply is the LDO; no SMPS on this device)
+  *   read PWR_CSR1 at most OAMR_EARLY_PWR_READY_MAX_READS times, until ACTVOSRDY (bit 13) is set
+  *   ready: return. Not ready: SCB_AIRCR = VECTKEY | SYSRESETREQ and wait for the reset.
   *
-  * @param  None
-  * @retval None
+  * The clocks are never touched on a timeout: the reset happens before SystemInit. SYSRESETREQ is not a
+  * power-on reset (RM0468 section 6.8.4): it cannot repair an invalid supply selection or wiring, so a
+  * permanent supply fault needs supervised power-cycle handling outside this firmware; the loop only
+  * recovers a transient. The count is a count bound, not a deadline: see oamr_early_boot.h.
   */
-void ExitRun0Mode(void)
+#if defined(SMPS)
+#error "ExitRun0Mode: the stackless early path is written for the LDO supply of a device without SMPS"
+#endif
+#if !defined(USE_PWR_LDO_SUPPLY)
+#error "ExitRun0Mode: the stackless early path is written for USE_PWR_LDO_SUPPLY"
+#endif
+
+#define OAMR_ASM_STR_(x) #x
+#define OAMR_ASM_STR(x) OAMR_ASM_STR_(x)
+
+_Static_assert(PWR_BASE == 0x58024800UL, "PWR base used in the early assembly");
+_Static_assert(offsetof(PWR_TypeDef, CR3) == 0x0CUL, "PWR_CR3 offset used in the early assembly");
+_Static_assert(offsetof(PWR_TypeDef, CSR1) == 0x04UL, "PWR_CSR1 offset used in the early assembly");
+_Static_assert(PWR_CR3_LDOEN == 0x2UL, "LDOEN bit used in the early assembly");
+_Static_assert(PWR_CSR1_ACTVOSRDY == 0x2000UL, "ACTVOSRDY bit used in the early assembly");
+_Static_assert(SCB_BASE + offsetof(SCB_Type, AIRCR) == 0xE000ED0CUL, "SCB_AIRCR address used in the early assembly");
+_Static_assert(((0x5FAUL << SCB_AIRCR_VECTKEY_Pos) | SCB_AIRCR_SYSRESETREQ_Msk) == 0x05FA0004UL,
+               "AIRCR value used in the early assembly");
+
+__attribute__((naked)) void ExitRun0Mode(void)
 {
-#if defined(USE_PWR_LDO_SUPPLY)
-  #if defined(SMPS)
-    /* Exit Run* mode by disabling SMPS and enabling LDO */
-    PWR->CR3 = (PWR->CR3 & ~PWR_CR3_SMPSEN) | PWR_CR3_LDOEN;
-  #else
-    /* Enable LDO mode */
-    PWR->CR3 |= PWR_CR3_LDOEN;
-  #endif /* SMPS */
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_EXTERNAL_SOURCE_SUPPLY)
-  #if defined(SMPS)
-    /* Exit Run* mode */
-    PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_SMPSEN | PWR_CR3_LDOEN)) | PWR_CR3_BYPASS;
-  #else
-    PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_BYPASS;
-  #endif /* SMPS */
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_DIRECT_SMPS_SUPPLY) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 &= ~(PWR_CR3_LDOEN);
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_1V8_SUPPLIES_LDO) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 |= PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_2V5_SUPPLIES_LDO) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 |= PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_1V8_SUPPLIES_EXT_AND_LDO) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 |= PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_2V5_SUPPLIES_EXT_AND_LDO) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 |= PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_LDOEN;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_1V8_SUPPLIES_EXT) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_SMPSLEVEL_0 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_BYPASS;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#elif defined(USE_PWR_SMPS_2V5_SUPPLIES_EXT) && defined(SMPS)
-  /* Exit Run* mode */
-  PWR->CR3 = (PWR->CR3 & ~(PWR_CR3_LDOEN)) | PWR_CR3_SMPSLEVEL_1 | PWR_CR3_SMPSEXTHP | PWR_CR3_SMPSEN | PWR_CR3_BYPASS;
-  /* Wait till voltage level flag is set */
-  OAMR_WAIT_ACTVOSRDY_OR_RESET();
-#else
-  /* No system power supply configuration is selected at exit Run* mode */
-#endif /* USE_PWR_LDO_SUPPLY */
+  __asm__(
+    "    ldr   r2, =0x58024800\n"            /* PWR */
+    "    ldr   r3, [r2, #12]\n"              /* PWR_CR3 */
+    "    orr   r3, r3, #2\n"                 /* LDOEN */
+    "    str   r3, [r2, #12]\n"
+    "    ldr   r3, =" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS) "\n"
+    "1:  ldr   r1, [r2, #4]\n"               /* PWR_CSR1 */
+    "    tst   r1, #0x2000\n"                /* ACTVOSRDY */
+    "    bne   2f\n"
+    "    subs  r3, r3, #1\n"
+    "    bne   1b\n"
+    "    ldr   r1, =0xE000ED0C\n"            /* SCB_AIRCR */
+    "    ldr   r2, =0x05FA0004\n"            /* VECTKEY | SYSRESETREQ */
+    "    str   r2, [r1]\n"
+    "    dsb\n"
+    "3:  b     3b\n"
+    "2:  bx    lr\n"
+    "    .ltorg\n"
+  );
 }
 
 /**

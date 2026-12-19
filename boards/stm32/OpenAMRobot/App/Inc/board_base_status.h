@@ -45,6 +45,8 @@ typedef enum {
   BOARD_BASE_REC_AUX_PENDING = 20,
   BOARD_BASE_REC_STATUS_OVERWRITTEN = 21, /* messages replaced by a newer one before the adapter published them */
   BOARD_BASE_REC_AUX_OVERWRITTEN = 22,
+  BOARD_BASE_REC_STATUS_DROPPED = 23,   /* pending messages dropped because the clock of the loop could not be trusted (board_base_status_drop_pending) */
+  BOARD_BASE_REC_AUX_DROPPED = 24,
   BOARD_BASE_REC_WORDS = 32
 } board_base_rec_index_t;
 
@@ -62,6 +64,8 @@ const oamr_base_status_t *board_base_status_msg(void);
 const oamr_base_aux_t *board_base_aux_msg(void);
 bool board_base_status_pending(void);
 bool board_base_aux_pending(void);
+/* The clock cannot be trusted: a pending message was built before and is not published later (the next one is built from a time that is usable again). Counted. */
+void board_base_status_drop_pending(void);
 /* The adapter published the pending message. */
 void board_base_status_published(void);
 void board_base_aux_published(void);

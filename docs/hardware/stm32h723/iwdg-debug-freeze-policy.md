@@ -1,8 +1,8 @@
 # The independent watchdog while a debugger halts the core
 
-Independent firmware audit, 18 Dec, additional item to finding H1 and the watchdog items of the first power-up checklist (7, 53). **A recorded policy and the options for a decision by Evans; nothing here changes the firmware.**
+Independent firmware audit, 18 Dec, additional item to finding H1 and the watchdog items of the first power-up checklist (7, 53). **The policy and the options. Option B (the freeze only in the Debug build; the Release build clears the bit) is the one that the audit of 19 Dec spot-check selected and that the board port implements (#96, 1e52671, `board_watchdog_configure_debug_halt()`); Evans confirms it. The text of "What the firmware did until 19 Dec" below is the situation before that change and is kept as the reason for it.**
 
-## What the firmware does today
+## What the firmware did until 19 Dec (option A)
 
 - `board_watchdog_freeze_in_debug()` (`App/Src/board_watchdog.c`) sets `DBGMCU_APB4FZ1.IWDG1` (bit 18, RM0468 Rev 3, quoted in [h723-phase1-baseline](../../architecture/h723-phase1-baseline.md)) before the watchdog is started. It is called from `main.c` in **every build, the release image included**; the order (HAL init, freeze, start) is checked by the host test of the generated init (`test_ioc_contract`).
 - The run period is 100 ms nominal (95.2 ms at the fastest LSI), the boot period 500 ms; the main-loop stall budget is 45 ms (`OAMR_IWDG_*`, the baseline document).
@@ -18,8 +18,8 @@ Independent firmware audit, 18 Dec, additional item to finding H1 and the watchd
 
 | Option | What it does | For | Against |
 |---|---|---|---|
-| A (today) | freeze in every build | debugging a release image is possible; no surprise resets on the bench | a halted robot with an attached probe is not reset; the field image carries a bench convenience |
-| B | freeze only in the Debug build (a compile-time choice) | a release image resets about 100 ms after any halt: fail-safe in the field | a debugger session on a release image is not practical; the behaviour of Debug and Release differs (what is qualified is not what is debugged) |
+| A (until 19 Dec) | freeze in every build | debugging a release image is possible; no surprise resets on the bench | a halted robot with an attached probe is not reset; the field image carries a bench convenience |
+| **B (selected, implemented)** | freeze only in the Debug build (a compile-time choice) | a release image resets about 100 ms after any halt: fail-safe in the field | a debugger session on a release image is not practical; the behaviour of Debug and Release differs (what is qualified is not what is debugged) |
 | C | freeze only while the supervisor is DISABLED and the drive is not enabled (the loop sets and clears the bit with the state) | a halt while moving resets the board; a halt on the bench with the drive off does not | the bit is written from the loop (the DBGMCU clock, a new path that must itself be safe); a halt in the instant between enable and the bit being cleared |
 | D | freeze selected by a value that the debugger writes (a word in the `.noinit` section) before halting | explicit: the default is fail-safe, a session asks for the freeze | the value must survive the reset it is meant to avoid; one more thing to remember on the bench |
 

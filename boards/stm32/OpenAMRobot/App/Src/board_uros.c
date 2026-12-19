@@ -577,6 +577,13 @@ static void lose_agent(void)
   aux_retry = false;
 }
 
+void board_uros_clock_lost(void)
+{
+  status_retry = false;
+  aux_retry = false;
+  board_base_status_drop_pending();
+}
+
 void board_uros_init(void)
 {
   board_uros_record[BOARD_UROS_REC_MAGIC] = BOARD_UROS_RECORD_MAGIC;
@@ -670,6 +677,11 @@ void board_uros_init(void)
 
 void board_uros_poll(void)
 {
+}
+
+void board_uros_clock_lost(void)
+{
+  board_base_status_drop_pending(); /* nothing is published, but a message built before the loss is not left pending either */
 }
 
 #endif

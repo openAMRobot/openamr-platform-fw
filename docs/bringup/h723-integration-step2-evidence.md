@@ -91,3 +91,18 @@ because a count cannot qualify the timing of the targets. No control deadline is
 - **Rows that cannot confirm.** The Renode row `drive_fault` now expects the confirmation to stay 0 with a block (the drive was already in a fault): the old "+0 us" of that row was exactly the false confirmation.
 - **Not proved.** Nothing ran in Renode before the CI. The resolution is one main-loop pass for the transmission and the interrupt for the statusword; the real drive's behaviour after a quick stop (605Ah: quick stop active, or straight to switch on disabled?) is open, and a drive that goes straight to switch on disabled after the quick stop leaves the first milestone unconfirmed (independent state) by design.
 
+### D. The merge of the new #96 fixes (feat/h723-base-port at 083b195)
+
+One merge commit, both sides kept: H4 stackless early wait (7fac0c6, 82542a2), H1 proof of the counter separate from the reconstruction of time (79b94b3), IWDG option B (1e52671) and the docs (083b195). The new workflow `firmware-renode.yml` (Renode early boot Debug and Release, the negative control, the stdio smoke) comes along and runs next to the Renode workflow of this branch.
+
+| File | Resolution |
+|---|---|
+| boards/stm32/OpenAMRobot/App/Inc/board_loop.h | both declarations: `board_loop_service()` (this branch) and `board_loop_time_valid()` (#96) |
+| boards/stm32/OpenAMRobot/Config/oamr_board_config.h | the clock-proof block of #96; the old sense and precharge asserts that this branch had already dropped are not brought back |
+| tests/host/base_io/test_board_loop_clock.c | the file of #96 (its tests of the proof, the cadence and the time guard) with the stand-ins of this branch's loop (drive path, BMS, status, micro-ROS) and the new absence checks below |
+| docs/bringup/h723-cubemx-checklist.md | the rows of #96 for `system_stm32h7xx.c` (naked assembly) and the `STM32_Drivers` include; the duplicate row is not repeated |
+| docs/bringup/h723-phase1-bench-checklist.md | stays deleted here; its new text of items 17 to 21 is items 55 to 59 of [the first power-up checklist](h723-first-power-up-checklist.md), item 7 is option B |
+| `early_wait.h`, `test_early_wait.c` | deleted by #96 (the early wait is assembly now) |
+
+**What was added so that the merged loop follows the new clock API.** (1) `board_loop_pass()` polls the micro-ROS client only when `board_loop_time_valid()` is true (a usable clock: a good status AND a fresh proof that TIM13 runs); on every other pass it calls `board_uros_clock_lost()`, which drops the retry of a message that was built before and the status and aux messages that were waiting (`board_base_status_drop_pending()`, counted in the base record words 23 and 24), so that nothing derived from a lost time is published when the clock is usable again. Before, the loop polled the client on a failed clock. (2) `test_board_loop_clock`: after the failure the drive, BMS and status polls and the client poll are NOT called (the counts do not move over 100,000 passes) and `board_uros_clock_lost()` is called on every pass; a healthy loop calls them all on every pass. The test counted the calls of the client but never checked their absence. (3) The freshness users run inside `if (clock_ok)` of the loop (BMS, drive path, status), as before; the receive stamps and the stamps of the transmit tracker are read from `board_clock_now_us()` and are consumed only by those polls. A loop that is slower than the proof's cadence (a pass longer than 63 ms, or no completed proof window for 80 ms) stops refreshing the watchdog: the micro-ROS creation measured 5 to 22 ms between two loop passes, inside that. (4) The lift permit is not in this branch: the same guard (`board_loop_time_valid()`) is the one its retries use in #99.
+

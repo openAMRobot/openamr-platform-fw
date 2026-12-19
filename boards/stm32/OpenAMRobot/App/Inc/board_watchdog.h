@@ -28,15 +28,20 @@ extern "C" {
  * OAMR_IWDG_UPDATE_WAIT_MAX_MS; on a timeout the call returns false and does not
  * refresh, so the board resets at the end of the period that is running.
  *
- * board_watchdog_freeze_in_debug() sets DBGMCU_APB4FZ1.IWDG1 so the counter
- * stops while a debugger halts the core. Call it before the start.
+ * board_watchdog_configure_debug_halt() sets the debug-halt policy of the counter
+ * (independent firmware audit, 19 Dec spot-check, option B): in a Debug build it sets
+ * DBGMCU_APB4FZ1.IWDG1 so that the counter stops while a debugger halts the core; in a
+ * Release build it explicitly clears that bit (__HAL_DBGMCU_UnFreeze_IWDG1), so that a
+ * halted core is reset by the watchdog like a hung one. DBGMCU_APB4FZ1 is not reset by a
+ * system reset, which is why the Release build clears it and does not just leave it.
+ * Call it before the start.
  *
  * board_watchdog_refresh() reloads the counter and may be called from thread
  * mode only, and only in the RUN period. Called from an interrupt or during
  * init it does nothing, returns false and counts a violation, so no interrupt
  * or init code can keep a stalled board alive.
  */
-void board_watchdog_freeze_in_debug(void);
+void board_watchdog_configure_debug_halt(void);
 bool board_watchdog_start_boot(void);
 bool board_watchdog_switch_to_run(void);
 bool board_watchdog_is_started(void);

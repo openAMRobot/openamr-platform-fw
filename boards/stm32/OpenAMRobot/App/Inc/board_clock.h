@@ -31,6 +31,18 @@ oamr_tick_status_t board_clock_now_us(uint64_t *now_us);
 uint32_t board_clock_epoch(void);
 bool board_clock_failed(void);
 
+/*
+ * The one test for "this time may be used to decide something": the status that
+ * board_clock_now_us() returned is OK or STARTED AND the fine counter has been proven to
+ * be running recently (oamr_tick_clock_usable). Time is reconstructed from the HAL tick, so
+ * a status of OK alone does not show that TIM13 runs: a counter that is stopped, or sampled
+ * only every 65 ms (a whole wrap), looks consistent. Anything that acts on time, in the loop
+ * or in an interrupt, uses this and not oamr_tick_status_ok() alone. The counter must be
+ * sampled at least every 30 ms (half its 65.5 ms range less the tolerance) for the proof to
+ * accumulate, and a proof refreshes every 20 ms of such sampling and goes stale after 80 ms.
+ */
+bool board_clock_usable(oamr_tick_status_t status);
+
 #ifdef __cplusplus
 }
 #endif

@@ -167,11 +167,10 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
 # The vendor system_stm32h7xx.c is built in the STM32_Drivers object library. Its ExitRun0Mode()
-# (called from Reset_Handler before .data and .bss are initialised) uses the bounded early wait
-# and the early-boot numbers, so it needs these two include directories.
+# (naked assembly, called from Reset_Handler before .data and .bss are initialised) takes its read
+# count from Config/oamr_early_boot.h, so the library needs the Config include directory.
 target_include_directories(STM32_Drivers PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Config
-    ${OAMR_REPO_ROOT}/firmware/safety_io/include
 )
 
 # Add sources to executable

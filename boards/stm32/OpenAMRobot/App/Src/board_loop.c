@@ -19,6 +19,7 @@ static oamr_loop_gate_t gate;
 static uint64_t last_sense_us;
 static bool sense_taken;
 static uint32_t last_epoch;
+static bool time_valid;
 
 void board_loop_init(void)
 {
@@ -35,13 +36,29 @@ void board_loop_init(void)
   board_uros_init();
   board_bms_init(); /* FDCAN2: the Daly BMS and FW-6 (step 2.3) */
   last_epoch = board_clock_epoch();
+  time_valid = false;
 }
 
-/* One pass of the loop with the micro-ROS client (board_uros.h) after it: the cycle of the loop gate, and its watchdog refresh as its last step, is complete before the client runs. */
+bool board_loop_time_valid(void)
+{
+  return time_valid;
+}
+
+/* One pass of the loop with the micro-ROS client (board_uros.h) after it: the cycle of the loop gate, and its watchdog refresh as its last step, is complete before the client runs.
+ * The client acts on time (the ping period, the retries, the stall of the publishes) and publishes what was derived from it: on a pass whose time cannot be trusted (a failed or not yet
+ * proven clock, board_loop_time_valid()) it is NOT polled, and it is told, so that a status message that was waiting is not published later (independent firmware audit, 19 Dec
+ * spot-check: the loop used to poll it on a failed clock). */
 void board_loop_pass(void)
 {
   board_loop_service();
-  board_uros_poll();
+  if (board_loop_time_valid())
+  {
+    board_uros_poll();
+  }
+  else
+  {
+    board_uros_clock_lost();
+  }
 }
 
 void board_loop_service(void)
@@ -56,7 +73,8 @@ void board_loop_service(void)
   board_debug_poll(); /* Debug build only: a forced stall happens before any check or refresh */
 
   status = board_clock_now_us(&now_us);
-  clock_ok = oamr_tick_status_ok(status);
+  clock_ok = board_clock_usable(status);
+  time_valid = clock_ok;
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_CLOCK, clock_ok);
 
   if (clock_ok)

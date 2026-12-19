@@ -93,23 +93,54 @@ never 0. Callers store the epoch with a timestamp and treat a different epoch as
 (the loop resets the debouncers when it changes). The consumer-side check in `firmware/common`
 is unchanged.
 
-**Clock health (independent firmware audit, 18 Dec, finding H1).** The per-step comparison alone
-does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
-ticks against 1000 expected, inside the 2 ms tolerance, and the clock would report OK for ever
-while the watchdog is fed. `oamr_tick_clock` therefore also adds every step to a window of 20
-reference ms (10 x the tolerance) and compares the totals when the window is complete: the fine
-ticks must equal the reference time x 1000 within one tolerance (the errors of the single steps
-cancel, so the tolerance does not grow with the window). A failed window latches
-`OAMR_TICK_FAILED`: the status stays failed until reset, the epoch changes once, the published time
-follows the HAL tick alone, and `board_loop_pass()` drops the debounced inputs and the A/M reading
-and does not refresh the watchdog (`oamr_tick_status_ok` is the one test for "time may be used").
-A step reported `RESYNCED` is added to the window with the fine ticks as read, so alternating
-disagreeing and agreeing steps does not hide a stopped counter; a reference that falls behind by a
-few ms and then catches up cancels in the window and is not a failure. The last watchdog refresh
-after a stop is at most 20 reference ms later, against a run period of 95 to 109 ms; the IWDG then
-resets the board. Covered by `test_tick_clock` (the unit) and `test_board_loop_clock`, which compiles
-the real `board_loop.c` against host stand-ins and asserts the refresh count. Not covered by any
-host test, and listed in the bench checklist: that TIM13 really stops, and the reset follows, on the board.
+**Clock health (independent firmware audit, 18 Dec, finding H1; 19 Dec spot-check).** The per-step
+comparison alone does not detect a stopped TIM13: with the HAL tick advancing 1 ms per call, every step has 0 fine
+ticks against 1000 expected, inside the 2 ms tolerance. `oamr_tick_clock` therefore keeps **time** and **proof**
+apart.
+
+*Time* is reconstructed from the HAL tick: a step in which the 16-bit counter wrapped whole times is still added
+(the tick says how many wraps), and its status is OK. That is exactly why it proves nothing: a counter that is stopped,
+or that is sampled every 65 ms (one whole wrap, 65.5 ms at 1 MHz), reads the same value twice and the reconstruction
+fills in the wrap. The first fix counted such inferred wraps as measured progress, and a constant count sampled every
+65 ms passed 10,000 of 10,000 updates.
+
+*Proof* is gathered only from steps in which the raw modular delta is itself within the tolerance of the elapsed
+reference time, with no whole wrap inferred. A running counter does that for any gap up to the range less the
+tolerance (63 ms); a stopped one does it only for a gap within the tolerance, where its missing progress shows at once.
+Those steps feed a window; the running difference (fine ticks minus reference time times 1000) is checked at every
+step and must stay within one tolerance (the errors of single steps cancel, so the tolerance does not grow with the
+window). A stopped counter leaves it within 3 reference ms **whatever the phase of the window** (the first version
+compared the totals only when a 20 ms window was complete and could take 21 ms: the freeze fell in the middle of a window
+and the shortfall equalled the tolerance); the test starts the freeze at every phase from 0 to 44 ms with three step
+patterns. A step that inferred a wrap, or that reported RESYNCED or BACKWARDS, breaks continuity and starts the window
+again. A window of 20 ms of proven time refreshes the proof. The proof is **fresh** while the last refresh is at most
+80 ms old (4 windows, below the 95 ms shortest run period, asserted in `oamr_board_config.h`).
+
+The loop acts on time only when the status is OK **and** the proof is fresh (`board_clock_usable`, the one test; the
+loop gate takes it as the clock check). A counter sampled so slowly that nothing is proven (a stopped counter at any
+gap above 2 ms, a loop slower than 63 ms) stops the refresh within 80 ms; a healthy counter at any gap up to 63 ms
+keeps it, with a refresh of the proof every window; a healthy stall of 45 ms (the service budget) keeps it, and a longer
+healthy stall withholds the refresh until one window of ordinary passes has completed (20 ms later).
+
+*Jumps.* Service mode (`oamr_tick_clock_init_service`, used by `board_clock_init`) latches the first unexpected
+jump: a step in which the counter and the HAL tick disagree by more than the tolerance (RESYNCED; a counter that jumps, a
+tick that is held off for 3 ms) or a reference that goes backwards. There is no deliberate re-baseline in service, so
+nothing is lost by latching, and the reset that follows is the safe answer to a clock that cannot be trusted. This does
+**not** promise to detect every re-initialisation of TIM13: one that lands on a value consistent with the elapsed time
+(a phase-matched reset) cannot be told from a running counter, and a unit test says so. A latched failure keeps
+every status FAILED until reset, the epoch changes once, the time follows the HAL tick alone, `board_loop_pass()` drops the debounced inputs
+and the A/M reading and does not refresh the watchdog.
+
+*Other pollers.* `board_loop_time_valid()` returns the clock check of the latest pass. A poller that is not inside the
+`if (clock_ok)` block of `board_loop_pass()` must be guarded with it. In particular the micro-ROS poll of a later phase
+(`board_uros_poll()` exists only on the branch that adds it; there it is called from `board_loop_pass()` on a failed
+clock, although drive, BMS, base and lift polling and the refresh stop): after merging, move that call inside the
+`if (clock_ok)` block, or wrap it in `if (board_loop_time_valid())`, and do the same for any status or permit retry
+that must stop when the clock does. `test_the_time_guard_for_other_pollers` shows the pattern.
+
+Covered by `test_tick_clock` (the unit, 28 tests) and `test_board_loop_clock`, which compiles the real
+`board_loop.c` against host stand-ins. Not covered by any host test, and listed in the bench checklist: that TIM13 really stops,
+and the reset follows, on the board.
 
 **IWDG1: boot period and run period.** The counter runs from the LSI: 32 kHz typical, 29.4 to
 33.6 kHz over -40..125 C (DS13313 Rev 5 Table 38, page 117; start-up 80 us typical, 130 us maximum).
@@ -124,8 +155,11 @@ timeout can be lengthened without a prescaler change.
 
 The run worst case: the loop must refresh within 95.2 ms (fastest LSI), so the main-loop stall
 budget is 45 ms. It is raised only if the bench shows that micro-ROS or the serial link legitimately
-blocks the loop longer than that. The counter is frozen while a debugger halts the core
-(`DBGMCU_APB4FZ1.IWDG1`, bit 18, RM0468 page 3233, set before the start). The option bytes stay in
+blocks the loop longer than that. The counter is frozen while a debugger halts the core **in a Debug
+build only** (`DBGMCU_APB4FZ1.IWDG1`, bit 18, RM0468 page 3233, set before the start). A Release build
+clears the bit explicitly (`__HAL_DBGMCU_UnFreeze_IWDG1`; the register survives a system reset), so a halted
+core is reset like a hung one (independent firmware audit, 19 Dec spot-check, option B;
+`board_watchdog_configure_debug_halt()`; checked in the image by `tools/ci/check_iwdg_freeze.py`). The option bytes stay in
 software mode (`IWDG1_HW` = 0, the factory default): a bench item checks it.
 
 **The switch (RM0468 Rev 3 section 50.3.3 and IWDG_SR, section 50.4.4).** Start: write 0xCCCC (the
@@ -243,19 +277,39 @@ The first four are register writes with no waits (SysTick and flash setup). **Th
 function was not called): `Reset_Handler` calls `ExitRun0Mode` (system_stm32h7xx.c) first, before `.data`
 and `.bss` are initialised, which enables the LDO and waits for `PWR_CSR1.ACTVOSRDY`. The vendor loop had no
 limit, so a regulator that never reported ready hung the core before every safeguard in this document.
-The wait is now bounded (`oamr_early_wait_flag`, `OAMR_EARLY_PWR_READY_MAX_POLLS` reads, 640,001 at most,
-which is at least 10 ms at the 64 MHz reset clock and several times that in practice; the value is a
-design limit, TODO(Evans) in `oamr_early_boot.h`): when it runs out the core requests a system reset
-(`NVIC_SystemReset`) and does not go on to `SystemInit`, the data initialisation or any clock setting. The
-code uses no global or static data and no call but two small functions that the compiler inlines (the
-disassembly of the Release image shows only PWR_CR3, PWR_CSR1 and SCB_AIRCR accesses), so it is valid
-before the C runtime exists. A supply that never reports ready therefore gives a reset loop with one
-bounded wait per cycle; nothing but PWR_CR3 is written. Delayed and never-ready are covered by `test_early_wait`
-(host: the read count is exact at and around the bound), `test_ioc_contract` (no unbounded wait is left;
-the call is still first in `Reset_Handler`) and a Renode check on the real image with the PWR registers
-modelled as memory (`tests/renode/early_boot`: bounded resets, `main` never reached, no access to RCC or any
-other peripheral; ready at start, delayed ready and recovery after several resets reach `main`). The pin
-levels during these resets, and the real ready time, are bench items (bench checklist 18 and 19).
+
+*What is allowed there.* RM0468 (Rev 3) section 6.4.1 allows no RAM write in Run* mode until ACTVOSRDY is
+set. The first version of the bounded wait was C and was register-only in the Release image, but in the
+Debug image (-O0) the function called a helper that pushed LR, and the helper stored locals before its
+first read (independent firmware audit, 19 Dec spot-check). `ExitRun0Mode` is therefore now **naked
+assembly**: no prologue, no stack frame, only flash literals and the three registers PWR_CR3, PWR_CSR1 and
+SCB_AIRCR, in every build. `tools/ci/check_early_boot.py` disassembles every linked image (Debug and Release,
+in the STM32 workflow) and fails on a push or pop, a call, or a store that is not to PWR_CR3 or SCB_AIRCR
+through a flash-literal base, and checks that `Reset_Handler` stores nothing before it calls `ExitRun0Mode`
+and that the read-count literal is the one in `oamr_early_boot.h`; its unit tests include the Debug shape of the
+rejected version. The Renode check (`tests/renode/early_boot`, workflow `firmware-renode.yml`, Debug and Release,
+with a negative control that must fail on the image of the commit before this fix) leaves all RAM regions (ITCM,
+DTCM, AXI SRAM, SRAM1, SRAM2, SRAM4) unmapped until the regulator is ready, so that any RAM write before then
+fails the check. Setting SP and reading flash literals are fine and are all the path does.
+
+*What the bound is.* `OAMR_EARLY_PWR_READY_MAX_READS` = 643,000 reads of PWR_CSR1, and then a reset. It is a
+**count bound**, not a deadline. At the fastest HSI of the band quoted in DS13313 Table 36 (63.7 to 64.3 MHz;
+TODO(Evans) confirm and add the drift over temperature and supply) and at an impossible one cycle per
+iteration it is 10 ms, so the wait is **at least** 10 ms for any clock in the band; the real loop is five
+instructions with a read over the bus bridges and takes several cycles per iteration, so the real wait is
+several times longer, with no upper bound that anything depends on (no watchdog runs yet). 10 ms is a design
+limit, not a datasheet value, and DS13313 gives no maximum for the wait after the PWR_CR3 write (the 550 us of
+its Table 16 is the BOR0-release delay). The bench measures the time from the PWR_CR3 write to ACTVOSRDY and
+the cycles per iteration (bench checklist 18) and the limit is set from them with margin.
+
+*What a timeout does.* The core writes SCB_AIRCR (SYSRESETREQ) and never goes on to `SystemInit`, the data
+initialisation or any clock setting. SYSRESETREQ is **not a power-on reset** (RM0468 section 6.8.4): it cannot
+repair an invalid supply selection or wiring. A supply that never reports ready therefore gives a reset loop
+with one bounded wait per cycle and nothing but PWR_CR3 written, which recovers a transient only; a permanent
+supply fault needs supervised power-cycle handling outside this firmware, and the reset loop is acceptable only
+if the pins stay inactive through it (bench checklist 19). Covered in Renode: never-ready gives repeated resets,
+no `main`, no RAM write and no access to any peripheral but PWR; delayed-ready, ready-at-start and
+recovery-after-resets reach `main` with no RAM write before the flag.
 
 The second wait for the same flag, in `SystemClock_Config` (the `VOSRDY` loop in the table below, and the
 wait inside `HAL_PWREx_ConfigSupply`), is a different case: it runs after `HAL_Init` and after the

@@ -150,7 +150,7 @@ int main(void)
    * FDCAN init. Nothing refreshes it during init, so a hang anywhere below
    * resets the board; the outputs stay low through that reset. The switch to
    * the 100 ms run period is just before the main loop. */
-  board_watchdog_freeze_in_debug();
+  board_watchdog_configure_debug_halt();
   if (!board_watchdog_start_boot())
   {
     Error_Handler();
