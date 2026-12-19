@@ -72,3 +72,13 @@ The push of finding H2 (4f411e0) needed three follow-up fixes before the Renode 
 - **The watchdog while a debugger halts the core.** [iwdg-debug-freeze-policy](../hardware/stm32h723/iwdg-debug-freeze-policy.md): today's behaviour (frozen in every build), what it implies for a robot, and four options. Nothing is changed. TODO(Evans).
 - **First power-up items.** 42 (a halted-debugger reset, the freeze) and 43 (the creation record after the hour) are extended; 41 got the creation record in the H5 push.
 \n
+
+## Round 3 (independent firmware audit, 19 Dec spot-check)
+
+### A. The bus-load test: the velocity-frame rate and its gaps
+
+The test "The Bus Load Of The Whole Drive Path Is Counted" keeps **95 to 105 velocity frames per TWO FIRMWARE SECONDS at the default 20 ms period, on every image**; the floor of 90 for all images (the Phase 3 worker's change in #99, commit 944616f) is not taken.
+Renode's RCC model ignores FRACN, so on the 25 MHz image the timers run at 187.5 MHz while the firmware computed 191.999816 MHz: a firmware second lasts 1.024 virtual seconds (ratio 0.97656). The window is therefore 2 x that factor of virtual seconds (2.048 s on X3, 2.0 s
+elsewhere), computed from the board numbers as the BMS suite does (oamr_bms.robot, Time Scale Of The Model); the load is computed over the actual window. The 11 % load ceiling is kept. **New:** the gaps between the velocity frames (0x301) in the log of the master are checked against a control deadline,
+because a count cannot qualify the timing of the targets. No control deadline is agreed in the repository; the default is **two control periods (40 ms at 20 ms)**, a named TODO(Evans) in the test: one late tick is tolerated, two missed ones are not, and the drive's own communication-loss watchdog (2000h) is 200 to 300 ms. The longest gap is logged.
+

@@ -244,6 +244,16 @@ UART Kernel Clock Of The Model
     ${sysclk}=    Evaluate    ${BOARD['hse_hz']} // ${pll['divm']} * ${pll['divn']} // ${pll['divp']}
     RETURN    ${{ ${sysclk} // 4 }}
 
+Time Scale Of The Model
+    [Documentation]    Virtual seconds per second of the firmware's own clock. 1 for every image whose PLL has no fractional part. For the 25 MHz image Renode's RCC model ignores FRACN (see Clock Tolerance
+    ...    Percent): the timers run at the model's 187.5 MHz while the firmware computed its 1 MHz clock for 191.999816 MHz, so a firmware second lasts 191.999816 / 187.5 = 1.024 virtual seconds (its rate is
+    ...    0.97656 of the intended one). Same computation as the BMS suite (oamr_bms.robot, Time Scale Of The Model). A count of what the firmware does per firmware second is taken over a window of
+    ...    2 firmware seconds = 2 x this factor of virtual seconds.
+    ${pll}=    Set Variable    ${BOARD['pll1']}
+    IF    ${pll['fracn']} == 0    RETURN    ${1.0}
+    ${model_hz}=    Evaluate    ${BOARD['hse_hz']} / ${pll['divm']} * ${pll['divn']} / ${pll['divp']}
+    RETURN    ${{ ${BOARD['sysclk_actual_hz']} / ${model_hz} }}
+
 Clock Tolerance Percent
     [Documentation]    0 for an image whose PLL has no fractional part. Otherwise the smallest tolerance (percent) that
     ...    covers what the model leaves out: the model's SystemCoreClock is HSE / DIVM * DIVN / DIVP (fraction ignored), the
@@ -1635,6 +1645,13 @@ The Bus Load Of The Whole Drive Path Is Counted
     ...    with the worst-case stuffing (47 + 8n + floor((34 + 8n - 1) / 4), Davis et al., Real-Time Systems 35, 2007); the monitor's own count must equal the sum of the kinds.
     Boot To Configured
     Run For    0.5
+    # The window is TWO FIRMWARE SECONDS (independent firmware audit, 19 Dec spot-check): on the 25 MHz image Renode ignores FRACN, so that is 2.048 virtual seconds there and 2.0 everywhere else.
+    ${scale}=    Time Scale Of The Model
+    ${window}=    Evaluate    2.0 * ${scale}
+    # TODO(Evans): the agreed control deadline for the velocity frame. None is written down in the repository (the period of 20 ms is a setting, OAMR_CONTROL_PERIOD_MS; the drive's own communication-loss
+    # watchdog, object 2000h, is 200 to 300 ms). The default here is TWO control periods: one late tick is tolerated, two missed ones are not.
+    ${CONTROL_DEADLINE_MS}=    Evaluate    2 * ${BOARD['control_period_ms']}
+    Execute Command    zlac ClearMasterLog
     ${reads0}=    Zlac Value    SdoReads
     ${writes0}=    Zlac Value    SdoWrites
     ${recv0}=    Zlac Value    FramesReceived
@@ -1642,7 +1659,7 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${hb0}=    Zlac Value    HeartbeatsSent
     ${sent0}=    Zlac Value    FramesSent
     ${mon0}=    Monitor Number    can1mon FrameCount
-    Run For    2.0
+    Run For    ${window}
     ${reads}=    Zlac Value    SdoReads
     ${writes}=    Zlac Value    SdoWrites
     ${recv}=    Zlac Value    FramesReceived
@@ -1658,12 +1675,20 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${n_all}=    Evaluate    ${mon} - ${mon0}
     ${lo}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 111 + ${n_tpdo} * (111 * 2 + 63) / 3 + ${n_hb} * 55
     ${hi}=    Evaluate    (${n_read} * 2 + ${n_rpdo}) * 135 + ${n_tpdo} * (135 * 2 + 75) / 3 + ${n_hb} * 65
-    ${lo_pct}=    Evaluate    ${lo} / 2.0 / 500000 * 100
-    ${hi_pct}=    Evaluate    ${hi} / 2.0 / 500000 * 100
-    Log To Console    CAN1 in 2 s: ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
+    ${lo_pct}=    Evaluate    ${lo} / ${window} / 500000 * 100
+    ${hi_pct}=    Evaluate    ${hi} / ${window} / 500000 * 100
+    # The velocity frames in the log of the master: the gaps between them against the control deadline. The mean of a count cannot qualify the timing of the targets.
+    ${frames}=    Master Frames
+    ${stamps}=    Evaluate    [t for t, i, d in $frames if i == 0x301]
+    ${gaps_ms}=    Evaluate    [(b - a) / 1000.0 / ${scale} for a, b in zip($stamps, $stamps[1:])]
+    ${gap_max}=    Evaluate    max($gaps_ms + [0.0])
+    Log To Console    CAN1 in ${window} virtual s (2 firmware s): ${n_read} reads with answers, ${n_rpdo} velocity frames, ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be Equal As Integers    ${n_all}    ${{ ${n_read} * 2 + ${n_rpdo} + ${n_tpdo} + ${n_hb} + ${n_write} * 2 }}    the monitor's count is not the sum of the kinds
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
-    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two seconds at 20 ms: ${n_rpdo}
+    Should Be True    95 <= ${n_rpdo} <= 105    the velocity frames of two firmware seconds at 20 ms: ${n_rpdo} (window ${window} virtual s)
+    Should Be True    len($stamps) >= 90    the log of the master holds only ${{ len($stamps) }} velocity frames
+    Log To Console    velocity frames: ${{ len($stamps) }} in the log, the longest gap ${gap_max} firmware ms (control deadline ${CONTROL_DEADLINE_MS} ms)
+    Should Be True    ${gap_max} <= ${CONTROL_DEADLINE_MS}    two velocity frames were ${gap_max} firmware ms apart: the control deadline is ${CONTROL_DEADLINE_MS} ms
 
 The ZLAC Model Follows CiA 402 And The Velocity PDO
     [Documentation]    A check of the model itself (part B depends on it), with the firmware's own traffic going on: the controlword steps of CiA 402
