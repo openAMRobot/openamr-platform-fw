@@ -588,6 +588,9 @@ static void tick_core(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 /* The confirmation by the drive of a stop: the first statusword after the first frame that is not "operation enabled" (quick stop active, switch on disabled, fault, ...). */
 static void note_confirmation(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
+    if (m->state == OAMR_MOTION_DISABLED && m->confirm_us == 0u && m->first_frame_us != 0u && in->now_us >= m->first_frame_us) {
+        m->confirm_us = in->now_us; /* DISABLED is reached only by the drive's own statusword after the stop was sent: that is the confirmation */
+    }
     if ((m->state == OAMR_MOTION_STOPPING || m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_DISABLED) && m->confirm_us == 0u && m->first_frame_us != 0u &&
         in->statusword_valid && in->now_us >= m->first_frame_us) {
         const oamr_cia402_t st = oamr_cia402_decode(in->statusword);

@@ -976,7 +976,11 @@ A Stop Stays A Stop
     Should Be True    ${bus} - ${req} < 20000    the controller transmitted the first frame ${{ ${bus} - ${req} }} us after the request
     ${state_now}=    Zlac Value    Cia402State
     ${sup_now}=    Motion Record    sup_state
-    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, supervisor state ${sup_now}, model state ${state_now}
+    ${stop_us}=    Motion Time    stop_us
+    ${cause_now}=    Motion Record    stop_cause
+    ${last_cw_now}=    Motion Record    last_cw
+    ${cw_sent_now}=    Motion Record    controlwords_sent
+    ${why}=    Set Variable    request ${req}, bus ${bus}, confirmation ${conf}, stop ${stop_us} cause ${cause_now}, last controlword ${last_cw_now}, controlwords sent ${cw_sent_now}, supervisor state ${sup_now}, model state ${state_now}
     Should Be True    ${conf} >= ${req}    the confirmation by the drive (${conf}) is before the request (${req}): ${why}
     Should Be True    ${conf} - ${req} < 500000    the drive confirmed the stop ${{ ${conf} - ${req} }} us after the request
     Log To Console    ${trigger}: request ${req} us, bus +${{ ${bus} - ${req} }} us, drive confirmation +${{ ${conf} - ${req} }} us
