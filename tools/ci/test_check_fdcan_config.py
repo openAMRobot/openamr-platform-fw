@@ -11,7 +11,7 @@ class FdcanConfigTest(unittest.TestCase):
         self.ioc = IOC.read_text(encoding="utf-8")
 
     def test_board_ranges(self):
-        self.assertEqual(check(self.main, self.ioc), ([(0, 81, 1), (512, 610, 2), (1024, 1105, 3)], []))
+        self.assertEqual(check(self.main, self.ioc), ([(0, 97, 1), (512, 610, 2), (1024, 1105, 3)], []))
 
     def test_outside_message_ram(self):
         source = self.main.replace("hfdcan3.Init.MessageRAMOffset = 1024;", "hfdcan3.Init.MessageRAMOffset = 2540;")

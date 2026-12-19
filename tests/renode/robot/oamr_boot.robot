@@ -2313,8 +2313,8 @@ The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets
     Can Tx Record Should Be    refused_full    0
     Can Tx Record Should Be    errors    0
     Can Tx Record Should Be    unknown_completions    0
-    Can Tx Record Should Be    reserve_target    2
-    Can Tx Record Should Be    reserve_other    1
+    Can Tx Record Should Be    reserve_target    6    # OAMR_CAN1_TX_FIFO_ELEMENTS 8 less the 2 elements that targets may take (round 5)
+    Can Tx Record Should Be    reserve_other    3    # OAMR_CAN1_TX_STOP_FRAMES: the quick stop, the zero targets and the disable voltage (round 5)
     ${zero}=    Can Tx Record    sent_zero
     ${stop_zero}=    Can Tx Record    sent_stop_zero
     ${control}=    Can Tx Record    sent_control

@@ -335,7 +335,7 @@
 /* ---- CAN1 port ------------------------------------------------------------------------------------------------------ */
 
 /* Software queue between the receive interrupt and the loop, frames (a power of two). The hardware receive FIFO has 16
- * elements (.ioc FDCAN1.RxFifo0ElmtsNbr) and the transmit FIFO 4 (TxFifoQueueElmtsNbr, the bounded transmit depth). */
+ * elements (.ioc FDCAN1.RxFifo0ElmtsNbr) and the transmit FIFO 8 (TxFifoQueueElmtsNbr, the bounded transmit depth). */
 #define OAMR_CAN1_RX_QUEUE_DEPTH UINT32_C(16)
 /* The one hardware acceptance filter (FDCAN1.StdFiltersNbr = 1), a classic mask filter on the node number: every standard
  * identifier whose low 7 bits are the node (0x081 EMCY, 0x181 to 0x481 TPDOs, 0x581 SDO answer, 0x701 heartbeat). */
@@ -346,13 +346,19 @@ _Static_assert((OAMR_CAN1_RX_QUEUE_DEPTH & (OAMR_CAN1_RX_QUEUE_DEPTH - UINT32_C(
 _Static_assert(OAMR_ZLAC_HEARTBEAT_TIMEOUT_US == UINT32_C(300000), "three missed 100 ms heartbeats are 300 ms");
 _Static_assert(OAMR_ZLAC_NODE_ID == (OAMR_CAN1_FILTER_ID & OAMR_CAN1_FILTER_MASK), "the acceptance filter is the drive node");
 
-/* The transmit FIFO of FDCAN1 has 4 elements (FDCAN1.TxFifoQueueElmtsNbr, .ioc and main.c). Room is kept in it for the stop traffic (the controlword and the zero targets): a velocity target is accepted only while
- * more than OAMR_CAN1_TX_RESERVE_TARGET elements are free (at most 2 targets outstanding), any other frame (SDO, NMT) while more than OAMR_CAN1_TX_RESERVE_OTHER are free (finding H2 of the independent
- * firmware audit, 18 Dec). The last element is the stop's. */
-#define OAMR_CAN1_TX_FIFO_ELEMENTS UINT32_C(4)
-#define OAMR_CAN1_TX_RESERVE_TARGET UINT32_C(2)
-#define OAMR_CAN1_TX_RESERVE_OTHER UINT32_C(1)
-_Static_assert(OAMR_CAN1_TX_RESERVE_TARGET < OAMR_CAN1_TX_FIFO_ELEMENTS && OAMR_CAN1_TX_RESERVE_OTHER <= OAMR_CAN1_TX_RESERVE_TARGET && OAMR_CAN1_TX_RESERVE_OTHER >= UINT32_C(1),
-               "room for the stop traffic in the transmit FIFO");
+/* The transmit FIFO of FDCAN1 has 8 elements (FDCAN1.TxFifoQueueElmtsNbr, .ioc and main.c; it had 4 until round 5, when the audit showed that 4 cannot hold an escalating stop behind any routine traffic).
+ * Room is kept in it for the STOP traffic (independent firmware audit, 18 Dec finding H2, and the 19 Dec round-4 spot-check, "TX capacity"):
+ *   - a velocity target is accepted only while more than OAMR_CAN1_TX_RESERVE_TARGET elements are free (at most 2 targets outstanding),
+ *   - any other routine frame (SDO, NMT, the cyclic zero) while more than OAMR_CAN1_TX_RESERVE_OTHER elements are free (at most 5 outstanding),
+ *   - the last OAMR_CAN1_TX_STOP_FRAMES elements are the stop's. They are enough for every DISTINCT stop frame that can be outstanding at once: the quick-stop controlword, the zero targets of the
+ *     stop (a retry of them is coalesced into the one that waits) and the disable-voltage controlword (the supervisor does not queue a retry of a controlword whose previous request is still
+ *     queued). So the quick stop, its zero targets and the disable voltage of an escalation, and every retry of them, find an element whatever routine traffic was in the FIFO before.
+ * Admission is not latency: on a bus that is stuck nothing leaves the controller, whatever the capacity. */
+#define OAMR_CAN1_TX_FIFO_ELEMENTS UINT32_C(8)
+#define OAMR_CAN1_TX_STOP_FRAMES UINT32_C(3)
+#define OAMR_CAN1_TX_RESERVE_OTHER OAMR_CAN1_TX_STOP_FRAMES
+#define OAMR_CAN1_TX_RESERVE_TARGET (OAMR_CAN1_TX_FIFO_ELEMENTS - UINT32_C(2))
+_Static_assert(OAMR_CAN1_TX_RESERVE_TARGET < OAMR_CAN1_TX_FIFO_ELEMENTS && OAMR_CAN1_TX_RESERVE_OTHER <= OAMR_CAN1_TX_RESERVE_TARGET && OAMR_CAN1_TX_RESERVE_OTHER >= OAMR_CAN1_TX_STOP_FRAMES,
+               "room for the stop traffic in the transmit FIFO: every distinct stop frame has an element");
 
 #endif /* OAMR_DRIVE_CONFIG_H */
