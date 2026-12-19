@@ -18,6 +18,7 @@ add_library(oamr_lift STATIC
     ${REPO_ROOT}/firmware/safety/src/base_permit.c
     ${REPO_ROOT}/firmware/safety/src/motion_interlock.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_link.c
+    ${REPO_ROOT}/firmware/lift_link/src/lift_tx.c
     ${REPO_ROOT}/firmware/lift_link/src/lift_permit.c
     ${REPO_ROOT}/firmware/canopen/src/co_hb_consumer.c
     ${REPO_ROOT}/firmware/canopen/src/co_nmt_emcy.c
@@ -46,6 +47,7 @@ endfunction()
 oamr_add_lift_test(test_base_permit)
 oamr_add_lift_test(test_motion_interlock)
 oamr_add_lift_test(test_lift_link)
+oamr_add_lift_test(test_lift_tx)
 oamr_add_lift_test(test_lift_permit)
 oamr_add_lift_test(test_arm_status)
 

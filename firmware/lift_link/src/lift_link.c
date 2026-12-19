@@ -89,7 +89,7 @@ bool oamr_lift_link_init(oamr_lift_link_t *l, const oamr_lift_link_cfg_t *cfg, u
     if (!oamr_co_node_id_valid(cfg->node_id) || !oamr_co_node_id_valid(cfg->base_node_id) || cfg->node_id == cfg->base_node_id ||
         cfg->permit_cob_id < 0x081u || cfg->permit_cob_id > 0x57Fu || cfg->permit_period_us == 0u || cfg->hb_consumer_timeout_us == 0u ||
         cfg->hb_producer_period_us == 0u || cfg->status_timeout_us == 0u || cfg->nmt_retry_us == 0u || cfg->tpdo1_resync_frames == 0u ||
-        cfg->send == NULL) {
+        (cfg->send == NULL && cfg->send_class == NULL) || (cfg->send_class != NULL && cfg->tx_status == NULL)) {
         return false;
     }
     hb.node_id = cfg->node_id;
@@ -103,7 +103,7 @@ bool oamr_lift_link_init(oamr_lift_link_t *l, const oamr_lift_link_cfg_t *cfg, u
     return true;
 }
 
-static bool send_frame(oamr_lift_link_t *l, uint32_t id, const uint8_t *data, uint8_t dlc)
+static bool send_frame(oamr_lift_link_t *l, uint32_t id, const uint8_t *data, uint8_t dlc, oamr_lift_tx_class_t cls, uint32_t token)
 {
     oamr_co_frame_t f;
 
@@ -111,6 +111,9 @@ static bool send_frame(oamr_lift_link_t *l, uint32_t id, const uint8_t *data, ui
     f.id = id;
     f.dlc = dlc;
     memcpy(f.data, data, dlc);
+    if (l->cfg.send_class != NULL) {
+        return l->cfg.send_class(l->cfg.send_ctx, &f, cls, token);
+    }
     return l->cfg.send(l->cfg.send_ctx, &f);
 }
 
@@ -248,20 +251,28 @@ static void send_permit(oamr_lift_link_t *l, uint64_t now_us, bool withdraw)
     uint16_t next = (uint16_t)(l->seq + 1u);
     bool flag = withdraw ? false : l->flag;
     uint8_t reason = withdraw ? l->deny_reason : l->reason;
+    uint32_t token = l->tx_token + 1u;
 
     if (!flag && reason == (uint8_t)OAMR_LIFT_REASON_NONE) {
         reason = (uint8_t)OAMR_LIFT_REASON_UNKNOWN;
     }
     oamr_lift_permit_encode(data, flag, l->cfg.boot_id, next, (oamr_lift_reason_t)reason);
-    if (!send_frame(l, l->cfg.permit_cob_id, data, (uint8_t)OAMR_LIFT_PERMIT_LEN)) {
+    if (!send_frame(l, l->cfg.permit_cob_id, data, (uint8_t)OAMR_LIFT_PERMIT_LEN, flag ? OAMR_LIFT_TX_GRANT : OAMR_LIFT_TX_DENY, token)) {
         l->permit_tx_failed++;
         return; /* the sequence is not used up: the next call sends this one again */
     }
     l->seq = next;
+    l->tx_token = token;
     l->permit_frames++;
     if (withdraw) {
         l->permit_withdraw_frames++; /* counted only here: a frame whose payload is the deny, accepted by the controller */
         l->deny_pending = false;
+        if (l->cfg.send_class != NULL) {
+            l->deny_inflight = true; /* delivered only when the controller reports its transmission (oamr_lift_link_poll) */
+            l->deny_token = token;
+        } else {
+            l->permit_withdraw_transmitted++; /* no delivery report on this interface: acceptance is taken for transmission */
+        }
         l->next_permit_us = now_us + l->cfg.permit_period_us;
     } else {
         l->next_permit_us += l->cfg.permit_period_us;
@@ -282,7 +293,7 @@ void oamr_lift_link_poll(oamr_lift_link_t *l, uint64_t now_us)
     if (!l->bootup_sent || now_us >= l->next_hb_us) {
         uint8_t state = l->bootup_sent ? (uint8_t)OAMR_LIFT_NMT_STATE_OPERATIONAL : 0u;
 
-        if (send_frame(l, OAMR_LIFT_COB_HEARTBEAT_BASE + l->cfg.base_node_id, &state, 1u)) {
+        if (send_frame(l, OAMR_LIFT_COB_HEARTBEAT_BASE + l->cfg.base_node_id, &state, 1u, OAMR_LIFT_TX_OTHER, 0u)) {
             l->bootup_sent = true;
             l->next_hb_us = now_us + l->cfg.hb_producer_period_us;
         }
@@ -295,16 +306,42 @@ void oamr_lift_link_poll(oamr_lift_link_t *l, uint64_t now_us)
 
         data[0] = (uint8_t)OAMR_CO_NMT_CMD_START;
         data[1] = l->cfg.node_id;
-        if (send_frame(l, OAMR_LIFT_COB_NMT, data, 2u)) {
+        if (send_frame(l, OAMR_LIFT_COB_NMT, data, 2u, OAMR_LIFT_TX_OTHER, 0u)) {
             l->nmt_sent_once = true;
             l->last_nmt_us = now_us;
             l->nmt_starts++;
         }
     }
 
-    /* The permit frame: the latched deny first and at once, then periodic by the live flag. */
+    /* The deny of a withdrawal that the controller accepted: what became of it? Transmitted = delivered; cancelled, flushed or unknown = sent again. */
+    if (l->deny_inflight) {
+        switch (l->cfg.tx_status(l->cfg.send_ctx, l->deny_token)) {
+        case OAMR_LIFT_TX_TRANSMITTED:
+            l->deny_inflight = false;
+            l->permit_withdraw_transmitted++;
+            break;
+        case OAMR_LIFT_TX_NOT_SENT:
+            l->deny_inflight = false;
+            l->deny_pending = true;
+            l->deny_retry_us = now_us + (l->cfg.permit_period_us / 5u);
+            l->permit_withdraw_lost++;
+            break;
+        case OAMR_LIFT_TX_PENDING:
+        default:
+            break;
+        }
+    }
+
+    /* The permit frame: the latched deny first and at once; while its transmission is not known no other permit frame goes out (a grant least of all); then periodic by
+     * the live flag. */
     if (l->deny_pending) {
-        send_permit(l, now_us, true);
+        if (now_us >= l->deny_retry_us) {
+            send_permit(l, now_us, true);
+        }
+    } else if (l->deny_inflight) {
+        if (l->flag && now_us >= l->next_permit_us) {
+            l->permit_grants_withheld++;
+        }
     } else if (now_us >= l->next_permit_us) {
         send_permit(l, now_us, false);
     }

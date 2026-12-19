@@ -86,9 +86,19 @@ typedef struct {
   uint32_t aux_reason_code;
   uint32_t aux_max_age_ms;
   uint32_t arm_unstable_reads; /* passes in which the ArmStatus snapshot could not be read as one complete generation (a write in progress, or it changed during the copy) */
+  /* the delivery of the permit frames (finding H3 of the independent firmware audit, 19 Dec spot-check): acceptance is told from transmission */
+  uint32_t permit_withdraw_transmitted; /* accepted denies whose transmission the controller reported: the DELIVERED withdrawals (not an acknowledgement from CTL-017) */
+  uint32_t permit_withdraw_lost;        /* accepted denies that were cancelled, flushed or no longer known: sent again */
+  uint32_t permit_grants_withheld;      /* passes in which a permit frame was due and withheld until the deny of a withdrawal was known to be transmitted */
+  uint32_t deny_inflight;               /* 1: a deny was accepted and its transmission is not known yet */
+  uint32_t tx_grants_cancelled;         /* grants that were superseded and never went out */
+  uint32_t tx_cancel_lost_race;         /* a cancel was requested and the frame was transmitted all the same */
+  uint32_t tx_refused_reserved;         /* heartbeat, NMT or a grant refused to keep the last FIFO element for a deny */
+  uint32_t tx_refused_full;             /* a deny that found no free element */
+  uint32_t tx_unknown_completions;      /* an element that finished with neither TXBTO nor TXBCF set */
 } board_lift_record_t;
 
-_Static_assert(sizeof(board_lift_record_t) == 216U, "the Renode tests read board_lift_record by offset");
+_Static_assert(sizeof(board_lift_record_t) == 252U, "the Renode tests read board_lift_record by offset");
 
 extern board_lift_record_t board_lift_record;
 extern oamr_arm_status_if_t arm_status_if;

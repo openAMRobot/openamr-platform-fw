@@ -36,11 +36,14 @@
  * the status timeout and the permit period (with CTL-017's permit stale time) are separate settings and are never merged.
  *
  * Pure C11, no HAL, no clock calls: time is passed in. Frames go out through the caller's send function (success = the controller
- * accepted the frame, as in firmware/canopen).
+ * accepted the frame, as in firmware/canopen). ACCEPTANCE IS NOT DELIVERY (independent firmware audit, 19 Dec spot-check, finding H3): with the delivery-aware
+ * transmit of the board (cfg.send_class and cfg.tx_status, oamr/lift_tx.h) a withdrawal is DELIVERED only when the controller reports the transmission of the
+ * deny frame, and no later grant is sent before that is known.
  */
 #include "oamr/base_permit.h"
 #include "oamr/co_frame.h"
 #include "oamr/co_hb_consumer.h"
+#include "oamr/lift_tx.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -101,6 +104,11 @@ typedef struct {
     uint16_t boot_id;                /* low 16 bits of the I8 boot_id */
     oamr_co_send_fn send;
     void *send_ctx;
+    /* The delivery-aware transmit (the board sets both; they share send_ctx). When send_class is set it is used for EVERY frame, with the class of the frame
+     * (permit grant, permit deny, other) and a token that identifies a permit frame; tx_status tells what became of the frame of a token (pending, transmitted,
+     * not sent). When send_class is NULL the plain send is used and ACCEPTANCE IS TAKEN FOR TRANSMISSION: host models only, never the board. */
+    bool (*send_class)(void *ctx, const oamr_co_frame_t *frame, oamr_lift_tx_class_t cls, uint32_t token);
+    oamr_lift_tx_status_t (*tx_status)(void *ctx, uint32_t token);
 } oamr_lift_link_cfg_t;
 
 /* TPDO1 LiftStatus as received (OD section 3). */
@@ -129,6 +137,10 @@ typedef struct {
     uint8_t reason;
     bool deny_pending;   /* a withdrawal (1 to 0) whose DENY frame has not been accepted by the controller yet: latched, see oamr_lift_link_set_permit() */
     uint8_t deny_reason; /* the reason of that withdrawal, latched with it; never 0 (0 is only for a grant) */
+    bool deny_inflight;  /* the deny frame of a withdrawal was ACCEPTED by the controller and its transmission is not known yet: no permit frame is sent meanwhile */
+    uint32_t deny_token; /* the token of that frame */
+    uint64_t deny_retry_us; /* a deny that the controller did not send is queued again not before this time (a fifth of the permit period), so that a controller that never reports does not turn it into a flood */
+    uint32_t tx_token;   /* the last token handed out (unique per permit frame; 0 is never used) */
     /* TPDO1 */
     oamr_lift_status_t status;
     bool status_seen;
@@ -139,7 +151,10 @@ typedef struct {
     bool in_sync;
     /* counters, for the board record */
     uint32_t permit_frames;
-    uint32_t permit_withdraw_frames; /* DENY frames accepted by the CAN controller for a latched withdrawal (accepted into the TX FIFO: no proof that the bus delivered it or that CTL-017 acted) */
+    uint32_t permit_withdraw_frames; /* DENY frames ACCEPTED by the CAN controller for a latched withdrawal (into the TX FIFO: no proof that the bus delivered it or that CTL-017 acted) */
+    uint32_t permit_withdraw_transmitted; /* of those, the ones whose transmission the controller reported (TXBTO): the DELIVERED withdrawals. Not an acknowledgement from CTL-017 */
+    uint32_t permit_withdraw_lost;        /* accepted denies that the controller cancelled or flushed or no longer knows: the deny is sent again */
+    uint32_t permit_grants_withheld;      /* passes in which a permit frame was due and withheld because the deny of a withdrawal was not known to be transmitted */
     uint32_t permit_tx_failed;
     uint32_t hb_frames;
     uint32_t nmt_starts;
@@ -166,6 +181,9 @@ void oamr_lift_link_on_frame(oamr_lift_link_t *l, const oamr_co_frame_t *f, uint
  * until a frame that says "no permit" has been accepted by the controller NO other permit frame is sent, whatever the flag is by then (a send that was
  * refused, and the evidence that recovered meanwhile, must not turn the withdrawal into a grant on the wire). Only later frames follow the live flag.
  * A deny frame never carries the reason 0 (0 is only for a grant): reason NONE with a denial is sent as UNKNOWN.
+ * ACCEPTED is not DELIVERED: after the deny frame is accepted, the link waits for the controller to report its transmission (cfg.tx_status) before it sends any
+ * other permit frame, a grant included; a deny that is cancelled or flushed is sent again (a new frame, a new sequence). The reason of the deny is the one latched at
+ * the LATEST 1-to-0 transition: a flapping decision keeps the latest denial reason, not the first.
  */
 void oamr_lift_link_set_permit(oamr_lift_link_t *l, bool permit, oamr_lift_reason_t reason);
 

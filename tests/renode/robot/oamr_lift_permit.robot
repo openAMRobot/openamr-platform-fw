@@ -416,6 +416,10 @@ A Loss Withdraws
     Run For    0.02
     ${frames}=    Lift Record    permit_withdraw_frames
     Should Be True    ${frames} >= 1    no withdrawal frame was sent
+    # Accepted is not delivered (finding H3, 19 Dec spot-check): the controller reports the transmission of every deny that was accepted, and none was lost or cancelled.
+    Step Until Lift Record    permit_withdraw_transmitted    ${frames}    0.1    0.005
+    Lift Record Should Be    permit_withdraw_lost    0
+    Lift Record Should Be    deny_inflight    0
     ${flag}=    Ctl    LastFlag
     IF    '${name}' not in ('link_silent', 'link_node_restart', 'link_not_operational')
         Should Be Equal As Integers    ${flag}    0    the last permit frame the node saw still has the flag set

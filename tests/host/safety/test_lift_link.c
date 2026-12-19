@@ -386,6 +386,7 @@ static void test_a_withdrawal_is_sent_at_once_and_a_grant_waits_for_the_period(v
     CHECK(count_id(&b, 0x410u) == 5u);
     CHECK(nth_with_id(&b, 0x410u, 4, &ft) != NULL && ft == MS(180));
     CHECK(l.permit_withdraw_frames == 1u && l.grants == 1u && l.withdrawals == 1u);
+    CHECK(l.permit_withdraw_transmitted == 1u && !l.deny_inflight); /* the plain send has no delivery report: acceptance is taken for transmission (host models only) */
 }
 
 static void test_a_withdrawal_that_the_bus_refuses_is_retried_on_the_next_poll(void)

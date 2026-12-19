@@ -98,7 +98,9 @@ void board_lift_init(void)
   lc.tpdo1_gap_limit = OAMR_LIFT_TPDO1_GAP_LIMIT;
   lc.tpdo1_resync_frames = OAMR_LIFT_TPDO1_RESYNC_FRAMES;
   lc.boot_id = (uint16_t)(boot_id & 0xFFFFU);
-  lc.send = board_can3_send;
+  lc.send = NULL;
+  lc.send_class = board_can3_send_class; /* acceptance is not delivery: the deny of a withdrawal is delivered when the controller reports its transmission */
+  lc.tx_status = board_can3_tx_status;
   lc.send_ctx = NULL;
   if (!oamr_lift_link_init(&lift, &lc, now_us))
   {
@@ -137,6 +139,15 @@ static void update_record(uint64_t now_us, bool blocking, const oamr_drive_wheel
   r->permit_frames = lift.permit_frames;
   r->permit_withdraw_frames = lift.permit_withdraw_frames;
   r->permit_tx_failed = lift.permit_tx_failed;
+  r->permit_withdraw_transmitted = lift.permit_withdraw_transmitted;
+  r->permit_withdraw_lost = lift.permit_withdraw_lost;
+  r->permit_grants_withheld = lift.permit_grants_withheld;
+  r->deny_inflight = lift.deny_inflight ? 1U : 0U;
+  r->tx_grants_cancelled = board_can3_tx()->grants_cancelled;
+  r->tx_cancel_lost_race = board_can3_tx()->cancel_lost_race;
+  r->tx_refused_reserved = board_can3_tx()->refused_reserved;
+  r->tx_refused_full = board_can3_tx()->refused_full;
+  r->tx_unknown_completions = board_can3_tx()->unknown_completions;
   r->hb_frames_rx = lift.hb_frames;
   r->nmt_starts = lift.nmt_starts;
   r->tpdo1_frames = lift.tpdo1_frames;
