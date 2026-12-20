@@ -285,7 +285,7 @@ static void drive_follows_the_wire(void)
     }
 }
 
-static void test_random_episode_changes_escalations_and_retries_never_refuse_a_stop_frame(void)
+static void run_random_episodes(uint32_t seed, unsigned steps, unsigned *episodes, unsigned *quick_stops, unsigned *enabled_passes)
 {
     unsigned step;
     bool active_bus = false;
@@ -293,10 +293,11 @@ static void test_random_episode_changes_escalations_and_retries_never_refuse_a_s
     unsigned host_down_left = 0u;
     uint32_t enter_enabled = 0u;
 
+    rng_state = seed;
     start_supervisor_enabled();
     drive_state = 0x0037u;
     wire_seen = 0u;
-    for (step = 0u; step < 30000u; ++step) {
+    for (step = 0u; step < steps; ++step) {
         fake_vt += 50u + rnd(2000u);
         if (rnd(120u) == 0u) {
             active_bus = (rnd(4u) == 0u); /* long stretches of a stuck bus (three in four) and short ones of a bus that works */
@@ -352,10 +353,33 @@ static void test_random_episode_changes_escalations_and_retries_never_refuse_a_s
             return;
         }
     }
-    CHECK(sup.stop_episode >= 40u);       /* many episodes happened */
-    CHECK(enter_enabled > 100u);          /* and the drive was enabled for a good part of the run */
-    CHECK(sup.quick_stops_sent > 5u);
-    CHECK(refused_full() == 0u);
+    *episodes = sup.stop_episode;
+    *quick_stops = sup.quick_stops_sent;
+    *enabled_passes = enter_enabled;
+}
+
+/* Several seeds: one sequence is a probe, the class needs many (the random path depends on every timing of the model). */
+static void test_random_episode_changes_escalations_and_retries_never_refuse_a_stop_frame(void)
+{
+    unsigned seed;
+    unsigned episodes_total = 0u;
+    unsigned quick_total = 0u;
+    unsigned enabled_total = 0u;
+
+    for (seed = 0u; seed < 10u; ++seed) {
+        unsigned e = 0u;
+        unsigned q = 0u;
+        unsigned en = 0u;
+
+        run_random_episodes(99991u + 7919u * seed, 60000u, &e, &q, &en);
+        CHECK(refused_full() == 0u);
+        episodes_total += e;
+        quick_total += q;
+        enabled_total += en;
+    }
+    CHECK(episodes_total >= 150u); /* many episodes happened */
+    CHECK(enabled_total > 500u);   /* and the drive was enabled for a good part of the runs */
+    CHECK(quick_total > 20u);
 }
 
 int main(void)
