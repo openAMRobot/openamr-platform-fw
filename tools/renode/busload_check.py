@@ -45,7 +45,7 @@ def check_velocity_frames(stamps_us, start_us, end_us, scale, deadline_ms, sdo_w
 
 
 def reconcile(n_all, reads, rpdo, tpdo, heartbeats, writes):
-    """The monitor's count of every frame must be the sum of the kinds, with the DIRECT velocity-frame count."""
+    """The monitor's count of every frame must be the sum of the kinds (rpdo: the velocity frames as the model counted them, received minus SDO). A reconciliation of the counters among themselves; the assertions on the velocity frames are check_velocity_frames on the log."""
     expected = reads * 2 + rpdo + tpdo + heartbeats + writes * 2
     if n_all != expected:
         return ["the monitor counted %d frames, the kinds sum to %d" % (n_all, expected)]

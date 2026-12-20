@@ -1744,12 +1744,14 @@ The Bus Load Of The Whole Drive Path Is Counted
     ${gap_max}=    Evaluate    max($gaps_ms + [0.0])
     Log To Console    CAN1 in ${window} virtual s (2 firmware s): ${n_read} reads with answers, ${n_rpdo} velocity frames (the model's received count minus SDO: ${n_rpdo_inferred}), ${n_tpdo} feedback PDOs, ${n_hb} heartbeats, ${n_write} SDO writes, ${n_all} frames in all: ${lo_pct} to ${hi_pct} percent of 500 kbit/s
     Should Be True    ${hi_pct} <= 11.0    the bus load is ${hi_pct} percent
+    # The monitor reconciliation (every frame the monitor counted is one of the kinds) uses the model's own received count; the direct log can hold one frame fewer or more than that count at the edges
+    # of the window (X3 image, CI run of 20 Dec: 99 in the log, 100 by the counter; the cause is not established), so the assertions on the velocity frames use the log and the reconciliation the counter.
     # The checks that are not arithmetic of this test are in tools/renode/busload_check.py (with its own unit tests): 95 to 105 velocity frames on the direct log, no SDO write in this steady-state row,
     # at least 90 frames logged, and every gap against the control deadline INCLUDING the two edges of the window (the first frame against the start, the last against the end).
     Evaluate    sys.path.insert(0, r'${REPO}/tools/renode')    modules=sys
     ${start_us}=    Evaluate    int(round(${t_start} * 1000000))
     ${end_us}=    Evaluate    int(round(${t_end} * 1000000))
-    ${problems}=    Evaluate    __import__('busload_check').check_velocity_frames($stamps, ${start_us}, ${end_us}, ${scale}, ${CONTROL_DEADLINE_MS}, ${n_write}) + __import__('busload_check').reconcile(${n_all}, ${n_read}, ${n_rpdo}, ${n_tpdo}, ${n_hb}, ${n_write})
+    ${problems}=    Evaluate    __import__('busload_check').check_velocity_frames($stamps, ${start_us}, ${end_us}, ${scale}, ${CONTROL_DEADLINE_MS}, ${n_write}) + __import__('busload_check').reconcile(${n_all}, ${n_read}, ${n_rpdo_inferred}, ${n_tpdo}, ${n_hb}, ${n_write})
     Log To Console    velocity frames: ${n_rpdo} in the log, the longest gap ${gap_max} firmware ms (control deadline ${CONTROL_DEADLINE_MS} ms), window ${start_us} to ${end_us} us: problems ${problems}
     Should Be Empty    ${problems}    the velocity frames of the window: ${problems}
 

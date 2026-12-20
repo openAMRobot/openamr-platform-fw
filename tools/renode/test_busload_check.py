@@ -79,7 +79,7 @@ class VelocityFrames(unittest.TestCase):
 
 
 class Reconciliation(unittest.TestCase):
-    def test_the_monitor_count_is_the_sum_of_the_kinds_with_the_direct_velocity_count(self):
+    def test_the_monitor_count_is_the_sum_of_the_kinds(self):
         self.assertEqual(b.reconcile(n_all=100 * 2 + 97 + 30 + 20 + 4, reads=100, rpdo=97, tpdo=30, heartbeats=20, writes=2), [])
         self.assertTrue(b.reconcile(n_all=100 * 2 + 97 + 30 + 20 + 4, reads=100, rpdo=96, tpdo=30, heartbeats=20, writes=2))
 
