@@ -219,7 +219,7 @@ jobs:
           nm=$("$bin/arm-none-eabi-nm" "$b/firmware.elf")
           # The control tick owns IRQ_SOFTWARE: no other linked user (Audio library absent).
           if echo "$nm" | grep -qE 'software_isr'; then echo "::error::AudioStream software_isr linked"; exit 1; fi
-          users=$(grep -rlE 'IRQ_SOFTWARE' "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null | grep -v '/teensy_zd_board\.cpp$' || true)
+          users=$(grep -rlE 'IRQ_SOFTWARE' "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null | grep -vE '/teensy_zd_board\.(cpp|h)$' || true)
           if [ -n "$users" ]; then echo "::error::other IRQ_SOFTWARE users: $users"; exit 1; fi
           grep -q 'attachInterruptVector(IRQ_SOFTWARE, ctl_isr)' "$fw/src/teensy_zd_board.cpp"
           # startup_middle_hook must be the board's early neutral, not the core's empty default.
