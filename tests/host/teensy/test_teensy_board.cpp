@@ -18,6 +18,13 @@ test_timer_callback_t test_timer_callback;
 bool test_timer_available;
 unsigned test_timer_starts;
 unsigned IntervalTimer::test_timer_period_us;
+unsigned char IntervalTimer::test_timer_priority;
+unsigned test_ctl_pends;
+bool test_ctl_masked;
+unsigned char test_ctl_priority;
+static int pin_mode[32];
+static bool record_mask;
+static bool masked_at_write;
 static int pwm[32], gpio[32];
 static bool inject_on_forward;
 static unsigned gpio_injections;
@@ -34,6 +41,7 @@ void analogWrite(uint8_t pin, int value)
 void digitalWrite(uint8_t pin, int value)
 {
     gpio[pin] = value;
+    if (record_mask && test_ctl_masked) masked_at_write = true;
     if (value == HIGH && inject_on_forward) {
         /* Model preemption at the HIGH write: loop deadline expires here,
          * while command and host sessions remain otherwise valid. */
@@ -42,7 +50,7 @@ void digitalWrite(uint8_t pin, int value)
         test_timer_callback();
     }
 }
-void pinMode(uint8_t, int) {}
+void pinMode(uint8_t pin, int mode) { if (pin < 32u) pin_mode[pin] = mode; }
 static void advance(unsigned ms)
 {
     for (unsigned i = 0; i < ms; ++i) {
@@ -275,6 +283,74 @@ static void encoder_diag_reports_raw_evidence(void)
     std::memset(test_encoder_edges, 0, sizeof(test_encoder_edges));
     std::memset(test_pin_levels, 0, sizeof(test_pin_levels));
 }
+/* T3 fix3.1: the control tick runs in its own IRQ, paced by the safety PIT
+ * every 20 ms of counter time; every board entry point masks it. */
+static void control_tick_is_paced_by_the_pit(void)
+{
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    teensy_zd_board_start_safety();
+#endif
+    CHECK(teensy_zd.ctl_running != 0u && IntervalTimer::test_timer_priority == 64u);
+    CHECK(test_ctl_priority == 160u);
+    test_ctl_pends = 0u;
+    advance(200u);
+    CHECK(test_ctl_pends == 10u);
+    test_hw_count += 45u * 24000u; /* 45 ms masked: one callback, one pend, no burst */
+    test_timer_callback();
+    CHECK(test_ctl_pends == 11u);
+    advance(20u);
+    CHECK(test_ctl_pends == 12u);
+}
+static void entry_points_mask_the_control_tick(void)
+{
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    teensy_zd_board_start_safety();
+#endif
+    CHECK(!test_ctl_masked && teensy_zd_ctl_lock_depth() == 0u);
+    record_mask = true; masked_at_write = false;
+    teensy_zd_set_enabled(false); /* writes the pins neutral */
+    record_mask = false;
+    CHECK(masked_at_write);
+    CHECK(!test_ctl_masked && teensy_zd_ctl_lock_depth() == 0u);
+    teensy_zd_host_link(true); command(); teensy_zd_host_activity();
+    oamr_zd_debug_t d; teensy_zd_debug(&d);
+    oamr_zd_odom_t o; uint64_t age; (void)teensy_zd_odom_take(&o, &age);
+    teensy_zd_encoder_diag_t e; teensy_zd_encoder_diag(&e);
+    (void)teensy_zd_outputs_enabled(); (void)teensy_zd_inhibit();
+    CHECK(!test_ctl_masked && teensy_zd_ctl_lock_depth() == 0u);
+}
+static void early_neutral_drives_all_six_pins_low(void)
+{
+    for (int i = 0; i < 32; ++i) { gpio[i] = HIGH; pin_mode[i] = 0; }
+    teensy_zd_board_early_neutral();
+    CHECK(gpio[1] == LOW && gpio[5] == LOW && gpio[20] == LOW && gpio[21] == LOW &&
+          gpio[6] == LOW && gpio[8] == LOW);
+    CHECK(pin_mode[1] == OUTPUT && pin_mode[5] == OUTPUT && pin_mode[20] == OUTPUT &&
+          pin_mode[21] == OUTPUT && pin_mode[6] == OUTPUT && pin_mode[8] == OUTPUT);
+}
+/* Item 5: /debug/left|right z is the PJRC reader count, as on the fallback
+ * f7e52cbc, even when the odometry accumulator rejects a jump. */
+static void debug_counts_are_raw_reader_counts_even_after_a_jump(void)
+{
+    teensy_zd_encoder_diag_t d;
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    teensy_zd_board_start_safety();
+#endif
+    tick(); tick();
+    test_encoder_values[0] = 100000; /* one implausible step: JUMP for odometry */
+    tick();
+    teensy_zd_encoder_diag(&d);
+    CHECK(debug_counts(0) == 100000 && d.raw[0] == 100000);
+    CHECK(d.position[0] == 0 && d.jumps[0] == 1u);
+    test_encoder_values[0] = 100007;
+    tick();
+    teensy_zd_encoder_diag(&d);
+    CHECK(debug_counts(0) == 100007 && d.position[0] == 7);
+    test_encoder_values[0] = 0;
+}
 static void safe_start_neutralises_pins(void)
 {
     for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
@@ -421,6 +497,18 @@ static void long_latched_pause_is_not_a_no_edge_fault(void)
     CHECK(teensy_zd_odom_take(&o, &age));
     CHECK(all_neutral());
 }
+/* T3 fix3.1: the control tick no longer waits for the sketch loop; a loop
+ * stalled > 250 ms disarms the drive. */
+static void stalled_foreground_disarms(void)
+{
+    drive();
+    teensy_zd_foreground_alive();
+    for (int i = 0; i < 12; ++i) { tick(); command(); }
+    CHECK(teensy_zd_outputs_enabled()); /* 240 ms */
+    tick(); tick();                      /* 280 ms without a loop pass */
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK((teensy_zd.safety_cutoff_mask & (1u << 8)) != 0u);
+}
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
 {
@@ -502,6 +590,10 @@ int main(void)
     RUN(no_vector_enters_the_crash_handler_without_the_kill);
     RUN(fault_chain_keeps_the_original_handler);
     RUN(encoder_diag_reports_raw_evidence);
+    RUN(control_tick_is_paced_by_the_pit);
+    RUN(entry_points_mask_the_control_tick);
+    RUN(early_neutral_drives_all_six_pins_low);
+    RUN(debug_counts_are_raw_reader_counts_even_after_a_jump);
 #ifdef OAMR_TEENSY_SETUP_TRACE
     RUN(trace_build_never_actuates);
     return TEST_END();
@@ -517,6 +609,7 @@ int main(void)
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
     RUN(long_latched_pause_is_not_a_no_edge_fault);
+    RUN(stalled_foreground_disarms);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);

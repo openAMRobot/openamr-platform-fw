@@ -3,12 +3,18 @@ name: Debug Teensy #95 setup trace (NOT for motion)
 # Bench debug build only. Lives on branch debug/teensy95-setup-trace; never merge.
 # Builds the portable Teensy firmware with the pins of the 8006fa1 build evidence
 # (PlatformIO Core 6.2.0, platform teensy 5.1.0 from platformio.ini) three ways:
-#   base = no extra flags (reproduction check), A = setup trace, B = trace + late safety timer,
-#   F = A + bench fault injection (T1 scope test only: drive DC off, motors unplugged).
+#   base = no extra flags (reproduction check), A = setup trace, B = trace + late safety timer.
+# F (fault-injection fixture image, T1 scope test only) is built ONLY by a manual run with
+# input fault_fixture_image=true, into its own artifact that the bundle does not include.
 on:
   push:
     branches: [debug/teensy95-setup-trace]
   workflow_dispatch:
+    inputs:
+      fault_fixture_image:
+        description: "Also build F (fault injection; double-isolated fixture only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, A, B, F]
+        variant: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.fault_fixture_image && '["base","A","B","F"]' || '["base","A","B"]') }}
     env:
       ROS_DISTRO: jazzy
       PIO_CORE: 6.2.0
@@ -203,6 +209,26 @@ jobs:
           [ "$have" = "$want" ] || { echo "::error::fault-injection hook present=$have, expected $want"; exit 1; }
           echo "OK: T7 wrap linked; fault-injection hook only in F" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Guard - control IRQ and early neutral (T3, fix3.1)
+        run: |
+          set -euo pipefail
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          b="$fw/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          core=~/.platformio/packages/framework-arduinoteensy/cores/teensy4
+          nm=$("$bin/arm-none-eabi-nm" "$b/firmware.elf")
+          # The control tick owns IRQ_SOFTWARE: no other linked user (Audio library absent).
+          if echo "$nm" | grep -qE 'software_isr'; then echo "::error::AudioStream software_isr linked"; exit 1; fi
+          users=$(grep -rlE 'IRQ_SOFTWARE' "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null | grep -v '/teensy_zd_board\.cpp$' || true)
+          if [ -n "$users" ]; then echo "::error::other IRQ_SOFTWARE users: $users"; exit 1; fi
+          grep -q 'attachInterruptVector(IRQ_SOFTWARE, ctl_isr)' "$fw/src/teensy_zd_board.cpp"
+          # startup_middle_hook must be the board's early neutral, not the core's empty default.
+          hook=$(echo "$nm" | awk '$3=="startup_middle_hook"{print $1}')
+          dflt=$(echo "$nm" | awk '$3=="startup_default_middle_hook"{print $1}')
+          echo "startup_middle_hook=$hook default=$dflt"
+          if [ -z "$hook" ] || [ "$hook" = "$dflt" ]; then echo "::error::early neutral hook not linked"; exit 1; fi
+          echo "OK: control tick owns IRQ_SOFTWARE; early neutral hook linked" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Guard - GPT1 (safety clock) has no other user (T5)
         run: |
           fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
@@ -223,9 +249,16 @@ jobs:
             | tee out/info-${{ matrix.variant }}.txt
           sha256sum out/firmware-${{ matrix.variant }}.hex | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Keep F out of the ordinary file names
+        if: matrix.variant == 'F'
+        run: |
+          cd out
+          for f in firmware-F.*; do mv "$f" "FAULT-INJECTION-FIXTURE-ONLY-$f"; done
+          ls -l
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: build-${{ matrix.variant }}
+          name: ${{ matrix.variant == 'F' && 'FAULT-INJECTION-FIXTURE-ONLY-F' || format('build-{0}', matrix.variant) }}
           path: out/
           if-no-files-found: error
 

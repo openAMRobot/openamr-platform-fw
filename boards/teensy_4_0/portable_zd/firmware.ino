@@ -64,7 +64,9 @@ void flashLED(int n_times);
 #ifndef OAMR_TRACE_REV
 #define OAMR_TRACE_REV unknown
 #endif
-#ifdef OAMR_TEENSY_LATE_PIT
+#if defined(OAMR_TEENSY_FAULT_TEST)
+#define OAMR_TRACE_VARIANT "F (FAULT-INJECTION FIXTURE ONLY)"
+#elif defined(OAMR_TEENSY_LATE_PIT)
 #define OAMR_TRACE_VARIANT "B"
 #else
 #define OAMR_TRACE_VARIANT "A"
@@ -115,8 +117,11 @@ static void trace_banner(void)
     Serial.println(OAMR_TRACE_VARIANT);
     if (CrashReport) Serial.print(CrashReport);
 #ifdef OAMR_TEENSY_FAULT_TEST
-    Serial.println("F FAULT-INJECTION IMAGE: drive DC off, motors unplugged. "
-                   "Stop the agent, type FAULT T (thermal) or FAULT H (HardFault), Enter.");
+    Serial.println("F FAULT-INJECTION FIXTURE IMAGE: both motors unplugged AND both drive DC "
+                   "inputs isolated. Agent stopped before boot. Type ARM F, then within 5 s "
+                   "FAULT T (PWM1 10 %, thermal IRQ) or FAULT H (REV21, HardFault).");
+    Serial.print("F fault kill on every vector: ");
+    Serial.println(teensy_zd.fault_vectors_ok != 0u ? "yes" : "NO - refused");
 #endif
     Serial.flush();
 }
@@ -154,8 +159,39 @@ static void trace_encoders(void)
 }
 
 #ifdef OAMR_TEENSY_FAULT_TEST
-/* BENCH FAULT-INJECTION IMAGE (variant F) only: "FAULT T" or "FAULT H" and
- * Enter on the trace console, agent stopped. Drive DC off, motors unplugged. */
+/* FAULT-INJECTION FIXTURE IMAGE (variant F) only. Two steps on the trace
+ * console while no agent has been seen this boot: "ARM F", then "FAULT T" or
+ * "FAULT H" within 5 s. One attempt per arm. Refused unless the fault kill is
+ * on every vector. Both motors unplugged AND both drive DC inputs isolated. */
+static void fault_cmd_line(const char *line, uint8_t len)
+{
+    static bool armed;
+    static uint32_t armed_ms;
+    if (len == 5u && memcmp(line, "ARM F", 5) == 0) {
+        armed = true;
+        armed_ms = millis();
+        Serial.println("F armed: FAULT T or FAULT H within 5 s");
+        return;
+    }
+    if (len == 7u && memcmp(line, "FAULT ", 6) == 0) {
+        const bool fresh = armed && (uint32_t)(millis() - armed_ms) < 5000u;
+        armed = false;
+        if (!fresh) {
+            Serial.println("F refused: not armed (ARM F first, then FAULT within 5 s)");
+            return;
+        }
+        if (line[6] != 'T' && line[6] != 'H') {
+            Serial.println("F refused: FAULT T or FAULT H only");
+            return;
+        }
+        Serial.print("F fault test ");
+        Serial.println(line[6] == 'T' ? "T: PWM1 10 %, thermal IRQ 64" : "H: REV21 high, HardFault");
+        Serial.flush();
+        delay(20);
+        if (!teensy_zd_fault_test(line[6])) Serial.println("F refused: fault kill not on every vector");
+    }
+}
+
 static void fault_cmd_feed(const uint8_t *buf, size_t n)
 {
     static char line[8];
@@ -163,13 +199,7 @@ static void fault_cmd_feed(const uint8_t *buf, size_t n)
     for (size_t i = 0; i < n; ++i) {
         const char c = (char)buf[i];
         if (c == '\r' || c == '\n') {
-            if (len == 7u && memcmp(line, "FAULT ", 6) == 0 && (line[6] == 'T' || line[6] == 'H')) {
-                Serial.print("F fault test ");
-                Serial.println(line[6] == 'T' ? "thermal panic IRQ 64" : "HardFault");
-                Serial.flush();
-                delay(20);
-                teensy_zd_fault_test(line[6]);
-            }
+            if (len <= sizeof(line)) fault_cmd_line(line, len);
             len = 0u;
         } else if (len < sizeof(line)) {
             line[len++] = c;
@@ -187,15 +217,17 @@ static void fault_cmd_feed(const uint8_t *buf, size_t n)
 #define TRACE_START(n, name) trace_step((n), (name), "start")
 #define TRACE_DONE(n, name) do { trace_step((n), (name), "done"); trace_blink((n)); } while (0)
 #define TRACE_OK(n, name, expr) trace_result((n), (name), (expr))
-#define TRACE_IMU_CAL(n) do { Serial.print("S5 imu.init calibration short reads "); \
-    Serial.println((unsigned long)(n)); Serial.flush(); } while (0)
+#define TRACE_IMU_CAL(n, ok, b) do { Serial.print("S5 imu calibration short reads "); \
+    Serial.print((unsigned long)(n)); Serial.print((ok) ? " accepted bias " : " REJECTED bias "); \
+    Serial.print((b)[0], 4); Serial.print(" "); Serial.print((b)[1], 4); Serial.print(" "); \
+    Serial.println((b)[2], 4); Serial.flush(); } while (0)
 #else
 #define TRACE_BANNER() do {} while (0)
 #define FAULT_SNOOP(buf, n) do {} while (0)
 #define TRACE_START(n, name) do {} while (0)
 #define TRACE_DONE(n, name) do {} while (0)
 #define TRACE_OK(n, name, expr) (expr)
-#define TRACE_IMU_CAL(n) do {} while (0)
+#define TRACE_IMU_CAL(n, ok, b) do {} while (0)
 #endif
 
 static rcl_publisher_t odom_publisher;
@@ -225,21 +257,38 @@ static geometry_msgs__msg__Vector3 debug_pwm_msg;
 static std_msgs__msg__Float32MultiArray enc_cal_msg;
 /* /debug/encoders (best effort, 10 Hz): raw encoder and telemetry evidence
  * for the bench, layout in README.md ("Encoder and telemetry evidence"). */
-enum { DIAG_WHEEL = 8, DIAG_LEN = 40 };
+enum { DIAG_WHEEL = 8, DIAG_LEN = 48 };
 static std_msgs__msg__Float32MultiArray debug_enc_msg;
 static float debug_enc_data[DIAG_LEN];
 static uint32_t diag_divider;
 static uint32_t odom_taken;   /* fresh samples handed to the publisher */
 static uint32_t odom_sent;    /* rcl_publish returned OK for odometry */
-static uint32_t imu_invalid;  /* samples dropped: short/failed I2C read or slow-read backoff */
-static uint32_t imu_max_read_us;
-static uint32_t imu_cal_short; /* short I2C reads during the gyro calibration */
-static uint32_t imu_backoff_until_ms;
+static uint32_t imu_omitted;  /* prepared cycles without an IMU sample (any reason, incl. backoff) */
+static uint32_t imu_max_read_us; /* longest imu.getData() call, microseconds */
+static uint32_t imu_cal_short;   /* short I2C reads during the accepted/last gyro calibration */
+static uint32_t imu_cal_attempts;
+static oamr_imu_backoff_t imu_backoff;
 static oamr_imu_health_t imu_health;
+static uint32_t connected_max_pass_us; /* longest AGENT_CONNECTED pass (ping/spin/telemetry) */
 static oamr_io_bound_t io_bound;
 static std_msgs__msg__Bool enable_msg;
 static float enc_cal_recv[2 * OAMR_ZD_CAL_BINS];
-static IMU imu;
+/* The pinned driver's calibrateGyro() adds onto the previous offset; this
+ * subclass restarts it from zero for each attempt and exposes the result. */
+class OamrImu : public IMU {
+public:
+    void recalibrate(double bias[3])
+    {
+        gyro_cal_.x = 0.0;
+        gyro_cal_.y = 0.0;
+        gyro_cal_.z = 0.0;
+        calibrateGyro();
+        bias[0] = gyro_cal_.x;
+        bias[1] = gyro_cal_.y;
+        bias[2] = gyro_cal_.z;
+    }
+};
+static OamrImu imu;
 static MAG mag;
 static uint32_t next_control_us;
 static bool publish_due;
@@ -441,13 +490,13 @@ static void fillEncoderDiag(void)
     }
     v[16] = (float)odom_taken;
     v[17] = (float)odom_sent;
-    v[18] = (float)teensy_zd.publish_errors;
+    v[18] = (float)teensy_zd.publish_errors; /* all topics */
     v[19] = (float)tlm.deferred;
     v[20] = (float)tlm.replaced;
     v[21] = (float)teensy_zd_i2c.short_reads;
-    v[22] = (float)imu_invalid;
+    v[22] = (float)imu_omitted;
     v[23] = (float)imu_max_read_us;
-    v[24] = (float)(teensy_zd.safety_cutoff_mask | (teensy_zd.safety_seen_mask << 8));
+    v[24] = (float)teensy_zd.safety_cutoff_mask;
     v[25] = (float)teensy_zd.fault_vectors_ok;
     v[26] = (float)io_bound.cut_writes;
     v[27] = (float)io_bound.cut_reads;
@@ -456,13 +505,21 @@ static void fillEncoderDiag(void)
     v[30] = (float)d.max_edges_per_tick[1];
     v[31] = (float)d.edge_bursts[0];
     v[32] = (float)d.edge_bursts[1];
-    v[33] = (float)imu_health.published;
+    v[33] = (float)imu_health.eligible;
     v[34] = (float)imu_health.withheld;
-    v[35] = imu_health.stuck ? 1.0f : 0.0f;
-    v[36] = (float)imu_health.stuck_events;
+    v[35] = (float)imu_health.stale_axes;
+    v[36] = (float)imu_health.stale_events;
     v[37] = (float)imu_health.recoveries;
     v[38] = (float)imu_health.recoveries_ok;
     v[39] = (float)d.jumps[0] + (float)d.jumps[1];
+    v[40] = (float)teensy_zd.safety_seen_mask;
+    v[41] = (float)teensy_zd.ctl_max_gap_us;    /* longest control-tick interval */
+    v[42] = (float)teensy_zd.safety_max_gap_us; /* longest safety-PIT interval */
+    v[43] = (float)teensy_zd.fg_max_gap_us;     /* longest interval between loop passes */
+    v[44] = (float)connected_max_pass_us;
+    v[45] = (float)imu_health.last_reason;
+    v[46] = imu_health.cal_ok ? 1.0f : 0.0f;
+    v[47] = (float)teensy_zd.ctl_ticks;
 }
 
 /* Reads the sensors and fills one telemetry cycle; published by telemetryStep(). */
@@ -475,15 +532,16 @@ static void prepareTelemetry(void)
     struct timespec odom_stamp;
     bool odom_fresh;
     bool imu_ok = false;
-    oamr_zd_app_debug(&teensy_zd.app, &debug);
+    teensy_zd_debug(&debug);
     odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
     odom_stamp = sampleTime(odom_age_us);
     if (odom_fresh) ++odom_taken;
 
     /* T7: publish an IMU sample only if every I2C read behind it returned
-     * its full length. T3: one read slower than its budget (Wire timeouts
-     * are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
-    if ((int32_t)(millis() - imu_backoff_until_ms) >= 0) {
+     * its full length. T3: the read runs in the foreground, which can no
+     * longer delay the control tick; one read slower than 2 ms (Wire
+     * timeouts are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
+    if (!oamr_imu_backoff_blocks(&imu_backoff, millis())) {
         const uint32_t mark = oamr_i2c_mark(&teensy_zd_i2c);
         const uint32_t t0 = micros();
         uint32_t took;
@@ -493,11 +551,11 @@ static void prepareTelemetry(void)
         if (took > imu_max_read_us) imu_max_read_us = took;
         read_ok = oamr_i2c_clean_since(&teensy_zd_i2c, mark);
         if (took > OAMR_COST_SENSOR_READ_US) {
-            imu_backoff_until_ms = millis() + 1000u;
+            oamr_imu_backoff_start(&imu_backoff, millis());
             read_ok = false;
         }
         {
-            /* Item 7: a frozen sensor (identical words) is withheld too. */
+            /* Item 7: per-axis stale, range, warm-up and calibration checks. */
             const double v[6] = {
                 imu_msg.angular_velocity.x, imu_msg.angular_velocity.y,
                 imu_msg.angular_velocity.z, imu_msg.linear_acceleration.x,
@@ -506,7 +564,9 @@ static void prepareTelemetry(void)
             imu_ok = oamr_imu_health_sample(&imu_health, v, read_ok);
         }
     }
-    if (!imu_ok) ++imu_invalid;
+    if (!imu_ok) ++imu_omitted;
+    /* REP 145: this message carries no orientation estimate. */
+    imu_msg.orientation_covariance[0] = -1.0;
     if (oamr_imu_recovery_due(&imu_health, millis()) &&
         oamr_budget_allows(micros(), next_control_us, OAMR_COST_IMU_RECOVERY_US)) {
         /* Bounded recovery: bus and sensor restart, calibration kept. */
@@ -721,23 +781,35 @@ void setup(void)
     initOta();
     TRACE_DONE(4, "initWifis/initOta");
     TRACE_START(5, "imu.init");
-    const uint32_t cal_mark = oamr_i2c_mark(&teensy_zd_i2c);
-    const bool imu_up = imu.init();
-    /* T7: a short read during the 40-sample gyro calibration biases every
-     * later rate; it is reported (debug/encoders[28]), not hidden. */
-    imu_cal_short = teensy_zd_i2c.short_reads - cal_mark;
-    TRACE_IMU_CAL(imu_cal_short);
+    /* Sensor start without the driver's own (accumulating) calibration, then
+     * up to three pairs of clean 40-sample calibrations: accepted only with no
+     * short I2C read, |bias| <= 0.15 rad/s and both results within 0.01 rad/s
+     * (teensy_zd_imu_health.h). Otherwise no IMU sample is ever published. */
+    const bool imu_up = imu.startSensor();
+    bool cal_ok = false;
+    for (uint32_t attempt = 0; imu_up && !cal_ok && attempt < 3u; ++attempt) {
+        double b1[3];
+        double b2[3];
+        const uint32_t cal_mark = oamr_i2c_mark(&teensy_zd_i2c);
+        imu.recalibrate(b1);
+        imu.recalibrate(b2);
+        imu_cal_short = teensy_zd_i2c.short_reads - cal_mark;
+        cal_ok = oamr_imu_cal_accept(b1, b2, imu_cal_short);
+        ++imu_cal_attempts;
+        TRACE_IMU_CAL(imu_cal_short, cal_ok, b2);
+    }
+    oamr_imu_health_init(&imu_health, cal_ok);
     if (!TRACE_OK(5, "imu.init", imu_up)) {
         Serial.println("IMU init failed");
         syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
-        while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
+        while (true) { flashLED(3); runWifis(); runOta(); }
     }
     TRACE_DONE(5, "imu.init");
     TRACE_START(6, "mag.init");
     if (!TRACE_OK(6, "mag.init", mag.init())) {
         Serial.println("MAG init failed");
         syslog(LOG_INFO, "%s MAG init failed %lu", __FUNCTION__, millis());
-        while (true) { flashLED(4); runWifis(); runOta(); teensy_zd_board_tick(); }
+        while (true) { flashLED(4); runWifis(); runOta(); }
     }
     TRACE_DONE(6, "mag.init");
     TRACE_START(7, "initLidar");
@@ -774,19 +846,18 @@ void setup(void)
 
 void loop(void)
 {
-    /* Always-on scheduler: motor watchdog/disable still runs when the agent is
-     * absent or an RCL operation is waiting. */
-    uint32_t now_us = micros();
-    uint32_t late_us = (uint32_t)(now_us - next_control_us);
-    if ((int32_t)late_us >= 0) {
-        if (late_us > OAMR_ZD_LAB_CONTROL_PERIOD_US) {
-            /* A delayed motor tick must not carry a stale command through a
-             * blocked transport/IMU/telemetry operation. */
-            teensy_zd_set_enabled(false);
-            ++teensy_zd.provider.refused;
+    /* The control tick runs in its own interrupt (teensy_zd_board.cpp, T3);
+     * nothing here can delay it. next_control_us is only the 20 ms frame that
+     * paces telemetry and bounds each connected pass's transport I/O. A loop
+     * stalled > 250 ms disarms the drive (cause bit 8). */
+    teensy_zd_foreground_alive();
+    {
+        static uint32_t frame_start_us;
+        const uint32_t pass_us = micros();
+        if ((uint32_t)(pass_us - frame_start_us) >= OAMR_ZD_LAB_CONTROL_PERIOD_US) {
+            frame_start_us = pass_us;
+            next_control_us = pass_us + OAMR_ZD_LAB_CONTROL_PERIOD_US;
         }
-        next_control_us = now_us + OAMR_ZD_LAB_CONTROL_PERIOD_US;
-        teensy_zd_board_tick();
     }
     if (state == AGENT_CONNECTED && (uint32_t)(millis() - last_publish_ms) >= 20u) {
         last_publish_ms = millis();
@@ -839,11 +910,13 @@ void loop(void)
         if (state == WAITING_AGENT) destroyEntities();
         else teensy_zd_host_link(true);
         break;
-    case AGENT_CONNECTED:
-        /* Each blocking step runs only if its bound ends before the next
-         * control tick; otherwise it waits for a later pass (T3). Every
-         * transport call also stops at the shared deadline. */
+    case AGENT_CONNECTED: {
+        /* Each blocking step runs only if its estimate ends before the next
+         * 20 ms telemetry frame; otherwise it waits for a later pass. Every
+         * transport call also stops at the frame deadline. The control tick
+         * itself runs in its own IRQ and does not wait for any of this (T3). */
         oamr_io_bound_to_tick(&io_bound, next_control_us);
+        const uint32_t connected_start_us = micros();
 #ifndef USE_STAY_CONNECTED
         if ((uint32_t)(millis() - last_ping_ms) > 200u &&
             oamr_budget_allows(micros(), next_control_us, OAMR_COST_PING_US)) {
@@ -869,7 +942,11 @@ void loop(void)
             }
         }
         oamr_io_unbound(&io_bound);
+        if ((uint32_t)(micros() - connected_start_us) > connected_max_pass_us) {
+            connected_max_pass_us = (uint32_t)(micros() - connected_start_us);
+        }
         break;
+    }
     case AGENT_DISCONNECTED:
         syslog(LOG_INFO, "%s agent disconnected %lu", __FUNCTION__, millis());
         teensy_zd_host_link(false);
@@ -889,10 +966,7 @@ void loop(void)
 void rclErrorLoop(void)
 {
     teensy_zd_host_link(false);
-    while (true) {
-        teensy_zd_board_tick();
-        flashLED(2);
-    }
+    while (true) flashLED(2); /* the control IRQ keeps sampling; outputs disarmed */
 }
 
 void flashLED(int n_times)

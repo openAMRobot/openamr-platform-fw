@@ -54,44 +54,85 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 
 The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 0 remain.
 
-### Encoder and telemetry evidence (`/debug/encoders`, fix3)
+### Encoder and telemetry evidence (`/debug/encoders`, fix3.1)
 
-`std_msgs/Float32MultiArray`, best effort, 10 Hz, 40 values. Counters are since boot.
+`std_msgs/Float32MultiArray`, best effort, nominally 10 Hz (every fifth prepared telemetry
+cycle; it is last in the queue and can be deferred or replaced). 48 float32 values;
+counters are since boot and lose unit precision above 2^24. Use deltas, not absolute values.
 
 | Index | Left | Index | Right | Meaning |
 |---:|---|---:|---|---|
-| 0 | raw | 8 | raw | PJRC reader count (decoded, configured inversion) |
-| 1 | position | 9 | position | portable accumulator = `/debug/left|right` z |
-| 2, 3 | edges A, B | 10, 11 | edges A, B | pin-change interrupts on pins 14/15 (left), 11/12 (right) |
-| 4, 5 | level A, B | 12, 13 | level A, B | present input level (pull-up: 1 when floating) |
-| 6 | valid | 14 | valid | last encoder sample accepted |
+| 0 | raw | 8 | raw | PJRC reader count = `/debug/left|right` z (as on fallback f7e52cbc) |
+| 1 | position | 9 | position | portable odometry accumulator (seeded, net steps > 512/tick rejected) |
+| 2, 3 | edges A, B | 10, 11 | edges A, B | serviced pin-change interrupts, pins 14/15 (left), 11/12 (right) |
+| 4, 5 | level A, B | 12, 13 | level A, B | input level when sampled (pull-up: 1 when floating) |
+| 6 | valid | 14 | valid | last encoder sample accepted by the portable layer |
 | 7 | suspect | 15 | suspect | `OAMR_ZD_SUSPECT_*` (1 no edge, 2 jump, 4 wrap) |
 
-16 odometry samples taken, 17 odometry `rcl_publish` OK, 18 publish errors, 19 telemetry
-deferrals, 20 telemetry replacements, 21 I2C short reads, 22 IMU samples withheld,
-23 slowest IMU read (µs), 24 cutoff causes (bits 0–7) and causes seen while latched (bits
-8–15), 25 fault kill on every vector (1 = yes), 26/27 transport writes/reads cut by the
-control deadline, 28 short I2C reads during gyro calibration, 29/30 most A+B edges in one
-20 ms tick (left/right), 31/32 ticks above 128 edges (implausible burst), 33 IMU samples
-published, 34 IMU samples withheld, 35 IMU stuck now, 36 IMU stuck events, 37/38 IMU
-recovery attempts/successes, 39 encoder jumps rejected (both wheels).
+| Index | Meaning |
+|---:|---|
+| 16 | odometry samples taken for publication (fresh, ≤ 40 ms old) |
+| 17 | odometry `rcl_publish` returned OK (not host receipt) |
+| 18 | publish errors, **all topics together** |
+| 19 / 20 | telemetry deferrals / cycles that replaced unpublished messages |
+| 21 | short or failed `I2Cdev::readBytes` (wrapped reads only) |
+| 22 | prepared cycles without an IMU sample (any reason, incl. backoff) |
+| 23 | longest `imu.getData()` call, µs (normally nonzero) |
+| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop stalled) |
+| 25 | fault kill installed on every fatal vector at boot (1) |
+| 26 / 27 | transport writes / reads cut by the 20 ms frame deadline (**counts, not timings**) |
+| 28 | short I2C reads during the last gyro calibration attempt |
+| 29 / 30 | most serviced A+B edges in one control tick, left / right |
+| 31 / 32 | ticks above 6,400 edges/s over the measured tick interval (diagnostic only) |
+| 33 / 34 | IMU samples that passed all checks (eligible, not delivered) / withheld attempts |
+| 35 | stale IMU axes now (bit 0–2 gyro x,y,z; 3–5 accel x,y,z) |
+| 36 | stale-axis events |
+| 37 / 38 | IMU restart attempts / restarts whose `startSensor()` returned true |
+| 39 | encoder jumps rejected from odometry (both wheels) |
+| 41 | longest interval between two **control ticks**, µs (nominal 20,000) |
+| 42 | longest interval between two **safety PIT** callbacks, µs (nominal 1,000) |
+| 43 | longest interval between two sketch loop passes, µs |
+| 44 | longest connected-mode loop pass (ping, spin, telemetry), µs |
+| 45 | reason the last IMU sample was withheld (bit 0 read, 1 calibration, 2 warm-up, 3 stale axis, 4 range) |
+| 46 | gyro calibration accepted (1) |
+| 47 | control ticks run |
 
-Reading it: edges stay 0 while a wheel is turned → no signal reaches the Teensy pin
-(supply, cable, connector). Edges on one channel only → that channel is dead; the decoded
-count only rocks by ±1. Edges and raw move but `/debug/*` z does not → firmware path.
-Index 16 > 0 but no `/odom/unfiltered` on the host → transport/QoS; 16 = 0 → look at 6/7.
+Reading it: edges stay 0 while a wheel is turned → no signal at the Teensy pin (supply,
+cable, connector) **for that wiring state**. Edges on one channel only → that channel is
+dead; the decoded count only rocks by ±1. Raw moves but `/debug` z does not → firmware.
+16 > 0 but no `/odom/unfiltered` on the host → transport/QoS; 16 = 0 → look at 6/7, 14/15.
+The per-pin counts are serviced interrupts, not a lossless edge capture (changes can coalesce).
 
-The trace images (A, B, F) print the same encoder evidence on the USB console every
-500 ms while no agent is connected: `E L(14/15) edgesA … edgesB … levelAB … raw … pos …`.
+The trace images (A, B) print the same encoder evidence on the USB console every 500 ms
+while no agent has been seen: `E L(14/15) edgesA … edgesB … levelAB … raw … pos …`.
 
-### Variant F (fault injection, bench only)
+### Timing structure (T3, fix3.1)
 
-A trace image that additionally accepts `FAULT T` (thermal panic IRQ 64) or `FAULT H`
-(HardFault) plus Enter on the USB console while no agent is connected. It drives FWD (T) or
-REV (H) and 50 % PWM on both wheels for 50 ms with interrupts masked, then takes the fault;
-the fault-context kill must drop all six lines within microseconds, the core's crash wait
-lasts about 8 s, the board reboots and prints the CrashReport. **Drive DC supply off and
-both motors unplugged.** Never for motion; motion commands are refused as in A.
+The 50 Hz control tick runs in its own interrupt (`IRQ_SOFTWARE`, priority 160), paced by
+the 1 ms safety PIT (priority 64) on the free-running GPT1 clock. USB, XRCE, Wire and
+telemetry run in the sketch loop and **cannot delay it**; every board entry point the sketch
+calls masks only the control IRQ while it touches controller state. A sketch loop stalled
+for more than 250 ms while outputs are enabled disarms the drive (cause bit 8); the 500 ms
+command and 2 s host watchdogs and the 21 ms control-tick cutoff are unchanged. Measured
+maxima: indices 41–44.
+
+### Boot and reset state
+
+`startup_middle_hook` drives the six motor pins LOW as GPIO outputs before the core's
+~300 ms USB delay and before C++ constructors; `setup()` then configures PWM. From reset
+until that hook (ROM boot, clocks), and during reflash or brown-out, the pads are inputs:
+**the drive inputs need external pull-downs** (FWD, REV and PWM/speed to the drive COM) for a
+defined inactive state.
+
+### Variant F (fault injection, fixture only)
+
+Built only by a manual workflow run (`fault_fixture_image=true`) into the separate artifact
+`FAULT-INJECTION-FIXTURE-ONLY-F`. Use only with both motors unplugged **and** both drive DC
+inputs isolated, agent stopped before boot. On the console: `ARM F`, then within 5 s
+`FAULT T` (left PWM pin 1 at 10 % with all directions LOW, then the thermal panic IRQ 64) or
+`FAULT H` (left REV pin 21 HIGH with PWM 0, then a HardFault). Refused unless the fault kill
+is installed on every vector. LED pin 13 goes HIGH just before the fault as a timing marker.
+After the ~8 s crash wait the board resets and prints the CrashReport.
 
 ## Build on Ubuntu 24.04
 

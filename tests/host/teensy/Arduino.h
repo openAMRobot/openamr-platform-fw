@@ -22,6 +22,10 @@ void pinMode(uint8_t pin, int mode);
 extern uint32_t test_encoder_edges[2][2];
 extern int test_pin_levels[64];
 inline int digitalRead(uint8_t pin) { return pin < 64u ? test_pin_levels[pin] : 0; }
+/* Control-tick IRQ double (T3): pends from the safety PIT, NVIC mask state. */
+extern unsigned test_ctl_pends;
+extern bool test_ctl_masked;
+extern unsigned char test_ctl_priority;
 /* RAM vector table double, as the core leaves it before setup() (T1). */
 #define OAMR_TEST_VECTORS 176u
 extern void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);

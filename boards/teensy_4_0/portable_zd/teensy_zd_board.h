@@ -19,6 +19,15 @@ typedef struct {
     uint32_t enc_edge_last[OAMR_ZD_WHEELS];
     uint32_t enc_edge_max_tick[OAMR_ZD_WHEELS];
     uint32_t enc_edge_bursts[OAMR_ZD_WHEELS];
+    /* Control tick in its own IRQ (T3): pacing and measured timing. */
+    volatile uint8_t ctl_running;
+    volatile uint64_t ctl_req_us;
+    uint64_t ctl_last_us;
+    uint32_t ctl_max_gap_us; /* longest interval between two control ticks */
+    uint32_t ctl_ticks;
+    volatile uint32_t fg_alive_us; /* low 32 bits of board time at the last loop pass */
+    volatile uint8_t fg_seen;
+    uint32_t fg_max_gap_us;        /* longest interval between two loop passes */
     uint32_t publish_errors;
     uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
@@ -59,14 +68,20 @@ typedef struct {
     uint32_t suspect[OAMR_ZD_WHEELS];  /* OAMR_ZD_SUSPECT_* */
     bool valid[OAMR_ZD_WHEELS];
     uint32_t max_edges_per_tick[OAMR_ZD_WHEELS]; /* A+B edges in one 20 ms tick, maximum */
-    uint32_t edge_bursts[OAMR_ZD_WHEELS]; /* ticks above OAMR_TEENSY_EDGE_BURST */
+    uint32_t edge_bursts[OAMR_ZD_WHEELS]; /* ticks above OAMR_TEENSY_EDGE_BURST_PER_S */
 } teensy_zd_encoder_diag_t;
 
-/* A+B edges in one 20 ms control tick above which the tick is counted as
- * an implausible burst: 128 edges = 6.25 wheel rev/s at 1,024 edges/rev,
- * 4.7x the 80 rpm ceiling. Counted, never dropped: the quadrature layer
- * separately rejects > 512 counts per tick as a JUMP (encoder suspect). */
-#define OAMR_TEENSY_EDGE_BURST 128u
+/* Serviced A+B edges per second, over the measured control-tick interval,
+ * above which the tick is counted as an implausible burst: 6,400/s = 6.25
+ * wheel rev/s at 1,024 edges/rev, 4.7x the 80 rpm ceiling. Diagnostic only,
+ * nothing is dropped. The quadrature layer separately rejects a net step of
+ * more than 512 counts per tick (JUMP) from the odometry accumulator; the raw
+ * PJRC count on /debug/left|right z is never filtered. */
+#define OAMR_TEENSY_EDGE_BURST_PER_S 6400u
+
+/* Called from the core's startup_middle_hook (before the USB delay and the
+ * C++ constructors): the six motor pins become GPIO outputs driven LOW. */
+void teensy_zd_board_early_neutral(void);
 
 /* First call in setup(), before any USB wait or trace output: configures the
  * six motor pins inactive and installs the fault-context motor kill. Also
@@ -83,9 +98,17 @@ void teensy_zd_board_setup(void);
 void teensy_zd_board_start_safety(void);
 #endif
 
-/* Normal 50 Hz control call from the main loop. An independent 1 ms PIT ISR
- * cuts physical outputs if this loop, a command or the host misses its deadline. */
+/* The 50 Hz control tick. On the target it runs only in the control IRQ
+ * (IRQ_SOFTWARE, paced by the safety PIT); the sketch must not call it. Host
+ * tests call it directly in place of that IRQ. The 1 ms PIT cuts physical
+ * outputs if this tick, a command or the host misses its deadline. */
 void teensy_zd_board_tick(void);
+/* Nesting depth of the control-IRQ mask held by board entry points (0 when
+ * no entry point is active). */
+uint32_t teensy_zd_ctl_lock_depth(void);
+/* Called once per sketch loop pass. If armed and the loop stalls longer than
+ * 250 ms, the control tick disables (cause bit 8). */
+void teensy_zd_foreground_alive(void);
 
 bool teensy_zd_cmd_vel(const double twist[6]);
 void teensy_zd_tune(const double twist[6]);
@@ -99,11 +122,12 @@ uint32_t teensy_zd_inhibit(void);
 void teensy_zd_debug(oamr_zd_debug_t *debug);
 void teensy_zd_encoder_diag(teensy_zd_encoder_diag_t *diag);
 #ifdef OAMR_TEENSY_FAULT_TEST
-/* BENCH FAULT-INJECTION IMAGE ONLY (variant F, drive DC off, motors
- * unplugged). Drives FWD ('T') or REV ('H') and 50 % PWM on both wheels for
- * 50 ms with interrupts masked, then takes the thermal panic IRQ ('T') or a
- * HardFault ('H'); the motor kill must drop all six lines. Never returns. */
-void teensy_zd_fault_test(char kind);
+/* FAULT-INJECTION FIXTURE IMAGE ONLY (variant F, manual CI build; both
+ * motors unplugged AND both drive DC inputs isolated). 'T': left PWM 10 %
+ * then the thermal panic IRQ; 'H': left REV high then a HardFault. Returns
+ * false (refused) unless the fault kill is on every vector; otherwise never
+ * returns. */
+bool teensy_zd_fault_test(char kind);
 #endif
 void teensy_zd_odom(oamr_zd_odom_t *odom);
 /* True once per new valid odometry sample no older than two control periods;
