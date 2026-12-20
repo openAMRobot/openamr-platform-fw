@@ -55,6 +55,12 @@ oamr_add_lift_test(test_lift_blocking)
 oamr_add_lift_test(test_lift_permit)
 oamr_add_lift_test(test_arm_status)
 
+# The text that describes the blocking set is read against the bits (the header and section 11 of the design document).
+oamr_add_lift_test(test_lift_blocking_contract)
+target_compile_definitions(test_lift_blocking_contract PRIVATE
+    LIFT_BLOCKING_HEADER="${REPO_ROOT}/firmware/lift_link/include/oamr/lift_blocking.h"
+    LIFT_PERMIT_DOC="${REPO_ROOT}/docs/safety/h723-lift-permit.md")
+
 # The settings header (boards/stm32/OpenAMRobot/Config/oamr_lift_config.h): the defaults, and the refusals the compiler enforces.
 set(LIFT_CONFIG_DIR "${REPO_ROOT}/boards/stm32/OpenAMRobot/Config")
 add_executable(test_lift_config test_lift_config.c)
