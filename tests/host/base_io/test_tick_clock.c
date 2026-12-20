@@ -947,6 +947,109 @@ static void test_a_proof_does_not_survive_a_freeze_of_both_inputs(void)
     CHECK(!oamr_tick_clock_proven(&clock));
 }
 
+/* ---- Closing check of round 5, finding B1: only MEASURED progress of the fine counter may serve the watchdog ----
+ * An inferred whole wrap advances the time but measures nothing: the HAL tick moved, TIM13 did not. */
+
+static void proven_clock(oamr_tick_clock_t *clock, int service, uint32_t *ref, uint32_t *fine)
+{
+    uint64_t now = 0u;
+    unsigned int i;
+
+    CHECK((service ? oamr_tick_clock_init_service : oamr_tick_clock_init)(clock, FINE_BITS, FINE_HZ, TOL_MS));
+    *ref = 1000u;
+    *fine = 0u;
+    CHECK(oamr_tick_clock_update(clock, *fine, *ref, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 40u; i++) {
+        *ref += 1u;
+        *fine += 1000u;
+        CHECK(oamr_tick_clock_update(clock, *fine & 0xFFFFu, *ref, &now) == OAMR_TICK_OK);
+    }
+    CHECK(oamr_tick_clock_proven(clock));
+}
+
+static void test_a_measured_step_gives_progress_once_and_an_inferred_wrap_gives_none(void)
+{
+    static const uint32_t gaps[] = {64u, 65u, 66u, 70u, 100u, 130u, 1000u};
+    unsigned int service;
+    unsigned int g;
+
+    for (service = 0u; service < 2u; service++) {
+        for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+            oamr_tick_clock_t clock;
+            uint64_t now = 0u;
+            uint32_t ref;
+            uint32_t fine;
+
+            proven_clock(&clock, (int)service, &ref, &fine);
+            /* The last healthy step was measured: one use of the flag, and only one. */
+            CHECK(oamr_tick_clock_take_progress(&clock));
+            CHECK(!oamr_tick_clock_take_progress(&clock));
+            /* The HAL tick moves by the gap, TIM13 stands still: a whole wrap is inferred (64 to 66 ms), or the
+             * counters disagree (RESYNCED). Neither is progress of the fine counter. */
+            ref += gaps[g];
+            (void)oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now);
+            CHECK(!oamr_tick_clock_take_progress(&clock));
+            CHECK(!oamr_tick_clock_take_progress(&clock));
+        }
+    }
+}
+
+static void test_a_healthy_measured_step_after_an_inferred_wrap_serves_again(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref;
+    uint32_t fine;
+
+    proven_clock(&clock, 1, &ref, &fine);
+    CHECK(oamr_tick_clock_take_progress(&clock));
+    ref += 65u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_proven(&clock)); /* the time is right and the proof is 65 ms old: still usable */
+    CHECK(!oamr_tick_clock_take_progress(&clock));
+    ref += 1u;
+    fine += 1000u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    CHECK(oamr_tick_clock_take_progress(&clock)); /* TIM13 measured 1 ms again */
+}
+
+static void test_a_step_in_which_tim13_did_not_move_gives_no_progress(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref;
+    uint32_t fine;
+
+    proven_clock(&clock, 1, &ref, &fine);
+    CHECK(oamr_tick_clock_take_progress(&clock));
+    /* 1 ms of the HAL tick, 0 ticks of TIM13: inside the tolerance of 2 ms, so not yet a failure, and not progress. */
+    ref += 1u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    CHECK(!oamr_tick_clock_take_progress(&clock));
+    ref += 1u;
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    CHECK(!oamr_tick_clock_take_progress(&clock));
+}
+
+static void test_a_resync_or_a_backwards_step_gives_no_progress(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref;
+    uint32_t fine;
+
+    proven_clock(&clock, 0, &ref, &fine);
+    CHECK(oamr_tick_clock_take_progress(&clock));
+    ref += 1u;
+    fine += 40000u; /* the counter jumped */
+    CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_RESYNCED);
+    CHECK(!oamr_tick_clock_take_progress(&clock));
+    proven_clock(&clock, 0, &ref, &fine);
+    CHECK(oamr_tick_clock_take_progress(&clock));
+    CHECK(oamr_tick_clock_update(&clock, (fine + 1000u) & 0xFFFFu, ref - 1u, &now) == OAMR_TICK_BACKWARDS);
+    CHECK(!oamr_tick_clock_take_progress(&clock));
+}
+
 int main(void)
 {
     RUN(test_ticks_to_us);
@@ -980,5 +1083,9 @@ int main(void)
     RUN(test_a_clock_starts_unproven_and_is_proven_by_a_completed_window);
     RUN(test_the_start_does_not_age_into_proof_when_the_reference_stands_still);
     RUN(test_a_proof_does_not_survive_a_freeze_of_both_inputs);
+    RUN(test_a_measured_step_gives_progress_once_and_an_inferred_wrap_gives_none);
+    RUN(test_a_healthy_measured_step_after_an_inferred_wrap_serves_again);
+    RUN(test_a_step_in_which_tim13_did_not_move_gives_no_progress);
+    RUN(test_a_resync_or_a_backwards_step_gives_no_progress);
     return TEST_END();
 }
