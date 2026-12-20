@@ -44,6 +44,12 @@ bool board_can2_start(void)
   {
     return false;
   }
+  /* The shared pop helper (board_fdcan_rx.c) is qualified in blocking mode only (independent firmware audit, 19 Dec spot-check, finding H6, question 4): checked before the notification
+   * and the start, as for FDCAN1 and FDCAN3; a controller that is not in blocking mode does not start (the BMS path reports init_fault 3, the BMS is never heard, motion is inhibited). */
+  if (((hfdcan2.Instance->RXF0C & FDCAN_RXF0C_F0OM) >> FDCAN_RXF0C_F0OM_Pos) != FDCAN_RX_FIFO_BLOCKING)
+  {
+    return false;
+  }
   if (HAL_FDCAN_ActivateNotification(&hfdcan2, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0U) != HAL_OK)
   {
     return false;

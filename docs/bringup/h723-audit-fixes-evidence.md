@@ -69,6 +69,35 @@ previous commit); Release `.elf` `ef6ac4d3a99422f089a6c2d1f029300207c54aa2c5eb21
 warnings; the early-boot disassembly check, the DMA, memory-policy and FDCAN checks pass. Host tests with ASan and UBSan from a fresh clone:
 `base_io` 14/14, `common` 1/1, `drive` 11/11; `tools/ci` 78 tests and `tests/renode/early_boot` 5 tests.
 
+## H1, third round: the clock starts unproven and the watchdog follows progress
+
+Independent firmware audit, 19 Dec round-4 spot-check (blocker H1). Counterexamples, all red on 083b195 in commit `53f934a`
+(CI run below) and green after the fix:
+
+| Counterexample | Test | Result before | Result after |
+|---|---|---|---|
+| An unchanged first pass | `test_an_unchanged_first_pass_is_invalid_and_does_not_refresh` | valid, refreshed once | invalid, no refresh (and the same for 8 more passes) |
+| Time valid from the first sample | `test_time_becomes_valid_only_after_a_completed_proof_window`, `test_a_clock_starts_unproven_and_is_proven_by_a_completed_window` | valid at pass 1 | valid at pass 20 (window of 20 ms) |
+| Both inputs frozen after 40 healthy ms | `test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh`, `test_a_proof_does_not_survive_a_freeze_of_both_inputs` | 10,000 refreshes in 10,000 passes | 0 refreshes, time invalid after at most 16 passes, the inputs and the A/M reading dropped |
+| TIM13 frozen 65 ms (130, 1000) after the first sample | `test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid` | valid on the start credit | invalid, no refresh |
+| A constant count every 65 ms | `test_the_65_ms_constant_count_never_refreshes_even_once` | one refresh | none |
+| A reference that does not advance | `test_the_start_does_not_age_into_proof_when_the_reference_stands_still` | usable for ever | never usable |
+
+The class is "every path that reports time valid or serves the independent watchdog": one judge (`board_clock_usable` in
+`board_loop_pass()`), one refresh behind the loop gate and `board_clock_take_progress()`, and no `oamr_tick_status_ok()` in board code
+(`test_every_path_that_reports_time_valid_goes_through_the_proof`). The users of equal time (`board_sense_fresh`, the debounce) are
+only reached from the valid branch; with both inputs frozen they see at most 8 passes of equal time before the branch is closed.
+
+Healthy cases that changed on purpose: the first 19 passes of 1 ms are invalid (they refresh nothing), a loop faster than the HAL
+tick refreshes once per HAL tick (100,000 refreshes for 400,000 passes in the test), and the running-counter tests expect the usable
+state from the first completed window. They are otherwise unchanged: the long runs, the slow-sampling gaps up to 63 ms, the
+45 ms stall, the freeze at every phase (at most 5 reference ms from the freeze to the last usable pass), the jump latch.
+
+**Unconfirmed (bench item 22).** The 8-pass rule assumes that the shortest loop pass is at least 1 us, a fine tick of TIM13: an
+estimate from the cost of the 64-bit divisions in the time conversion, not a measurement. The time from the start to the first
+refresh and the behaviour after a 60 ms halt are host-model results, not measured. A common-mode freeze that also stops the loop
+is not detectable by the loop and is caught by the independent watchdog: the loop is not running to refresh it.
+
 ## IWDG debug-halt policy, option B (Debug freezes, Release does not)
 
 Independent firmware audit, 19 Dec spot-check. The freeze bit (`DBGMCU_APB4FZ1.DBG_IWDG1`, bit 18) was set in every build,
@@ -196,6 +225,71 @@ Image of this commit (Release / Debug, text data bss): 31432 16 7504 / 65444 16 
 `f90c421a1c6d13380d0fe4be7cd7d3bf5de35c7d72db8422df36b5acfe55890c` (the Debug `.elf` embeds the build path).
 0 compiler warnings; the DMA, memory-policy and FDCAN checks pass. The H7 images in the section below are those of
 the commit before this one; every later image hash is in the section of its commit.
+
+## H4, third round: the early-boot checker fails closed
+
+Independent firmware audit, 19 Dec round-4 spot-check, row "H4 static checker". The audit's verdict on the **binaries** was
+"none of these sequences", and on the **checker** "no as an exhaustive rule": it looked for known-bad patterns, stopped at the first
+matching call, tracked literals linearly and did not model writeback or control flow. Four listings that the checker accepted are now
+unit tests that must fail (red on 083b195 in 53f934a, run 50552707112): a `bl helper` in `Reset_Handler` before the call, a
+`bx r4` in the early routine, a stack load, and a writeback store followed by a store at an unintended offset.
+
+The class is "a check that enumerates what is forbidden": it is replaced by one that enumerates what is allowed.
+
+| Rule | Check |
+|---|---|
+| The exact reset prefix | the first instruction of `Reset_Handler` loads SP from a flash literal equal to 0x20020000 (the top of RAM), the second is `bl ExitRun0Mode`; nothing else runs before it |
+| An allow-list of instructions | register moves, arithmetic and shifts on r0 to r12, compares, conditional and unconditional branches to an instruction of the function, `bx lr`, barriers, `nop`, `wfi`, `wfe`, `ldr` and `str` of the form `[rB]` or `[rB, #imm]`; every other mnemonic (including `push`, `pop`, `bl`, `blx`, `bx rN`, `ldm`, `stm`, `mrs`, `msr`, `svc`) is an error |
+| No stack, no pc, no lr as operand | any sp, lr or pc operand other than `ldr rN, [pc, #imm]` and `bx lr` is an error; no writeback, post-index, register offset |
+| Constant bases on every path | a forward data-flow over the control-flow graph (merge: equal constants stay, anything else becomes unknown) gives every load and store a base that is a flash literal on every path to it |
+| Listed addresses only | loads: PWR_CR1, PWR_CSR1, PWR_CR3, RCC_RSR, RTC_BKP0R; stores: PWR_CR1, PWR_CR3, RCC_RSR, RTC_BKP0R, SCB_AIRCR; at least PWR_CR3 and SCB_AIRCR are stored |
+| Closed control flow | no branch out of the function (a tail call), none into the literal pool, no unreachable instruction, the function cannot fall off its end |
+
+The real binaries of this commit pass (Debug and Release). `test_a_join_of_a_constant_and_an_unknown_register_is_unknown_in_either_order`,
+`test_the_sp_literal_must_be_the_top_of_ram` and the form tests (`test_indirect_and_stack_forms_are_errors`,
+`test_an_unknown_instruction_is_an_error`) are the new regression tests. Mutations of the checker (allow-list ignored, join that keeps the last
+path, the prefix not required, writeback accepted) turn 1, 1, 3 and 2 tests red.
+
+**Unconfirmed.** The allow-list is a set of instruction forms in objdump text, not a model of the Cortex-M7: it does not know that `ldr rN, [rB, #imm]`
+with a constant base reads a device register without side effects, and it does not cover an exception taken in the early path (a
+fault would stack; no pre-ready NMI or fault was qualified, as the audit says). It checks the images of this build with GNU Arm 13.2.rel1.
+
+## H4, round 5: 3 attempts, then park, with the count in a backup register
+
+Independent firmware audit, 19 Dec round-4 spot-check, answer 13, and the owner's decision: no endless reset loop. Red on 083b195 in
+53f934a, run 50552707048 (the Renode check: never-ready gave 10 entries and 9 resets in 0.3 s, no park, the count register unused).
+
+**Design** (the code is `ExitRun0Mode` in `system_stm32h7xx.c`, the numbers `oamr_early_boot.h`): the count of failed waits is in `RTC_BKP0R`, trusted only
+after a software reset (`RCC_RSR.SFTRSTF`) and only with the marker `0x4F41` in the upper half; a count of 3 parks at the next entry before PWR_CR3 is written; the
+park clears the reset flags and sleeps in WFI; a register that does not read back what was written parks at the first failed wait; a ready regulator
+clears a count that is not clear. The class is "a bound that depends on state which a reset may or may not preserve": the state is read only under a condition (SFTRSTF)
+that says it was written by this code, validated by a marker, read back after the write, and cleared both by success and by the park's own clearing of the flags, so that
+a state that survives where it should not (VBAT) or is lost where it should not (a register that cannot be written) can never make the loop longer than 3 waits.
+
+| Scenario (Renode, Debug and Release) | Expected | What it proves |
+|---|---|---|
+| never-ready | Reset_Handler x4, SYSRESETREQ x3, main x0, count 0x4F410003, RMVF written, no RAM write, no RCC or RTC word but RSR and BKP0R | exactly 3 resets then a park |
+| ready-at-start, delayed-ready | main x1, count 0 | no change for a healthy supply |
+| recovers-on-attempt-2, -3 | main x1, count cleared | recovery on the 2nd and 3rd wait |
+| parked-on-entry | Reset_Handler x1, main x0, PWR_CR3 not written | count 3 after a software reset parks at once, even with a ready flag |
+| external-reset-after-park | a fresh sequence of 3, then a park | NRST or a power cycle (SFTRSTF clear) starts again |
+| pin-reset-clears-a-stale-count | main x1, count 0 | a stale count does not survive a good boot |
+| garbage-in-the-count-register | a fresh sequence | a value that is not a count is 0 |
+| count-register-not-writable | Reset_Handler x1, SYSRESETREQ x0 | no count, no loop: park at the first failed wait |
+
+Negative controls that must fail, in the same workflow: the image before the RAM fix (`d7bf88b`: RAM writes before ready) and the endless-reset-loop image
+(`083b195`: never-ready does not park). The Renode model keeps `RTC_BKP0R` and `RCC_RSR` across a machine reset (plain `MappedMemory`, whose `Reset()` does nothing) and
+sets SFTRSTF at each entry but the first, which is what RM0468 Table 52 says a CPU-requested reset does; that is a model of the documented behaviour, not a
+measurement. The checker `tools/ci/check_early_boot.py` allows exactly these registers and requires all five stores.
+
+**Disassembly** (Release 0x08000450, Debug in the CI log): see the report of this round; `ExitRun0Mode` is 164 bytes in the Release image (code of r0 to r3 and a 7-word literal pool), with no stack,
+no call and no other register.
+
+**Unconfirmed, and the bench item that closes it.**
+- The backup register can be written before ACTVOSRDY with only DBP set (RM0468 gives no restriction for peripheral registers in Run*, only for RAM): item 23.
+- The reset flags after a power-on reset with VBAT held, and recovery by NRST and by a power cycle: items 23 and 24. The rule relies on SFTRSTF being clear after both.
+- The pin bias during the reset sequence and in the park: item 25 (a hardware item).
+- The 10 ms remains a lower bound, not a regulator specification (item 18).
 
 ## H7: stdio hooks that nothing defines
 

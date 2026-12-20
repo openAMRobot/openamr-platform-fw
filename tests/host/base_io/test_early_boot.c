@@ -28,6 +28,17 @@ static void test_count_is_the_minimum_wait_at_the_fastest_clock(void)
           OAMR_EARLY_PWR_READY_MIN_WAIT_US);
 }
 
+static void test_three_attempts_then_a_park(void)
+{
+    /* The count is the upper half marker and a number from 0 to 3 in the lower half (independent firmware audit,
+     * 19 Dec round-4 spot-check, answer 13). */
+    CHECK(OAMR_EARLY_MAX_ATTEMPTS == 3);
+    CHECK((OAMR_EARLY_COUNT_MAGIC & 0xFFFF) == 0);
+    CHECK(((OAMR_EARLY_COUNT_MAGIC | OAMR_EARLY_MAX_ATTEMPTS) ^ OAMR_EARLY_COUNT_MAGIC) == OAMR_EARLY_MAX_ATTEMPTS);
+    /* Three waits of at least the minimum each, before the park. */
+    CHECK(OAMR_EARLY_MAX_ATTEMPTS * OAMR_EARLY_PWR_READY_MIN_WAIT_US >= 30000);
+}
+
 static void test_wait_is_at_least_the_minimum_across_the_clock_band(void)
 {
     uint64_t hz;
@@ -68,6 +79,7 @@ static void test_an_off_by_tolerance_count_would_have_been_caught(void)
 int main(void)
 {
     RUN(test_count_is_the_minimum_wait_at_the_fastest_clock);
+    RUN(test_three_attempts_then_a_park);
     RUN(test_wait_is_at_least_the_minimum_across_the_clock_band);
     RUN(test_a_slower_loop_only_lengthens_the_wait);
     RUN(test_an_off_by_tolerance_count_would_have_been_caught);

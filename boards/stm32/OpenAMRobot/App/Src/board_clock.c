@@ -36,6 +36,11 @@ bool board_clock_usable(oamr_tick_status_t status)
   return oamr_tick_clock_usable(&board_clock, status);
 }
 
+bool board_clock_take_progress(void)
+{
+  return oamr_tick_clock_take_progress(&board_clock);
+}
+
 bool board_clock_failed(void)
 {
   return oamr_tick_clock_failed(&board_clock);

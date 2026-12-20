@@ -251,7 +251,7 @@ What that rule is, and is not:
 
 - **The 200 ms is counted from the last VALID grant that CTL-017 RECEIVED**, plus the service latency of the receiver. It is **not** a 200 ms deadline from the moment the H723 clock failed: grants that were already accepted by the CAN controller of the base (it retries by itself and keeps its queue) can still go out and be received after the failure, each one advancing the receiver's timer. A grant that is already in the hardware is not recalled (the tracker cancels queued grants only when a deny is queued, and the lift poll does nothing on a failed clock).
 - The 200 ms is the receiver's setting (`OAMR_LIFT_PERMIT_STALE_MS`, CTL-017 0x1402:05); this firmware only records it. Nothing here measures it.
-- **Unconfirmed, a bench item before powered motion** (first power-up checklist, item 60): on the real receiver, with grants queued in the controller of the base and the H723 clock made to fail, verify (a) that the permit expires at the receiver, (b) that its outputs are inhibited, (c) that nothing is replayed when the queued grants go out or when the link comes back, and (d) the real worst-case time from the last valid grant received.
+- **Unconfirmed, a bench item before powered motion** (first power-up checklist, item 68): on the real receiver, with grants queued in the controller of the base and the H723 clock made to fail, verify (a) that the permit expires at the receiver, (b) that its outputs are inhibited, (c) that nothing is replayed when the queued grants go out or when the link comes back, and (d) the real worst-case time from the last valid grant received.
 
 ## 9. What this does not prove
 

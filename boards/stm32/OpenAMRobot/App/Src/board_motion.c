@@ -163,6 +163,12 @@ static oamr_motion_tx_t ops_controlword_tx(void *ctx, uint32_t request, uint64_t
   }
 }
 
+static uint64_t ops_last_accept_us(void *ctx)
+{
+  (void)ctx;
+  return board_can1_last_accept_us();
+}
+
 static bool ops_send_zero_targets(void *ctx)
 {
   const oamr_wheel_speeds_t zero = {0.0f, 0.0f};
@@ -225,6 +231,7 @@ oamr_drive_control_t *board_motion_init(uint64_t now_us, oamr_drive_backend_t ba
   mops.last_controlword_request = ops_last_controlword_request;
   mops.controlword_tx = ops_controlword_tx;
   oamr_motion_init(&sup, &mcfg, &mops);
+  oamr_motion_set_accept_clock(&sup, ops_last_accept_us); /* the enqueue of a stop frame is the acceptance boundary of the controller */
   first_cause = OAMR_STOP_NONE;
   last_state = OAMR_MOTION_DISABLED;
 

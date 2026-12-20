@@ -59,6 +59,11 @@ bool board_clock_usable(oamr_tick_status_t status)
     return oamr_tick_clock_usable(&sim_clock, status);
 }
 
+bool board_clock_take_progress(void)
+{
+    return oamr_tick_clock_take_progress(&sim_clock);
+}
+
 void board_clock_init(void)
 {
     uint64_t first = 0u;
@@ -241,19 +246,28 @@ static void test_healthy_loop_refreshes_every_pass(void)
     for (i = 0u; i < 100000u; i++) {
         healthy(1u);
     }
-    CHECK(refreshes == 100000u);
+    /* The clock starts unproven: the first 19 passes are invalid (nothing refreshed, the inputs and the A/M
+     * reading dropped), the 20th completes the first proof window and every pass after it refreshes. */
+    CHECK(refreshes == 100000u - 19u);
     CHECK(!board_clock_failed());
-    CHECK(sense_invalidations == 0u);
-    CHECK(io_resets == 0u);
+    CHECK(sense_invalidations == 19u);
+    CHECK(io_resets == 19u);
     CHECK(board_loop_time_valid());
-    CHECK(uros_polls == 100000u && uros_lost == 0u && drive_polls == 100000u && bms_polls == 100000u && status_polls == 100000u); /* a healthy pass runs them all */
-    CHECK(lift_polls == 100000u);
-    /* Passes faster than the HAL tick: three of four see the same millisecond. */
+    /* A healthy pass runs every poll; the first 19 passes were invalid (the clock starts unproven) and ran none of them. */
+    CHECK(uros_polls == 100000u - 19u);
+    CHECK(uros_lost == 19u); /* the invalid passes of the unproven start clear the pending uROS state */
+    CHECK(drive_polls == 100000u - 19u);
+    CHECK(bms_polls == 100000u - 19u);
+    CHECK(status_polls == 100000u - 19u);
+    CHECK(lift_polls == 100000u - 19u); /* the lift permit and its link are polled on a valid pass only */
+    /* Passes faster than the HAL tick: three of four see the same millisecond and add no progress, so the
+     * watchdog is refreshed once per HAL tick (new checked progress), 100,000 times for 400,000 passes. */
     refreshes = 0u;
     for (i = 0u; i < 400000u; i++) {
         pass(((i % 4u) == 3u) ? 1u : 0u, 250u);
     }
-    CHECK(refreshes == 400000u);
+    CHECK(refreshes == 100000u);
+    CHECK(board_loop_time_valid());
     CHECK(!board_clock_failed());
 }
 
@@ -268,7 +282,8 @@ static void test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing(void)
         for (i = 0u; i < 3000u; i++) {
             healthy(period[p]);
         }
-        CHECK(refreshes == 3000u);
+        /* Valid from the pass in which 20 ms of proven reference time have been added. */
+        CHECK(refreshes == 3000u - (period[p] >= 20u ? 0u : ((20u + period[p] - 1u) / period[p]) - 1u));
         CHECK(!board_clock_failed());
     }
     /* 1 ms passes with a healthy stall of 45 ms (the service budget) every 200 passes. */
@@ -276,7 +291,7 @@ static void test_healthy_loop_with_slow_passes_and_stalls_keeps_refreshing(void)
     for (i = 0u; i < 4000u; i++) {
         healthy(((i % 200u) == 199u) ? 45u : 1u);
     }
-    CHECK(refreshes == 4000u);
+    CHECK(refreshes == 4000u - 19u);
     CHECK(!board_clock_failed());
     CHECK(board_loop_time_valid());
 }
@@ -307,7 +322,7 @@ static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy
     for (i = 0u; i < 200u + healthy_ms; i++) {
         healthy(1u);
     }
-    CHECK(refreshes == 200u + healthy_ms);
+    CHECK(refreshes == 200u + healthy_ms - 19u);
     freeze_at = sim_ref;
     /* TIM13 stops while the HAL tick runs. */
     for (i = 0u; i < 2000u; i++) {
@@ -518,7 +533,7 @@ static void test_the_time_guard_for_other_pollers(void)
             polls++;
         }
     }
-    CHECK(polls == 500u);
+    CHECK(polls == 500u - 19u);
     for (i = 0u; i < 500u; i++) {
         pass(1u, 0u);
         polls_unguarded++;
@@ -526,8 +541,110 @@ static void test_the_time_guard_for_other_pollers(void)
             polls++;
         }
     }
-    CHECK(polls <= 500u + 3u);
+    CHECK(polls <= 500u - 19u + 3u);
     CHECK(polls_unguarded == 1000u);
+    CHECK(!board_loop_time_valid());
+}
+
+/* ---- Round 5, finding H1 (independent firmware audit, 19 Dec round-4 spot-check) ---------------
+ * The clock started with the proof already granted, and a proof only ever aged in reference time, so
+ * an unchanging reference kept it fresh. Each test is one counterexample of the audit. */
+
+static void test_an_unchanged_first_pass_is_invalid_and_does_not_refresh(void)
+{
+    unsigned int i;
+
+    sim_start();
+    board_loop_pass(); /* nothing has moved since the first sample at init */
+    CHECK(!board_loop_time_valid());
+    CHECK(refreshes == 0u);
+    for (i = 0u; i < 8u; i++) {
+        board_loop_pass();
+    }
+    CHECK(!board_loop_time_valid());
+    CHECK(refreshes == 0u);
+    CHECK(sense_invalidations > 0u);
+}
+
+static void test_time_becomes_valid_only_after_a_completed_proof_window(void)
+{
+    unsigned int i;
+    unsigned int first_valid = 0u;
+
+    sim_start();
+    for (i = 1u; i <= 60u; i++) {
+        healthy(1u);
+        if (board_loop_time_valid() && first_valid == 0u) {
+            first_valid = i;
+        }
+        if (first_valid == 0u) {
+            CHECK(refreshes == 0u);
+        }
+    }
+    /* 20 ms of proven reference time (window_ms), not the first sample. */
+    CHECK(first_valid == 20u);
+    CHECK(refreshes >= 40u);
+    for (i = 0u; i < 5000u; i++) {
+        healthy(1u);
+    }
+    CHECK(board_loop_time_valid());
+    CHECK(!board_clock_failed());
+}
+
+static void test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh(void)
+{
+    unsigned int i;
+    unsigned int before;
+    unsigned int became_invalid = 0u;
+
+    sim_start();
+    for (i = 0u; i < 40u; i++) {
+        healthy(1u);
+    }
+    CHECK(board_loop_time_valid());
+    before = refreshes;
+    /* TIM13 and the HAL tick both stand still: nothing moves, the loop keeps running. */
+    for (i = 1u; i <= 10000u; i++) {
+        pass(0u, 0u);
+        if (!board_loop_time_valid() && became_invalid == 0u) {
+            became_invalid = i;
+        }
+    }
+    CHECK(refreshes == before);
+    CHECK(became_invalid != 0u && became_invalid <= 16u);
+    CHECK(!board_loop_time_valid());
+    CHECK(sense_invalidations > 0u);
+    CHECK(io_resets > 0u);
+}
+
+static void test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid(void)
+{
+    static const uint32_t gaps[] = {65u, 130u, 1000u};
+    unsigned int g;
+    unsigned int i;
+
+    for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+        sim_start();
+        pass(gaps[g], 0u);
+        CHECK(!board_loop_time_valid());
+        CHECK(refreshes == 0u);
+        for (i = 0u; i < 100u; i++) {
+            pass(1u, 0u);
+        }
+        CHECK(!board_loop_time_valid());
+        CHECK(refreshes == 0u);
+    }
+}
+
+static void test_the_65_ms_constant_count_never_refreshes_even_once(void)
+{
+    unsigned int i;
+
+    sim_start();
+    for (i = 0u; i < 10000u; i++) {
+        pass(65u, 0u);
+    }
+    CHECK(refreshes == 0u);
     CHECK(!board_loop_time_valid());
 }
 
@@ -545,5 +662,10 @@ int main(void)
     RUN(test_a_jump_is_latched);
     RUN(test_a_reference_stall_of_3_ms_is_a_jump_and_is_latched);
     RUN(test_the_time_guard_for_other_pollers);
+    RUN(test_an_unchanged_first_pass_is_invalid_and_does_not_refresh);
+    RUN(test_time_becomes_valid_only_after_a_completed_proof_window);
+    RUN(test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh);
+    RUN(test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid);
+    RUN(test_the_65_ms_constant_count_never_refreshes_even_once);
     return TEST_END();
 }

@@ -111,6 +111,13 @@ void oamr_motion_init(oamr_motion_t *m, const oamr_motion_config_t *cfg, const o
     m->cause = OAMR_STOP_BOOT;
 }
 
+void oamr_motion_set_accept_clock(oamr_motion_t *m, uint64_t (*last_accept_us)(void *ctx))
+{
+    if (m != NULL) {
+        m->accept_clock = last_accept_us;
+    }
+}
+
 bool oamr_motion_permit(const oamr_motion_t *m)
 {
     return m != NULL && m->state == OAMR_MOTION_ENABLED; /* in a quick stop the drive brakes at its own deceleration: only zero targets go out */
@@ -157,7 +164,26 @@ static void begin_episode(oamr_motion_t *m)
     m->disable_confirm_us = 0u;
     m->disable_block = OAMR_CONFIRM_NONE;
     m->first_cw_set = false;
+    m->first_request = 0u;
+    m->qs_request = 0u;
+    m->disable_request = 0u;
     (void)memset(&m->ev, 0, sizeof(m->ev));
+}
+
+/* The acceptance boundary of the frame that the controller took last: never earlier than the pass that asked for it. */
+static uint64_t accepted_at(const oamr_motion_t *m, uint64_t now_us)
+{
+    const uint64_t t = (m->accept_clock != NULL) ? m->accept_clock(m->ops.ctx) : 0u;
+
+    return (t > now_us) ? t : now_us;
+}
+
+/* The request is still queued in the controller (accepted, not finished). A retry of the same controlword would only queue a duplicate behind it. */
+static bool request_queued(const oamr_motion_t *m, uint32_t request)
+{
+    uint64_t t = 0u;
+
+    return request != 0u && m->ops.controlword_tx != NULL && m->ops.controlword_tx(m->ops.ctx, request, &t) == OAMR_MOTION_TX_PENDING;
 }
 
 static void evidence_block(oamr_motion_t *m, oamr_confirm_block_t why)
@@ -196,6 +222,7 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         m->ev.block = (request == 0u) ? OAMR_CONFIRM_NO_TX_EVIDENCE : OAMR_CONFIRM_NONE;
         if (m->ev.first) {
             m->stop_cw_us = now_us;
+            m->first_request = request;
             m->confirm_block = m->ev.block;
         }
         if (cw == OAMR_CW_DISABLE_VOLTAGE) {
@@ -218,6 +245,7 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
     m->ev.session = m->session;
     if (m->ev.first) {
         m->stop_cw_us = now_us;
+        m->first_request = request;
     }
     if (cw == OAMR_CW_DISABLE_VOLTAGE) {
         m->disable_cw_us = now_us;
@@ -234,13 +262,21 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 {
     if (m->ops.send_controlword != NULL && m->ops.send_controlword(m->ops.ctx, cw)) {
+        const uint64_t accepted_us = accepted_at(m, now_us); /* the enqueue is the acceptance boundary, not the time of the pass */
+        const uint32_t request = (m->ops.last_controlword_request != NULL) ? m->ops.last_controlword_request(m->ops.ctx) : 0u;
+
         m->last_cw = cw;
         m->controlwords_sent += 1u;
         if (m->first_frame_us == 0u && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
-            m->first_frame_us = now_us;
+            m->first_frame_us = accepted_us;
+        }
+        if (cw == OAMR_CW_QUICK_STOP) {
+            m->qs_request = request;
+        } else if (cw == OAMR_CW_DISABLE_VOLTAGE) {
+            m->disable_request = request;
         }
         if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
-            arm_evidence(m, cw, now_us);
+            arm_evidence(m, cw, accepted_us);
         }
         return true;
     }
@@ -280,7 +316,7 @@ static void go_disable(oamr_motion_t *m, oamr_stop_cause_t cause, uint64_t now_u
         m->disable_attempts = 1u;
     }
     if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-        m->first_frame_us = now_us;
+        m->first_frame_us = accepted_at(m, now_us);
     }
 }
 
@@ -437,7 +473,7 @@ static void begin_quick_stop(oamr_motion_t *m, uint64_t now_us)
         m->quick_stops_sent += 1u;
     }
     if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-        m->first_frame_us = now_us;
+        m->first_frame_us = accepted_at(m, now_us);
     }
 }
 
@@ -448,22 +484,28 @@ static void tick_stopping(oamr_motion_t *m, const oamr_motion_inputs_t *in)
     if (in->statusword_valid) {
         st = oamr_cia402_decode(in->statusword);
     }
-    /* The command that did not go out, or that the drive did not follow (no "quick stop active" yet), is sent again. */
+    /* The command that did not go out, or that the drive did not follow (no "quick stop active" yet), is sent again - unless the previous request of it is still queued in the controller: a retry
+     * would only queue a duplicate behind it and take an element that the stronger command needs (independent firmware audit, 19 Dec round-4 spot-check, "TX capacity"). */
     if (m->qs_pending || (st == OAMR_CIA402_OPERATION_ENABLED && in->now_us - m->qs_sent_us >= m->cfg.disable_retry_us)) {
         const bool again = !m->qs_pending;
 
-        if (send_cw(m, OAMR_CW_QUICK_STOP, in->now_us)) {
-            if (again) {
-                m->quick_stops_repeated += 1u;
-            } else {
-                m->quick_stops_sent += 1u;
+        if (again && request_queued(m, m->qs_request)) {
+            m->stop_retries_coalesced += 1u;
+            m->qs_sent_us = in->now_us; /* the retry period starts again: the queued request is the attempt */
+        } else {
+            if (send_cw(m, OAMR_CW_QUICK_STOP, in->now_us)) {
+                if (again) {
+                    m->quick_stops_repeated += 1u;
+                } else {
+                    m->quick_stops_sent += 1u;
+                }
+                m->qs_pending = false;
+                m->qs_sent_us = in->now_us;
+                m->qs_attempts += 1u;
             }
-            m->qs_pending = false;
-            m->qs_sent_us = in->now_us;
-            m->qs_attempts += 1u;
-        }
-        if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-            m->first_frame_us = in->now_us;
+            if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
+                m->first_frame_us = accepted_at(m, in->now_us);
+            }
         }
     }
     if (st == OAMR_CIA402_SWITCH_ON_DISABLED || st == OAMR_CIA402_NOT_READY) {
@@ -555,16 +597,21 @@ static void tick_disabling(oamr_motion_t *m, const oamr_motion_inputs_t *in)
         }
     }
     if (m->disable_pending || in->now_us - m->disable_sent_us >= m->cfg.disable_retry_us) {
-        if (send_cw(m, OAMR_CW_DISABLE_VOLTAGE, in->now_us)) {
-            if (!m->disable_pending) {
-                m->disables_unconfirmed += 1u;
-            }
-            m->disable_pending = false;
+        if (!m->disable_pending && request_queued(m, m->disable_request)) {
+            m->stop_retries_coalesced += 1u; /* the previous disable is still queued: no duplicate behind it */
             m->disable_sent_us = in->now_us;
-            m->disable_attempts += 1u;
-        }
-        if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
-            m->first_frame_us = in->now_us;
+        } else {
+            if (send_cw(m, OAMR_CW_DISABLE_VOLTAGE, in->now_us)) {
+                if (!m->disable_pending) {
+                    m->disables_unconfirmed += 1u;
+                }
+                m->disable_pending = false;
+                m->disable_sent_us = in->now_us;
+                m->disable_attempts += 1u;
+            }
+            if (m->ops.send_zero_targets != NULL && m->ops.send_zero_targets(m->ops.ctx) && m->first_frame_us == 0u) {
+                m->first_frame_us = accepted_at(m, in->now_us);
+            }
         }
     }
 }
@@ -678,11 +725,30 @@ static void observe_statusword(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 /* The confirmation by the drive (independent firmware audit, 19 Dec spot-check, finding H2). It comes ONLY from a statusword that was received after the controller reported THIS request
  * transmitted, in the same drive session, and that shows the state the command causes, the state before the request being one that the command changes. The receipt time stamped by the
  * receive path is the time of the confirmation, not the time of this pass. Everything else leaves the time at 0 and says why in the block. */
+/* A transmission that the controller reported is recorded whether or not the drive can confirm it (independent firmware audit, 19 Dec round-4 spot-check, "H2 TX diagnostics"): the first stop
+ * controlword of the episode and the disable voltage keep their own request, so that a blocked or superseded evidence does not hide a transmission that is known. */
+static void record_known_tx(oamr_motion_t *m)
+{
+    uint64_t t = 0u;
+
+    if (m->ops.controlword_tx == NULL) {
+        return;
+    }
+    if (m->first_request != 0u && m->stop_tx_us == 0u && m->ops.controlword_tx(m->ops.ctx, m->first_request, &t) == OAMR_MOTION_TX_DONE && t != 0u && t >= m->stop_cw_us) {
+        m->stop_tx_us = t;
+    }
+    t = 0u;
+    if (m->disable_request != 0u && m->disable_tx_us == 0u && m->ops.controlword_tx(m->ops.ctx, m->disable_request, &t) == OAMR_MOTION_TX_DONE && t != 0u && t >= m->disable_cw_us) {
+        m->disable_tx_us = t;
+    }
+}
+
 static void evaluate_evidence(oamr_motion_t *m, const oamr_motion_inputs_t *in)
 {
     oamr_cia402_t st;
     oamr_cia402_t want;
 
+    record_known_tx(m);
     if (!m->ev.active || m->ev.done || m->ev.block != OAMR_CONFIRM_NONE) {
         return;
     }

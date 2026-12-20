@@ -529,10 +529,10 @@ static void test_a_later_request_of_the_same_command_does_not_stand_in_for_the_o
     sim.drive_follows = false;
     pass(1u, false);
     sim.hold_id = sim.last_req; /* the first request is never reported transmitted (it is still in the FIFO) */
-    pass(100u, false);          /* the retry is a second request ... */
-    pass(5u, false);            /* ... transmitted at the next poll */
-    CHECK(sim.next_req >= 2u && sim.req_tx[sim.last_req] != 0u && m.confirm_us == 0u);
-    sim.statusword = 0x0050u; /* the drive shows what a disable gives, after the transmission of the retry */
+    pass(100u, false);          /* the retry is due, but the first request is still queued: the retry is not queued behind it (round 5, "TX capacity") ... */
+    pass(5u, false);
+    CHECK(sim.next_req == sim.last_req && sim.req_tx[sim.last_req] == 0u && m.confirm_us == 0u); /* ... so there is no second request that could stand in for the first */
+    sim.statusword = 0x0050u; /* the drive shows what a disable gives: nothing was transmitted to cause it */
     pass(5u, false);
     CHECK(m.state == OAMR_MOTION_DISABLED && m.confirm_us == 0u && m.stop_tx_us == 0u && m.confirm_block == OAMR_CONFIRM_NONE);
 }
@@ -1057,6 +1057,89 @@ static void test_a_reported_drive_event_stops(void) {
     CHECK(sim.cw[sim.n_cw - 1u] == OAMR_CW_DISABLE_VOLTAGE);
 }
 
+static unsigned count_cw(uint16_t cw) {
+    unsigned i;
+    unsigned n = 0u;
+    for (i = 0u; i < sim.n_cw && i < 64u; ++i) {
+        if (sim.cw[i] == cw) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* Independent firmware audit, 19 Dec round-4 spot-check, finding "TX capacity": duplicate stop-controlword retries must not occupy the transmit FIFO. The class: every retry of a stop
+ * controlword (the quick stop and the disable voltage, in a controlled stop, in an immediate stop and after an escalation) whose previous request is still queued. */
+static void test_a_stop_controlword_that_is_still_queued_is_not_queued_again_by_its_retry(void) {
+    unsigned i;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false; /* the drive never answers */
+    sim.hold_tx = true;        /* the bus is stuck: nothing that is queued leaves the controller */
+    in.wheels_stopped = false;
+    in.host_alive = false; /* a controlled stop: the quick-stop controlword */
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_STOPPING && count_cw(OAMR_CW_QUICK_STOP) == 1u);
+    for (i = 0u; i < 60u; ++i) {
+        pass(20u, false); /* 1.2 s: over the retry period (100 ms) and over the ramp (400 ms) */
+    }
+    CHECK(m.state == OAMR_MOTION_DISABLING);
+    CHECK(count_cw(OAMR_CW_QUICK_STOP) == 1u);      /* its retries were not queued again behind it */
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u); /* the stronger command went in once, when the ramp had run out, and its retries were not queued again either */
+    /* The bus works again: a request that has gone out and was not followed by the drive is sent again, at the retry period. */
+    sim.hold_tx = false;
+    for (i = 0u; i < 30u; ++i) {
+        pass(20u, false);
+    }
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) >= 2u);
+}
+
+static void test_the_retry_of_an_immediate_stop_is_not_queued_while_the_first_request_is_queued(void) {
+    unsigned i;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false;
+    sim.hold_tx = true;
+    in.y32 = OAMR_Y32_STATE_OPEN; /* an immediate stop: the disable voltage first */
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u);
+    for (i = 0u; i < 40u; ++i) {
+        pass(25u, false);
+    }
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u);
+}
+
+/* Finding "H2 TX diagnostics": a transmission that the controller reported is recorded whether or not the drive can confirm it. */
+static void test_the_transmission_of_a_stop_frame_is_recorded_when_the_confirmation_is_blocked(void) {
+    setup();
+    enable_to_enabled();
+    sim.statusword = 0x0018u; /* the drive is in fault: its state is not the answer to any command of ours */
+    in.drive_fault = true;
+    pass(1u, false);
+    CHECK(m.first_frame_us != 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE);
+    pass(3u, false); /* the poll of the controller reports the request transmitted */
+    CHECK(m.stop_tx_us != 0u && m.stop_tx_us == sim.req_tx[sim.last_req]);
+    CHECK(m.disable_tx_us == m.stop_tx_us);
+    CHECK(m.confirm_us == 0u && m.disable_confirm_us == 0u && m.confirm_block == OAMR_CONFIRM_INDEPENDENT_STATE); /* known TX is not a confirmation */
+}
+
+static void test_the_transmission_of_a_superseded_stop_frame_is_still_recorded(void) {
+    uint32_t quick_stop_request;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false;
+    in.host_alive = false;
+    pass(1u, false); /* the quick stop */
+    quick_stop_request = sim.last_req;
+    CHECK(m.state == OAMR_MOTION_STOPPING && quick_stop_request != 0u);
+    in.y32 = OAMR_Y32_STATE_OPEN; /* an immediate cause: the disable voltage takes the place of the quick stop before the drive answers */
+    pass(5u, false);
+    CHECK(m.confirm_block == OAMR_CONFIRM_SUPERSEDED);
+    CHECK(sim.req_tx[quick_stop_request] != 0u);
+    CHECK(m.stop_tx_us == sim.req_tx[quick_stop_request]); /* the quick stop went out, and the controller said so */
+    CHECK(m.confirm_us == 0u);
+}
+
 int main(void) {
     RUN(test_the_cia402_patterns);
     RUN(test_boot_is_disabled_and_sends_nothing);
@@ -1106,5 +1189,9 @@ int main(void) {
     RUN(test_a_condition_lost_while_enabling_stops_without_a_ramp);
     RUN(test_a_request_while_enabled_is_ignored);
     RUN(test_a_reported_drive_event_stops);
+    RUN(test_a_stop_controlword_that_is_still_queued_is_not_queued_again_by_its_retry);
+    RUN(test_the_retry_of_an_immediate_stop_is_not_queued_while_the_first_request_is_queued);
+    RUN(test_the_transmission_of_a_stop_frame_is_recorded_when_the_confirmation_is_blocked);
+    RUN(test_the_transmission_of_a_superseded_stop_frame_is_still_recorded);
     return TEST_END();
 }

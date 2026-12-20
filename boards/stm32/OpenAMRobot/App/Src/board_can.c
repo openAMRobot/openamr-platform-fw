@@ -36,6 +36,9 @@ static oamr_can_tx_t can1_tx;
 static uint64_t last_stop_request_us;
 static uint32_t last_stop_seq; /* the identity of the last stop-class request (CONTROL or STOP_ZERO) */
 static bool stop_zero_marked;  /* the zero velocity frame that is being sent is the supervisor's, part of a stop */
+static uint64_t last_accept_us; /* the acceptance time (the clock read right after the controller took it) of the frame that served the last accepted request */
+static uint64_t tx_hw_fence(void *ctx);
+static uint64_t tx_hw_clock(void *ctx);
 
 static uint32_t tx_hw_free(void *ctx)
 {
@@ -147,6 +150,11 @@ void board_can1_cancel_obsolete_targets(void)
   tx_sync_record();
 }
 
+uint64_t board_can1_last_accept_us(void)
+{
+  return last_accept_us;
+}
+
 void board_can1_mark_stop_zero(bool marked)
 {
   stop_zero_marked = marked;
@@ -172,6 +180,13 @@ bool board_can1_start(void)
   {
     return false;
   }
+  /* The shared pop helper (board_fdcan_rx.c) is qualified in blocking mode, where the get index is the controller's own. The overwrite mode is not enabled anywhere and must not be: the
+   * copied HAL branch for it wraps with the FIFO size as a mask, not modulo it (independent firmware audit, 19 Dec spot-check, finding H6). Checked before the notification and the start;
+   * a controller that is not in blocking mode does not start (the drive path reports it as its start fault). */
+  if (((hfdcan1.Instance->RXF0C & FDCAN_RXF0C_F0OM) >> FDCAN_RXF0C_F0OM_Pos) != FDCAN_RX_FIFO_BLOCKING)
+  {
+    return false;
+  }
   if (HAL_FDCAN_ActivateNotification(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0U) != HAL_OK)
   {
     return false;
@@ -187,39 +202,24 @@ bool board_can1_start(void)
     {
       return false;
     }
+    oamr_can_tx_set_time_source(&can1_tx, tx_hw_clock, tx_hw_fence);
   }
+  last_stop_request_us = 0U;
+  last_stop_seq = 0U;
   can1_stats.started = 1U;
   return true;
 }
 
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
+/* Take every frame that the controller holds out of its receive FIFO and into the software queue, stamping each with now_us. Called by the receive interrupt and by the fence of the transmit
+ * tracker; both with the interrupts masked or in the interrupt itself, so there is one caller at a time. */
+static void can1_rx_drain(uint64_t now_us)
 {
   oamr_fdcan_rx_frame_t element;
-  uint64_t now_us = 0U;
 
-  if (hfdcan == &hfdcan3)
-  {
-    board_can3_rx_fifo0(hfdcan, RxFifo0ITs); /* the lift bus (lane H, Phase 3): its own queue */
-    return;
-  }
-  if (hfdcan == &hfdcan2)
-  {
-    /* The Daly BMS bus has its own queue and statistics (board_can2.c); this is the one strong override of the HAL's weak callback. */
-    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0U)
-    {
-      board_can2_rx_fifo0_irq();
-    }
-    return;
-  }
-  if (hfdcan != &hfdcan1 || (RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0U)
-  {
-    return;
-  }
-  (void)board_clock_now_us(&now_us); /* interrupt-safe: the update runs with interrupts masked */
   for (;;)
   {
     uint32_t next;
-    const board_fdcan_rx_result_t result = board_fdcan_rx_fifo0_pop(hfdcan, &element);
+    const board_fdcan_rx_result_t result = board_fdcan_rx_fifo0_pop(&hfdcan1, &element);
 
     if (result == BOARD_FDCAN_RX_EMPTY)
     {
@@ -252,6 +252,58 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
     rx_head = next;
     can1_stats.rx_queued++;
   }
+}
+
+/* The fence of the transmit tracker (independent firmware audit, 19 Dec round-4 spot-check, finding H2). The tracker calls it after it has read the completion flags. With the interrupts masked
+ * (so that the receive interrupt cannot run between the two steps) the receive FIFO is drained, every frame in it stamped with the clock read here, and that clock value is returned: it is
+ * not earlier than the transmission, and every frame that the controller had received before this call is stamped at or before it. A frame that arrives after is stamped by its interrupt
+ * with a clock that is not earlier. A status frame whose stamp is after the transmission time was therefore received after the controller reported the transmission. */
+static uint64_t tx_hw_fence(void *ctx)
+{
+  const uint32_t primask = __get_PRIMASK();
+  uint64_t now_us = 0U;
+
+  (void)ctx;
+  __disable_irq();
+  (void)board_clock_now_us(&now_us);
+  can1_rx_drain(now_us);
+  __set_PRIMASK(primask);
+  return now_us;
+}
+
+static uint64_t tx_hw_clock(void *ctx)
+{
+  uint64_t now_us = 0U;
+
+  (void)ctx;
+  (void)board_clock_now_us(&now_us);
+  return now_us;
+}
+
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
+{
+  uint64_t now_us = 0U;
+
+  if (hfdcan == &hfdcan3)
+  {
+    board_can3_rx_fifo0(hfdcan, RxFifo0ITs); /* the lift bus (lane H, Phase 3): its own queue, its own tracker; nothing of the CAN1 drain or fence */
+    return;
+  }
+  if (hfdcan == &hfdcan2)
+  {
+    /* The Daly BMS bus has its own queue and statistics (board_can2.c); this is the one strong override of the HAL's weak callback. */
+    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0U)
+    {
+      board_can2_rx_fifo0_irq();
+    }
+    return;
+  }
+  if (hfdcan != &hfdcan1 || (RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0U)
+  {
+    return;
+  }
+  (void)board_clock_now_us(&now_us); /* interrupt-safe: the update runs with interrupts masked */
+  can1_rx_drain(now_us);
 }
 
 bool board_can1_pop(oamr_co_frame_t *frame, uint64_t *rx_us)
@@ -291,7 +343,7 @@ board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us)
   }
   (void)board_clock_now_us(&now_us);
   oamr_can_tx_poll(&can1_tx, now_us);
-  outcome = oamr_can_tx_outcome(&can1_tx, seq, &t);
+  outcome = oamr_can_tx_ordered_outcome(&can1_tx, seq, &t); /* a transmission whose order against the receive stamps is not established is not reported as done */
   if (outcome == OAMR_CAN_TX_OUTCOME_TRANSMITTED)
   {
     if (bus_us != NULL)
@@ -306,6 +358,8 @@ board_can1_tx_t board_can1_tx_outcome(uint32_t seq, uint64_t *bus_us)
 bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq)
 {
   uint64_t now_us = 0U;
+  uint32_t local_seq = 0U;
+  uint32_t *identity = (seq != NULL) ? seq : &local_seq; /* a stop frame has an identity of its own even when the caller asks for none (audit finding "H2 TX diagnostics") */
   oamr_can_tx_class_t cls;
   oamr_can_tx_result_t result;
 
@@ -324,17 +378,20 @@ bool board_can1_send_ex(const oamr_co_frame_t *frame, uint32_t *seq)
   {
     cls = OAMR_CAN_TX_CLASS_STOP_ZERO; /* the zero of a stop has the last element; the cyclic zero of a disabled drive is coalesced and has not */
   }
-  result = oamr_can_tx_send_ex(&can1_tx, frame, frame->id, cls, now_us, seq); /* a stop-class frame first cancels the targets that are still queued */
+  result = oamr_can_tx_send_ex(&can1_tx, frame, frame->id, cls, now_us, identity); /* a stop-class frame first cancels the targets that are still queued */
   if (result == OAMR_CAN_TX_SENT || result == OAMR_CAN_TX_COALESCED)
   {
-    if ((cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_STOP_ZERO) && seq != NULL)
+    uint64_t accept_us = oamr_can_tx_accept_time(&can1_tx, *identity); /* the frame that serves this request: for a coalesced zero, the one that is waiting */
+
+    if (accept_us == 0U)
     {
-      last_stop_request_us = now_us;
-      last_stop_seq = *seq;
+      accept_us = now_us;
     }
-    else if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_STOP_ZERO)
+    last_accept_us = accept_us;
+    if (cls == OAMR_CAN_TX_CLASS_CONTROL || cls == OAMR_CAN_TX_CLASS_STOP_ZERO)
     {
-      last_stop_request_us = now_us;
+      last_stop_request_us = accept_us; /* the record pairs this acceptance with the transmission of THIS frame (last_stop_seq), the controlword's or the stop-zero's */
+      last_stop_seq = *identity;
     }
     can1_stats.tx_ok++; /* a coalesced zero is accepted: a zero frame that is waiting serves it (counted apart in board_can_tx_record) */
     tx_sync_record();

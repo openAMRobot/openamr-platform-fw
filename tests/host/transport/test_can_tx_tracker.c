@@ -101,12 +101,15 @@ static uint32_t m_pending(void *c)
     return m;
 }
 
+static uint32_t flag_reads_seen;
+
 static uint32_t m_occurred(void *c)
 {
     uint32_t m = 0u;
     uint32_t i;
 
     (void)c;
+    flag_reads_seen++;
     for (i = 0u; i < DEPTH; ++i) {
         m |= hw.slot[i].transmitted_flag ? (UINT32_C(1) << i) : 0u;
     }
@@ -589,6 +592,89 @@ static void test_the_completion_of_a_frame_is_accounted_when_the_controller_reus
     CHECK(oamr_can_tx_outcome(&tx, new_seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 900u && tx.unknown_completions == 0u);
 }
 
+static uint64_t fence_value;
+static unsigned fence_calls;
+static unsigned fence_saw_flags_read_first;
+static uint32_t fence_baseline;
+
+static uint64_t t_fence(void *c)
+{
+    (void)c;
+    fence_calls++;
+    if (flag_reads_seen > fence_baseline) {
+        fence_saw_flags_read_first++; /* TXBTO was read since the poll began */
+    }
+    return fence_value;
+}
+
+static uint64_t t_clock(void *c)
+{
+    (void)c;
+    return 7777u;
+}
+
+/* Round 5, finding H2: the time of a transmission is read AFTER the completion flags, with the receive path taken up to date at the same moment (the fence); a transmission dated without it is
+ * reported by the controller but its order against the receive stamps is not known. */
+static void test_a_transmission_dated_without_a_fence_is_known_but_not_ordered(void)
+{
+    uint32_t seq = 0u;
+    uint64_t t = 0u;
+    frame_t f = cw_frame(2u);
+
+    setup(2u, 1u);
+    CHECK(oamr_can_tx_send_ex(&tx, &f, f.id, OAMR_CAN_TX_CLASS_CONTROL, 1000u, &seq) == OAMR_CAN_TX_SENT);
+    CHECK(bus_start());
+    bus_finish();
+    oamr_can_tx_poll(&tx, 4200u);
+    CHECK(oamr_can_tx_outcome(&tx, seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 4200u); /* what the CAN3 lift link uses: unchanged */
+    t = 0u;
+    CHECK(oamr_can_tx_ordered_outcome(&tx, seq, &t) == OAMR_CAN_TX_OUTCOME_NOT_TRANSMITTED); /* no claim of order ... */
+    CHECK(t == 4200u);                                                                       /* ... but the time that is known is still given */
+}
+
+static void test_the_fence_dates_the_transmission_after_the_flags_and_the_acceptance_after_the_add(void)
+{
+    uint32_t seq = 0u;
+    uint64_t t = 0u;
+    frame_t f = cw_frame(2u);
+
+    setup(2u, 1u);
+    oamr_can_tx_set_time_source(&tx, t_clock, t_fence);
+    fence_value = 9000u;
+    fence_calls = 0u;
+    fence_saw_flags_read_first = 0u;
+    CHECK(oamr_can_tx_send_ex(&tx, &f, f.id, OAMR_CAN_TX_CLASS_CONTROL, 1000u, &seq) == OAMR_CAN_TX_SENT);
+    CHECK(oamr_can_tx_accept_time(&tx, seq) == 7777u); /* the clock read right after the controller took the frame, not the time that the caller passed */
+    oamr_can_tx_poll(&tx, 1500u);
+    CHECK(fence_calls == 0u); /* nothing finished: no fence, no drain of the receive path */
+    CHECK(bus_start());
+    bus_finish();
+    fence_baseline = flag_reads_seen; /* the flags of the poll below must be read before the fence is called */
+    oamr_can_tx_poll(&tx, 4200u);
+    CHECK(fence_calls == 1u && fence_saw_flags_read_first == 1u);
+    CHECK(oamr_can_tx_ordered_outcome(&tx, seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 9000u); /* the fence's time, not the time that the caller passed */
+    CHECK(oamr_can_tx_accept_time(&tx, seq) == 7777u);                                                /* kept with the completion */
+}
+
+static void test_a_completion_found_when_the_controller_reuses_the_buffer_is_dated_by_the_fence(void)
+{
+    uint32_t old_seq = 0u;
+    uint32_t new_seq = 0u;
+    uint64_t t = 0u;
+    frame_t f = cw_frame(2u);
+
+    setup(2u, 1u);
+    oamr_can_tx_set_time_source(&tx, t_clock, t_fence);
+    fence_value = 6000u;
+    CHECK(oamr_can_tx_send_ex(&tx, &f, f.id, OAMR_CAN_TX_CLASS_CONTROL, 100u, &old_seq) == OAMR_CAN_TX_SENT);
+    CHECK(bus_start());
+    bus_finish();
+    hw.finish_on_free = false;
+    f = cw_frame(0u);
+    CHECK(oamr_can_tx_send_ex(&tx, &f, f.id, OAMR_CAN_TX_CLASS_CONTROL, 200u, &new_seq) == OAMR_CAN_TX_SENT);
+    CHECK(oamr_can_tx_ordered_outcome(&tx, old_seq, &t) == OAMR_CAN_TX_OUTCOME_TRANSMITTED && t == 6000u);
+}
+
 int main(void)
 {
     RUN(test_routine_zeros_are_coalesced_and_never_take_the_last_element);
@@ -606,5 +692,8 @@ int main(void)
     RUN(test_a_full_queue_that_cannot_be_cancelled_refuses_the_stop_and_the_retry_works);
     RUN(test_a_cancel_that_wins_and_a_cancel_that_loses_are_both_counted);
     RUN(test_zero_targets_and_the_controller_refusing_are_handled);
+    RUN(test_a_transmission_dated_without_a_fence_is_known_but_not_ordered);
+    RUN(test_the_fence_dates_the_transmission_after_the_flags_and_the_acceptance_after_the_add);
+    RUN(test_a_completion_found_when_the_controller_reuses_the_buffer_is_dated_by_the_fence);
     return TEST_END();
 }

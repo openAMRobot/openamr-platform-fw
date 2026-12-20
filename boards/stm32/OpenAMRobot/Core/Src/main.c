@@ -452,7 +452,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.RxBufferSize = FDCAN_DATA_BYTES_8;
   hfdcan1.Init.TxEventsNbr = 0;
   hfdcan1.Init.TxBuffersNbr = 0;
-  hfdcan1.Init.TxFifoQueueElmtsNbr = 4;
+  hfdcan1.Init.TxFifoQueueElmtsNbr = 8;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   hfdcan1.Init.TxElmtSize = FDCAN_DATA_BYTES_8;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
@@ -460,7 +460,7 @@ static void MX_FDCAN1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
-  /* Normal mode, 4-element TX FIFO (.ioc FDCAN1.TxFifoQueueElmtsNbr). The
+  /* Normal mode, 8-element TX FIFO (.ioc FDCAN1.TxFifoQueueElmtsNbr; OAMR_CAN1_TX_FIFO_ELEMENTS). The
    * peripheral is configured here and not started in this phase. */
   /* USER CODE END FDCAN1_Init 2 */
 

@@ -54,7 +54,7 @@ def check(main_text: str, ioc_text: str) -> tuple[list[tuple[int, int, int]], li
     errors = []
     ranges = []
     for bus, (prescaler, start, std, ext, tx) in {
-        1: (6, 0, 1, 0, 4),
+        1: (6, 0, 1, 0, 8),
         2: (12, 512, 0, 1, 8),
         3: (6, 1024, 1, 0, 4),
     }.items():
