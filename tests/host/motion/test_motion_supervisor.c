@@ -30,6 +30,7 @@ typedef struct {
     uint64_t req_enq[128];
     uint64_t req_tx[128];
     bool req_lost[128];
+    uint16_t req_cw[128]; /* the controlword of each request */
     bool hold_tx;       /* the controller reports no request transmitted */
     uint32_t hold_id;   /* this request is never reported transmitted (the others are) */
     bool cached;        /* the statusword that the drive shows carries an OLD receipt time */
@@ -56,6 +57,7 @@ static bool sim_cw(void *ctx, uint16_t cw) {
         sim.next_req++;
         sim.last_req = sim.next_req;
         sim.req_enq[sim.last_req] = sim.now;
+        sim.req_cw[sim.last_req] = cw;
     }
     if (sim.drive_follows) {
         switch (cw) {
@@ -1140,6 +1142,166 @@ static void test_the_transmission_of_a_superseded_stop_frame_is_still_recorded(v
     CHECK(m.confirm_us == 0u);
 }
 
+/* ---- round 5 closing check (independent firmware audit, 20 Dec): stop episodes and the pairs of the record ------------------------------------------------------------ */
+
+static void pass_without_status(unsigned dt_ms, bool edge) {
+    sim.now += (uint64_t)dt_ms * MS;
+    {
+        uint32_t id;
+        for (id = 1u; id <= sim.next_req && id < 128u; ++id) {
+            if (sim.req_tx[id] == 0u && !sim.req_lost[id] && !sim.hold_tx && id != sim.hold_id && sim.req_enq[id] < sim.now) {
+                sim.req_tx[id] = sim.now;
+            }
+        }
+    }
+    in.now_us = sim.now;
+    in.statusword = 0u;
+    in.statusword_valid = false; /* no fresh statusword: what the command changed is not known */
+    in.statusword_us = 0u;
+    in.drive_session = sim.session;
+    in.enable_edge = edge;
+    oamr_motion_tick(&m, &in);
+}
+
+static unsigned queued_requests_of(uint16_t cw) {
+    unsigned id;
+    unsigned n = 0u;
+    for (id = 1u; id <= sim.next_req && id < 128u; ++id) {
+        if (sim.req_cw[id] == cw && sim.req_tx[id] == 0u && !sim.req_lost[id]) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* A milestone of the record pairs an enqueue with the transmission of THE SAME request, or says "unknown" (0): the transmission must be that of a request that was enqueued at or before the
+ * enqueue of the milestone and reported at or after it, and no request that came later may be the one. */
+static bool pair_is_one_request(uint64_t cw_us, uint64_t tx_us) {
+    uint32_t id;
+    if (tx_us == 0u) {
+        return true;
+    }
+    if (cw_us == 0u || tx_us < cw_us) {
+        return false;
+    }
+    for (id = 1u; id <= sim.next_req && id < 128u; ++id) {
+        if (sim.req_tx[id] == tx_us && sim.req_enq[id] <= cw_us) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Finding B3, across episodes: the stop controlword of an earlier episode is still queued (the bus is stuck), the new episode needs the same controlword: it is that frame, not another one behind it. */
+static void test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_queued_from_the_last_one(void) {
+    uint32_t first_request;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false;
+    sim.hold_tx = true; /* nothing queued leaves the controller */
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    pass(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u);
+    first_request = sim.last_req;
+    sim.statusword = 0x0050u; /* the drive shows switch on disabled although the frame is still queued */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLED);
+    in.y32 = OAMR_Y32_STATE_CLOSED;
+    pass(5u, true); /* a fresh enable */
+    CHECK(m.state == OAMR_MOTION_ENABLING);
+    in.y32 = OAMR_Y32_STATE_OPEN; /* the new episode */
+    pass(5u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING);
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u);   /* no second copy behind the first */
+    CHECK(queued_requests_of(OAMR_CW_DISABLE_VOLTAGE) <= 1u);
+    CHECK(m.disable_request == first_request);        /* the disable that goes out is the queued one */
+}
+
+/* Finding F2 (20 Dec): the disable milestone pairs the enqueue and the transmission of the SAME request after a retry. The audit's case: the disable was accepted without a valid prior status
+ * (block NO_PRIOR_STATE), its transmission was seen when the retry was due, the retry was accepted, and the retry's transmission replaced the first one's. */
+static void test_the_disable_milestone_after_a_retry_is_the_enqueue_and_the_transmission_of_one_request(void) {
+    uint64_t enqueue_first;
+    uint64_t tx_first;
+    setup();
+    enable_to_enabled();
+    sim.drive_follows = false;
+    sim.hold_tx = true;
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    pass_without_status(1u, false);
+    CHECK(m.state == OAMR_MOTION_DISABLING && m.confirm_block == OAMR_CONFIRM_NO_PRIOR_STATE);
+    enqueue_first = m.disable_cw_us;
+    CHECK(enqueue_first != 0u);
+    sim.hold_tx = false;
+    pass_without_status(120u, false); /* the poll reports the first request transmitted; the retry is due and is accepted */
+    tx_first = m.stop_tx_us;
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 2u);
+    CHECK(tx_first != 0u);
+    pass_without_status(2u, false); /* the retry is reported transmitted, later */
+    CHECK(m.disable_cw_us == enqueue_first); /* the blocked evidence keeps the first request */
+    CHECK(pair_is_one_request(m.disable_cw_us, m.disable_tx_us));
+    CHECK(m.disable_tx_us == 0u || m.disable_tx_us == tx_first); /* the first request's transmission, or unknown: never the retry's */
+    CHECK(pair_is_one_request(m.stop_cw_us, m.stop_tx_us));
+}
+
+static uint32_t pr_state = 4242u;
+
+static uint32_t pr(uint32_t n) {
+    pr_state = pr_state * 1664525u + 1013904223u;
+    return (pr_state >> 8) % n;
+}
+
+/* Every milestone pair of the record (the first stop controlword and the disable voltage, enqueue and transmission) is one request or unknown, and at most one request of each stop
+ * controlword is queued, over random episodes, retries, blocked and superseded evidence, a bus that is stuck and one that works. */
+static void test_random_episodes_keep_every_milestone_pair_one_request_and_one_queued_request_per_controlword(void) {
+    unsigned run;
+    unsigned step;
+    unsigned episodes = 0u;
+    unsigned blocked = 0u;
+    for (run = 0u; run < 300u; ++run) {
+        setup();
+        enable_to_enabled();
+        for (step = 0u; step < 90u; ++step) {
+            const bool nostatus = (pr(4u) == 0u);
+            if (pr(30u) == 0u) {
+                sim.hold_tx = !sim.hold_tx;
+            }
+            if (pr(40u) == 0u) {
+                sim.drive_follows = !sim.drive_follows;
+            }
+            if (pr(25u) == 0u) {
+                in.y32 = (in.y32 == OAMR_Y32_STATE_CLOSED) ? OAMR_Y32_STATE_OPEN : OAMR_Y32_STATE_CLOSED;
+            }
+            if (pr(35u) == 0u) {
+                in.host_alive = !in.host_alive;
+            }
+            if (pr(50u) == 0u) {
+                sim.statusword = 0x0050u;
+            }
+            if (pr(60u) == 0u && sim.next_req < 100u) {
+                sim.req_lost[sim.last_req] = true;
+            }
+            if (nostatus) {
+                pass_without_status(1u + pr(130u), m.state == OAMR_MOTION_DISABLED && pr(3u) == 0u);
+            } else {
+                pass(1u + pr(130u), m.state == OAMR_MOTION_DISABLED && pr(3u) == 0u);
+            }
+            if (sim.next_req >= 120u) {
+                break;
+            }
+            CHECK(pair_is_one_request(m.stop_cw_us, m.stop_tx_us));
+            CHECK(pair_is_one_request(m.disable_cw_us, m.disable_tx_us));
+            CHECK(queued_requests_of(OAMR_CW_QUICK_STOP) <= 1u);
+            CHECK(queued_requests_of(OAMR_CW_DISABLE_VOLTAGE) <= 1u);
+            if (m.confirm_block != OAMR_CONFIRM_NONE) {
+                blocked++;
+            }
+        }
+        episodes += m.stop_episode;
+    }
+    CHECK(episodes > 300u);
+    CHECK(blocked > 300u);
+}
+
 int main(void) {
     RUN(test_the_cia402_patterns);
     RUN(test_boot_is_disabled_and_sends_nothing);
@@ -1193,5 +1355,8 @@ int main(void) {
     RUN(test_the_retry_of_an_immediate_stop_is_not_queued_while_the_first_request_is_queued);
     RUN(test_the_transmission_of_a_stop_frame_is_recorded_when_the_confirmation_is_blocked);
     RUN(test_the_transmission_of_a_superseded_stop_frame_is_still_recorded);
+    RUN(test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_queued_from_the_last_one);
+    RUN(test_the_disable_milestone_after_a_retry_is_the_enqueue_and_the_transmission_of_one_request);
+    RUN(test_random_episodes_keep_every_milestone_pair_one_request_and_one_queued_request_per_controlword);
     return TEST_END();
 }
