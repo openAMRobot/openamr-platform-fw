@@ -319,9 +319,19 @@ void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool
                                     uint64_t now_us)
 {
     if (backend != NULL && backend->configured) {
+        uint8_t w;
         oamr_zd_output_enable(&backend->out, enabled, now_us);
         backend->st.outputs_enabled = backend->out.enabled;
         backend->st.output_state = backend->out.state;
+        /* A confirmed disable ends the driven interval: time spent at zero
+         * output is not "driven with no edge" (T4). An unconfirmed disable
+         * keeps it, so a wheel that may still be powered stays checked. */
+        for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+            if (!enabled && backend->out.confirmed_valid[w] &&
+                backend->out.confirmed[w].compare == 0u) {
+                backend->driven[w] = false;
+            }
+        }
     }
 }
 
