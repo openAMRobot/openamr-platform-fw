@@ -69,3 +69,4 @@ endfunction()
 
 oamr_add_can_board_test(test_board_can_order)
 oamr_add_can_board_test(test_board_can_start)
+oamr_add_can_board_test(test_board_can_episodes)
