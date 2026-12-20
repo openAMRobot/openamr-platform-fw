@@ -229,6 +229,7 @@ typedef struct {
     oamr_confirm_block_t disable_block;
     uint32_t stop_episode;        /* counts the stop decisions; a record that carries one number is one episode */
     uint32_t first_request;       /* the identity of the request of the first stop controlword of the episode (the one stop_cw_us belongs to), 0 = none */
+    uint32_t disable_milestone_request; /* the request that disable_cw_us and disable_tx_us belong to (set where disable_cw_us is set); first_request is the same for stop_cw_us and stop_tx_us. A pair of the record is the enqueue and the transmission of ONE request */
     uint32_t qs_request;          /* the identity of the last quick-stop controlword that the controller accepted in this episode */
     uint32_t disable_request;     /* the identity of the last disable-voltage controlword that the controller accepted in this episode */
     uint32_t stop_retries_coalesced; /* retries of a stop controlword that were not queued because the previous request of it was still queued */

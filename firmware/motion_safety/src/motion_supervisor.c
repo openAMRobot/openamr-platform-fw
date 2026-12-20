@@ -165,6 +165,7 @@ static void begin_episode(oamr_motion_t *m)
     m->disable_block = OAMR_CONFIRM_NONE;
     m->first_cw_set = false;
     m->first_request = 0u;
+    m->disable_milestone_request = 0u;
     m->qs_request = 0u;
     m->disable_request = 0u;
     (void)memset(&m->ev, 0, sizeof(m->ev));
@@ -227,6 +228,7 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         }
         if (cw == OAMR_CW_DISABLE_VOLTAGE) {
             m->disable_cw_us = now_us;
+            m->disable_milestone_request = request; /* the enqueue and the request of the disable milestone are set together, here and below, and nowhere else */
             m->disable_block = m->ev.block;
         }
         return;
@@ -249,6 +251,7 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
     }
     if (cw == OAMR_CW_DISABLE_VOLTAGE) {
         m->disable_cw_us = now_us;
+        m->disable_milestone_request = request;
     }
     if (request == 0u) {
         evidence_block(m, OAMR_CONFIRM_NO_TX_EVIDENCE);
@@ -738,7 +741,7 @@ static void record_known_tx(oamr_motion_t *m)
         m->stop_tx_us = t;
     }
     t = 0u;
-    if (m->disable_request != 0u && m->disable_tx_us == 0u && m->ops.controlword_tx(m->ops.ctx, m->disable_request, &t) == OAMR_MOTION_TX_DONE && t != 0u && t >= m->disable_cw_us) {
+    if (m->disable_milestone_request != 0u && m->disable_tx_us == 0u && m->ops.controlword_tx(m->ops.ctx, m->disable_milestone_request, &t) == OAMR_MOTION_TX_DONE && t != 0u && t >= m->disable_cw_us) {
         m->disable_tx_us = t;
     }
 }
