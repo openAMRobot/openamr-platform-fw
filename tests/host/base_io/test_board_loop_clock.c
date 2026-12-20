@@ -619,6 +619,52 @@ static void test_the_65_ms_constant_count_never_refreshes_even_once(void)
     CHECK(!board_loop_time_valid());
 }
 
+/* ---- Closing check of round 5, finding B1: an inferred wrap never earns a reload ------------------- */
+
+static void test_an_inferred_wrap_after_a_healthy_proof_gives_no_extra_reload(void)
+{
+    static const uint32_t gaps[] = {64u, 65u, 66u};
+    unsigned int g;
+    unsigned int i;
+
+    for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
+        unsigned int before;
+
+        sim_start();
+        for (i = 0u; i < 40u; i++) {
+            healthy(1u);
+        }
+        CHECK(board_loop_time_valid());
+        before = refreshes;
+        /* The audit's probe: the HAL tick advances, TIM13 does not. The time is reconstructed and still valid (the proof
+         * is 65 ms old), and nothing is reloaded: TIM13 measured nothing. */
+        pass(gaps[g], 0u);
+        CHECK(board_loop_time_valid());
+        CHECK(refreshes == before);
+        /* The next healthy 1 ms step is measured and reloads again. */
+        healthy(1u);
+        CHECK(refreshes == before + 1u);
+    }
+}
+
+static void test_a_loop_that_only_infers_wraps_never_reloads(void)
+{
+    unsigned int i;
+    unsigned int before;
+
+    sim_start();
+    for (i = 0u; i < 40u; i++) {
+        healthy(1u);
+    }
+    before = refreshes;
+    /* 65 ms HAL steps with TIM13 stopped: every step infers a wrap, and the proof expires after 80 ms. */
+    for (i = 0u; i < 1000u; i++) {
+        pass(65u, 0u);
+    }
+    CHECK(refreshes == before);
+    CHECK(!board_loop_time_valid());
+}
+
 int main(void)
 {
     RUN(test_healthy_loop_refreshes_every_pass);
@@ -638,5 +684,7 @@ int main(void)
     RUN(test_both_inputs_frozen_after_40_ms_stop_time_and_the_refresh);
     RUN(test_a_frozen_tim13_65_ms_after_the_first_sample_is_invalid);
     RUN(test_the_65_ms_constant_count_never_refreshes_even_once);
+    RUN(test_an_inferred_wrap_after_a_healthy_proof_gives_no_extra_reload);
+    RUN(test_a_loop_that_only_infers_wraps_never_reloads);
     return TEST_END();
 }

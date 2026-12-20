@@ -16,6 +16,14 @@ Release) this script disassembles
     a short list of device registers. Anything else is an error: an unknown mnemonic, a push or pop, a call, an
     indirect branch, a stack operand, an address that is not listed.
 
+LIMIT OF "FAIL CLOSED" (independent firmware audit, 20 Dec round-5 closing check). It holds for the instructions this script
+DECODES, not for arbitrary future images. The script reads objdump text: it skips listing lines it cannot parse, drops the
+dotted data directives (.word, .short, ...) from the code, builds each fall-through from the next RETAINED instruction, and does not
+verify that the executable bytes of a fall-through, or of the two instructions of the reset prefix, are contiguous (an instruction
+that objdump does not print as a line, or a gap that holds other code, would not be seen). The checks of the two real images and
+the unit-test listings do not establish that broader property. It is a check of this build with GNU Arm 13.2.rel1, not a proof of the
+bytes that run.
+
 An earlier version looked for known-bad patterns and let a bl in Reset_Handler before the call, a bx r4, a stack
 load and a writeback store through (the audit's four bypasses of the real binaries' shape). A C version of ExitRun0Mode
 passes in a -Os build where the optimiser inlines its callees and fails in -O0, which is why the function is naked assembly
