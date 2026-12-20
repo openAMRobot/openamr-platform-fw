@@ -166,8 +166,8 @@ static void begin_episode(oamr_motion_t *m)
     m->first_cw_set = false;
     m->first_request = 0u;
     m->disable_milestone_request = 0u;
-    m->qs_request = 0u;
-    m->disable_request = 0u;
+    /* qs_request and disable_request are NOT cleared: they are the last request of each stop controlword that the controller accepted, whatever episode it was for. A new episode that finds
+     * the last one still queued does not queue another behind it (independent firmware audit, 20 Dec round-5 closing check, B3). */
     (void)memset(&m->ev, 0, sizeof(m->ev));
 }
 
@@ -209,10 +209,8 @@ static bool command_changes_state(uint16_t cw, oamr_cia402_t pre)
 
 /* A stop controlword was accepted by the controller: follow THIS request. A retry of the command that is being followed does not change the request (the controller sends in order, the first is the
  * one that the drive answers) unless that request is known not to have gone out. */
-static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
+static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us, uint32_t request)
 {
-    const uint32_t request = (m->ops.last_controlword_request != NULL) ? m->ops.last_controlword_request(m->ops.ctx) : 0u;
-
     if (m->ev.active && m->ev.cw == cw && !m->ev.done) {
         if (m->ev.block != OAMR_CONFIRM_NO_TX_EVIDENCE) {
             return;
@@ -264,6 +262,22 @@ static void arm_evidence(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 
 static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
 {
+    if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
+        /* The request of the same stop controlword that the controller accepted last is still queued (an earlier episode's, or this one's): that frame is the stop. Another copy behind it would
+         * take an element that the stronger stop frame needs, and the elements kept for the stop are one per distinct stop frame (independent firmware audit, 20 Dec, B3). The evidence
+         * follows that request. */
+        const uint32_t queued = request_queued(m, (cw == OAMR_CW_QUICK_STOP) ? m->qs_request : m->disable_request) ? ((cw == OAMR_CW_QUICK_STOP) ? m->qs_request : m->disable_request) : 0u;
+
+        if (queued != 0u) {
+            m->last_cw = cw;
+            m->stop_retries_coalesced += 1u;
+            if (m->first_frame_us == 0u) {
+                m->first_frame_us = now_us;
+            }
+            arm_evidence(m, cw, now_us, queued);
+            return true;
+        }
+    }
     if (m->ops.send_controlword != NULL && m->ops.send_controlword(m->ops.ctx, cw)) {
         const uint64_t accepted_us = accepted_at(m, now_us); /* the enqueue is the acceptance boundary, not the time of the pass */
         const uint32_t request = (m->ops.last_controlword_request != NULL) ? m->ops.last_controlword_request(m->ops.ctx) : 0u;
@@ -279,7 +293,7 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
             m->disable_request = request;
         }
         if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
-            arm_evidence(m, cw, accepted_us);
+            arm_evidence(m, cw, accepted_us, request);
         }
         return true;
     }
