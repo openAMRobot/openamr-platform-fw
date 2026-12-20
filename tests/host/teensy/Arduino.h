@@ -18,4 +18,13 @@ void analogWriteFrequency(uint8_t pin, uint32_t hz);
 void analogWrite(uint8_t pin, int value);
 void digitalWrite(uint8_t pin, int value);
 void pinMode(uint8_t pin, int mode);
+/* Encoder pin doubles (item 2): edge counts per wheel/channel and levels. */
+extern uint32_t test_encoder_edges[2][2];
+extern int test_pin_levels[64];
+inline int digitalRead(uint8_t pin) { return pin < 64u ? test_pin_levels[pin] : 0; }
+/* RAM vector table double, as the core leaves it before setup() (T1). */
+#define OAMR_TEST_VECTORS 176u
+extern void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);
+void test_crash_handler(void);
+void test_panic_isr(void);
 #endif

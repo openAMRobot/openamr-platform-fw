@@ -54,6 +54,45 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 
 The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 0 remain.
 
+### Encoder and telemetry evidence (`/debug/encoders`, fix3)
+
+`std_msgs/Float32MultiArray`, best effort, 10 Hz, 40 values. Counters are since boot.
+
+| Index | Left | Index | Right | Meaning |
+|---:|---|---:|---|---|
+| 0 | raw | 8 | raw | PJRC reader count (decoded, configured inversion) |
+| 1 | position | 9 | position | portable accumulator = `/debug/left|right` z |
+| 2, 3 | edges A, B | 10, 11 | edges A, B | pin-change interrupts on pins 14/15 (left), 11/12 (right) |
+| 4, 5 | level A, B | 12, 13 | level A, B | present input level (pull-up: 1 when floating) |
+| 6 | valid | 14 | valid | last encoder sample accepted |
+| 7 | suspect | 15 | suspect | `OAMR_ZD_SUSPECT_*` (1 no edge, 2 jump, 4 wrap) |
+
+16 odometry samples taken, 17 odometry `rcl_publish` OK, 18 publish errors, 19 telemetry
+deferrals, 20 telemetry replacements, 21 I2C short reads, 22 IMU samples withheld,
+23 slowest IMU read (µs), 24 cutoff causes (bits 0–7) and causes seen while latched (bits
+8–15), 25 fault kill on every vector (1 = yes), 26/27 transport writes/reads cut by the
+control deadline, 28 short I2C reads during gyro calibration, 29/30 most A+B edges in one
+20 ms tick (left/right), 31/32 ticks above 128 edges (implausible burst), 33 IMU samples
+published, 34 IMU samples withheld, 35 IMU stuck now, 36 IMU stuck events, 37/38 IMU
+recovery attempts/successes, 39 encoder jumps rejected (both wheels).
+
+Reading it: edges stay 0 while a wheel is turned → no signal reaches the Teensy pin
+(supply, cable, connector). Edges on one channel only → that channel is dead; the decoded
+count only rocks by ±1. Edges and raw move but `/debug/*` z does not → firmware path.
+Index 16 > 0 but no `/odom/unfiltered` on the host → transport/QoS; 16 = 0 → look at 6/7.
+
+The trace images (A, B, F) print the same encoder evidence on the USB console every
+500 ms while no agent is connected: `E L(14/15) edgesA … edgesB … levelAB … raw … pos …`.
+
+### Variant F (fault injection, bench only)
+
+A trace image that additionally accepts `FAULT T` (thermal panic IRQ 64) or `FAULT H`
+(HardFault) plus Enter on the USB console while no agent is connected. It drives FWD (T) or
+REV (H) and 50 % PWM on both wheels for 50 ms with interrupts masked, then takes the fault;
+the fault-context kill must drop all six lines within microseconds, the core's crash wait
+lasts about 8 s, the board reboots and prints the CrashReport. **Drive DC supply off and
+both motors unplugged.** Never for motion; motion commands are refused as in A.
+
 ## Build on Ubuntu 24.04
 
 From the repository root:

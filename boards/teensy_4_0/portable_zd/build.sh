@@ -43,7 +43,9 @@ cp "$OVERLAY/config/lino_base_config.h" "$BASE/config/lino_base_config.h"
 cp "$OVERLAY/firmware/platformio.ini" "$BASE/firmware/platformio.ini"
 cp "$PORTABLE/firmware.ino" "$PORTABLE/teensy_zd_board.cpp" \
    "$PORTABLE/teensy_zd_board.h" "$PORTABLE/teensy_zd_command.h" \
-   "$PORTABLE/teensy_zd_budget.h" "$BASE/firmware/src/"
+   "$PORTABLE/teensy_zd_budget.h" "$PORTABLE/teensy_zd_fault.h" \
+   "$PORTABLE/teensy_zd_i2c_guard.h" "$PORTABLE/teensy_zd_imu_health.h" \
+   "$BASE/firmware/src/"
 # PlatformIO discovers direct children of lib/. Each portable library has
 # its own src/ root; the backend occurs exactly once in the dependency graph.
 cp -a "$ROOT/firmware/common" "$BASE/firmware/lib/oamr_common"
@@ -64,7 +66,10 @@ s = p.read_text()
 old = "build_flags = -I ../config"
 new = ("build_flags = -I ../config -I lib/oamr_common/include "
        "-I lib/oamr_drive_core/include -I lib/oamr_drive/include "
-       "-I lib/oamr_zd_pwm_encoder/include -D OAMR_ZD_BOARD_TEENSY=1")
+       "-I lib/oamr_zd_pwm_encoder/include -D OAMR_ZD_BOARD_TEENSY=1 "
+       # T7: the MPU9250 driver's I2Cdev::readBytes calls go through the
+       # board's length check (teensy_zd_board.cpp).
+       "-Wl,--wrap=_ZN6I2Cdev9readBytesEhhhPhtPv")
 extra = os.environ.get("EXTRA_BUILD_FLAGS", "").strip()
 if extra:
     new += " " + extra

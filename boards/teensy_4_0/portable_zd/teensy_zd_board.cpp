@@ -2,6 +2,11 @@
 // Real Teensy 4.0 outputs with a hardware-timer cutoff. The ISR never calls
 // the portable controller: it owns only its volatile latch, clock and neutral GPIO.
 #include "teensy_zd_board.h"
+#ifndef OAMR_TEENSY_HOST_TEST
+/* Each chain entry reaches memory before its vector slot does. */
+#define OAMR_FAULT_BARRIER() asm volatile("dsb" ::: "memory")
+#endif
+#include "teensy_zd_fault.h"
 
 #include <Arduino.h>
 #include <IntervalTimer.h>
@@ -158,10 +163,6 @@ static void safety_cutoff_isr(void)
     if (elapsed > teensy_zd.safety_max_gap_us) teensy_zd.safety_max_gap_us = (uint32_t)elapsed;
     if (raw == 0u) mask |= CUTOFF_CLOCK;
     if (elapsed >= SERVICE_GAP_US) mask |= CUTOFF_GAP;
-    if (teensy_zd.safety_isr_latched != 0u) {
-        neutral_raw(); /* remain neutral until deliberate main-loop enable */
-        return;
-    }
     command = teensy_zd.safety_cmd_us;
     host = teensy_zd.safety_host_us;
     tick = teensy_zd.safety_tick_us;
@@ -171,6 +172,16 @@ static void safety_cutoff_isr(void)
         mask |= CUTOFF_COMMAND;
     }
     if (now < host || now - host > 2000000u) mask |= CUTOFF_HOST;
+    if (teensy_zd.safety_isr_latched != 0u) {
+        neutral_raw(); /* remain neutral until deliberate main-loop enable */
+        /* Still evaluated while latched (T6): a rearm in progress compares
+         * this generation, and the causes stay visible for diagnostics. */
+        if (mask != 0u) {
+            teensy_zd.safety_seen_mask |= mask;
+            ++teensy_zd.safety_events;
+        }
+        return;
+    }
     if (mask == 0u) return;
 
     /* Do not modify app/backend/session objects in interrupt context. Main
@@ -178,20 +189,42 @@ static void safety_cutoff_isr(void)
     neutral_raw();
     teensy_zd.safety_cutoff_mask |= mask;
     ++teensy_zd.safety_cutoffs;
+    ++teensy_zd.safety_events;
     teensy_zd.safety_isr_latched = 1u;
+}
+
+/* The ISR's clock plus the counter time since its last callback, so main
+ * and the ISR stamp on the same free-running counter. Caller masks IRQs
+ * (noInterrupts()/interrupts() do not nest on target). */
+static uint64_t board_now_locked(void)
+{
+    return teensy_zd.safety_now_us +
+           ((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
+            teensy_zd.safety_hw_rem) / HW_TICKS_PER_US;
 }
 
 static uint64_t board_now_us(void)
 {
     uint64_t now;
     noInterrupts();
-    /* The ISR's clock plus the counter time since its last callback, so main
-     * and the ISR stamp on the same free-running counter. */
-    now = teensy_zd.safety_now_us +
-          ((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
-           teensy_zd.safety_hw_rem) / HW_TICKS_PER_US;
+    now = board_now_locked();
     interrupts();
     return now;
+}
+
+/* Rearm commit check under the caller's IRQ mask (T6): real elapsed time
+ * against the new baseline, and an ISR that is overdue counts as a gap even
+ * though it has not run yet. */
+static bool rearm_baseline_holds(void)
+{
+    const uint64_t now = board_now_locked();
+    const uint32_t since_isr_us =
+        (uint32_t)(((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
+                    teensy_zd.safety_hw_rem) / HW_TICKS_PER_US);
+    const uint64_t tick = teensy_zd.safety_tick_us;
+    const uint64_t host = teensy_zd.safety_host_us;
+    return teensy_zd.safety_running != 0u && now >= tick && now - tick < LOOP_CUTOFF_US &&
+           now >= host && now - host <= 2000000u && since_isr_us < SERVICE_GAP_US;
 }
 
 static void safety_reconcile(uint64_t now_us)
@@ -284,6 +317,95 @@ extern "C" bool teensy_counter_read(void *ctx, uint8_t wheel, uint32_t *raw)
     return true;
 }
 
+/* Pin-change interrupts per encoder channel (item 2). Each A/B pin gets a
+ * small ISR that counts the edge and then runs the PJRC decoder exactly as
+ * its own per-pin ISR would (Encoder::interruptArgs is indexed by pin on
+ * Teensy 4). The counts are before quadrature decoding: one channel toggling
+ * alone (other channel dead) shows edges on that channel and a decoded count
+ * that only rocks between two values. */
+static const uint8_t enc_pins[OAMR_ZD_WHEELS][2] = {
+    {MOTOR1_ENCODER_A, MOTOR1_ENCODER_B},
+    {MOTOR2_ENCODER_A, MOTOR2_ENCODER_B},
+};
+oamr_i2c_stats_t teensy_zd_i2c;
+#ifndef OAMR_TEENSY_HOST_TEST
+static volatile uint32_t enc_edges[OAMR_ZD_WHEELS][2];
+static inline void enc_edge(uint8_t w, uint8_t ch, uint8_t pin)
+{
+    Encoder_internal_state_t *st = Encoder::interruptArgs[pin];
+    enc_edges[w][ch] = enc_edges[w][ch] + 1u; /* GPIO ISR is the only writer */
+    if (st != NULL) Encoder::update(st);
+}
+static void enc_isr_la(void) { enc_edge(0u, 0u, MOTOR1_ENCODER_A); }
+static void enc_isr_lb(void) { enc_edge(0u, 1u, MOTOR1_ENCODER_B); }
+static void enc_isr_ra(void) { enc_edge(1u, 0u, MOTOR2_ENCODER_A); }
+static void enc_isr_rb(void) { enc_edge(1u, 1u, MOTOR2_ENCODER_B); }
+static void encoder_edges_attach(void)
+{
+    /* Replaces only the PJRC per-pin ISR of these four pins; the decoder
+     * state, pull-ups and pin modes set by the Encoder constructors stay. */
+    attachInterrupt(MOTOR1_ENCODER_A, enc_isr_la, CHANGE);
+    attachInterrupt(MOTOR1_ENCODER_B, enc_isr_lb, CHANGE);
+    attachInterrupt(MOTOR2_ENCODER_A, enc_isr_ra, CHANGE);
+    attachInterrupt(MOTOR2_ENCODER_B, enc_isr_rb, CHANGE);
+}
+static uint32_t enc_edge_count(uint8_t w, uint8_t ch) { return enc_edges[w][ch]; }
+static uint8_t enc_level(uint8_t pin) { return digitalRead(pin) ? 1u : 0u; }
+
+/* -Wl,--wrap=_ZN6I2Cdev9readBytesEhhhPhtPv (build.sh): the MPU9250 driver's
+ * reads come here first (T7). */
+extern "C" int8_t __real__ZN6I2Cdev9readBytesEhhhPhtPv(uint8_t dev, uint8_t reg, uint8_t len,
+                                                       uint8_t *data, uint16_t timeout,
+                                                       void *wire);
+extern "C" int8_t __wrap__ZN6I2Cdev9readBytesEhhhPhtPv(uint8_t dev, uint8_t reg, uint8_t len,
+                                                       uint8_t *data, uint16_t timeout,
+                                                       void *wire)
+{
+    return oamr_i2c_note(&teensy_zd_i2c,
+                         __real__ZN6I2Cdev9readBytesEhhhPhtPv(dev, reg, len, data, timeout, wire),
+                         len);
+}
+#else
+static void encoder_edges_attach(void) {}
+static uint32_t enc_edge_count(uint8_t w, uint8_t ch) { return test_encoder_edges[w][ch]; }
+static uint8_t enc_level(uint8_t pin) { return digitalRead(pin) ? 1u : 0u; }
+#endif
+
+void teensy_zd_encoder_diag(teensy_zd_encoder_diag_t *d)
+{
+    uint8_t w;
+    if (d == NULL) return;
+    (void)memset(d, 0, sizeof(*d));
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        const oamr_zd_quad_t *q = &teensy_zd.app.backend.quad[w];
+        d->raw[w] = (int32_t)encoders[w].read();
+        d->position[w] = teensy_zd.app.backend.st.position[w];
+        d->edges[w][0] = enc_edge_count(w, 0u);
+        d->edges[w][1] = enc_edge_count(w, 1u);
+        d->level[w][0] = enc_level(enc_pins[w][0]);
+        d->level[w][1] = enc_level(enc_pins[w][1]);
+        d->samples[w] = q->samples;
+        d->jumps[w] = q->jumps;
+        d->suspect[w] = teensy_zd.app.backend.st.suspect[w];
+        d->valid[w] = teensy_zd.app.backend.st.valid[w];
+        d->max_edges_per_tick[w] = teensy_zd.enc_edge_max_tick[w];
+        d->edge_bursts[w] = teensy_zd.enc_edge_bursts[w];
+    }
+}
+
+/* Once per control tick: edges since the previous tick, per wheel. */
+static void encoder_edge_rate(void)
+{
+    uint8_t w;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        const uint32_t total = enc_edge_count(w, 0u) + enc_edge_count(w, 1u);
+        const uint32_t n = total - teensy_zd.enc_edge_last[w];
+        teensy_zd.enc_edge_last[w] = total;
+        if (n > teensy_zd.enc_edge_max_tick[w]) teensy_zd.enc_edge_max_tick[w] = n;
+        if (n > OAMR_TEENSY_EDGE_BURST) ++teensy_zd.enc_edge_bursts[w];
+    }
+}
+
 static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_config_t *drive)
 {
     (void)drive;
@@ -293,14 +415,19 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
-#ifndef OAMR_TEENSY_HOST_TEST
-/* Fault-context motor kill (T1). The Teensy 1.60 core points HardFault,
- * MemManage, BusFault and UsageFault (vectors 3..6 of _VectorsRam, the RAM
- * table SCB_VTOR uses) at unused_interrupt_vector, which masks interrupts and
- * waits ~8 s for USB before reset; the 1 ms safety PIT cannot run meanwhile.
- * oamr_fault_entry runs first, kills the six motor pins, then tail-jumps to the
- * saved core handler with SP and LR (EXC_RETURN) unchanged, so CrashReport
- * still records the original stacked frame.
+/* Fault-context motor kill (T1). The Teensy 1.60 core fills every slot of
+ * _VectorsRam (the RAM table SCB_VTOR uses) with unused_interrupt_vector,
+ * which masks interrupts and waits ~8 s for USB before reset; the 1 ms safety
+ * PIT cannot run meanwhile. tempmon_init() then attaches Panic_Temp_isr to
+ * the enabled thermal panic IRQ 64 (vector 80, priority 0), which only
+ * tail-calls the same handler. fault_kill_install() puts oamr_fault_entry in
+ * front of every such slot (teensy_zd_fault.h): HardFault, MemManage,
+ * BusFault, UsageFault, NMI, the thermal panic and every IRQ that has no
+ * handler. A handler attached later (PIT, GPIO, USB, Wire) replaces the
+ * wrapper only for its own, legitimate slot. oamr_fault_entry kills the six
+ * motor pins, then tail-jumps to the saved original for that exception number
+ * with SP and LR (EXC_RETURN) unchanged, so CrashReport still records the
+ * original IPSR and stacked frame.
  *
  * The kill runs inline in the naked entry, before anything else: no call, no
  * stack, no heap, Arduino, interrupt or FlexPWM register (CI disassembles it
@@ -313,18 +440,44 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
  * direction pins already are GPIO, so the first store drives them low; the
  * PWM pads are detached from FlexPWM and driven low whatever its counter
  * does. GPIO and IOMUXC are always clocked; the stores are to device memory
- * and are followed by a DSB. SP and LR (EXC_RETURN) are untouched, so the
- * chained core handler still finds the stacked frame and CrashReport works. */
+ * and are followed by a DSB. The ZBLD inputs have no brake line in this
+ * configuration (USE_SHORT_BRAKE off): the safe state is PWM low and both
+ * direction inputs low (coast). */
+#define OAMR_FAULT_VECTORS 176u /* NVIC_NUM_INTERRUPTS + 16 on the IMXRT1062 */
+
+extern "C" {
+oamr_vector_t oamr_fault_chain[OAMR_FAULT_VECTORS];
+void oamr_fault_entry(void);
+}
+
+#ifndef OAMR_TEENSY_HOST_TEST
 #define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
 #define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
 #define OAMR_KILL_ROW(n) { (uint32_t)&OAMR_PIN(n, PORTCLEAR), (uint32_t)OAMR_PIN(n, BITMASK), \
                            (uint32_t)&OAMR_PIN(n, DDRREG), (uint32_t)&OAMR_PIN(n, CONFIG) }
 
 extern "C" {
-void (*oamr_fault_chain[7])(void);
 uint32_t oamr_fault_kill_table[6][4];
-void oamr_fault_entry(void);
+void Panic_Temp_isr(void);   /* tempmon.c */
+void unused_interrupt_vector(void); /* startup.c */
+typedef struct {
+    volatile oamr_vector_t *table;
+    uint32_t count;
+    oamr_vector_t crash;
+    oamr_vector_t panic;
+    oamr_vector_t entry;
+    oamr_vector_t *chain;
+} oamr_fault_spec_t;
+/* What the installer wraps, as linked addresses: CI reads this from the ELF
+ * and compares it with the symbol table (thermal panic and table size). */
+extern const oamr_fault_spec_t oamr_fault_manifest;
+__attribute__((used)) const oamr_fault_spec_t oamr_fault_manifest = {
+    _VectorsRam, NVIC_NUM_INTERRUPTS + 16u, unused_interrupt_vector, Panic_Temp_isr,
+    oamr_fault_entry, oamr_fault_chain,
+};
 }
+static_assert(NVIC_NUM_INTERRUPTS + 16u == OAMR_FAULT_VECTORS, "chain covers every vector");
+static_assert(IRQ_TEMPERATURE_PANIC + 16u == OAMR_FAULT_THERMAL_VECTOR, "thermal panic vector");
 
 __attribute__((naked, used)) void oamr_fault_entry(void)
 {
@@ -354,33 +507,67 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
         "bne 2b\n"
         "dsb\n"
         "mrs r0, ipsr\n"
-        "and r0, r0, #0xff\n"
+        "ubfx r0, r0, #0, #9\n"    /* exception number, 9 bits */
+        "cmp r0, #176\n"           /* OAMR_FAULT_VECTORS; never larger on this core */
+        "it hs\n"
+        "movhs r0, #3\n"
         "movw r1, #:lower16:oamr_fault_chain\n"
         "movt r1, #:upper16:oamr_fault_chain\n"
         "ldr r0, [r1, r0, lsl #2]\n"
         "bx r0\n");
 }
 
-static void fault_kill_install(void)
+static bool fault_kill_install(void)
 {
+    const oamr_fault_spec_t *m = &oamr_fault_manifest;
     const uint32_t rows[6][4] = {
         OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
         OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
         OAMR_KILL_ROW(MOTOR1_PWM), OAMR_KILL_ROW(MOTOR2_PWM),
     };
-    uint8_t v;
+    bool safe;
     (void)memcpy(oamr_fault_kill_table, rows, sizeof(rows));
     asm volatile("dsb" ::: "memory");
-    for (v = 3u; v <= 6u; ++v) {
-        if (_VectorsRam[v] == oamr_fault_entry) continue;
-        oamr_fault_chain[v] = _VectorsRam[v];
-        asm volatile("dsb" ::: "memory");
-        _VectorsRam[v] = oamr_fault_entry;
-    }
+    /* Interrupts are masked so no attach can interleave with the scan. */
+    noInterrupts();
+    (void)oamr_fault_wrap_vectors(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
     asm volatile("dsb\nisb" ::: "memory");
+    safe = oamr_fault_vectors_safe(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
+    interrupts();
+    return safe;
 }
 #else
-static void fault_kill_install(void) {}
+void oamr_fault_entry(void) {}
+static bool fault_kill_install(void)
+{
+    (void)oamr_fault_wrap_vectors(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
+                                  test_panic_isr, oamr_fault_entry, oamr_fault_chain);
+    return oamr_fault_vectors_safe(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
+                                   test_panic_isr, oamr_fault_entry, oamr_fault_chain);
+}
+#endif
+
+#if defined(OAMR_TEENSY_FAULT_TEST) && !defined(OAMR_TEENSY_HOST_TEST)
+void teensy_zd_fault_test(char kind)
+{
+    const bool hard = kind == 'H';
+    uint8_t w;
+    /* Masked: the latched PIT would re-neutralise the pins within 1 ms. */
+    noInterrupts();
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        digitalWrite(hard ? motor_pins[w].rev : motor_pins[w].fwd, HIGH);
+        analogWrite(motor_pins[w].pwm, 1 << (PWM_BITS - 1));
+    }
+    delayMicroseconds(50000u);
+    if (hard) {
+        asm volatile("udf #0" ::: "memory"); /* UsageFault, escalated to HardFault */
+    } else {
+        NVIC_ENABLE_IRQ(IRQ_TEMPERATURE_PANIC);
+        NVIC_SET_PENDING(IRQ_TEMPERATURE_PANIC);
+        interrupts(); /* priority 0: taken here */
+    }
+    for (;;) {}
+}
 #endif
 
 void teensy_zd_board_safe_start(void)
@@ -397,7 +584,7 @@ void teensy_zd_board_safe_start(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
-    fault_kill_install();
+    teensy_zd.fault_vectors_ok = fault_kill_install() ? 1u : 0u;
 }
 
 void teensy_zd_board_setup(void)
@@ -408,6 +595,7 @@ void teensy_zd_board_setup(void)
 
     (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
     teensy_zd_board_safe_start();
+    encoder_edges_attach();
     now_us = (uint64_t)micros() + 1u;
     teensy_zd.safety_now_us = now_us;
     teensy_zd.safety_host_us = now_us;
@@ -442,7 +630,9 @@ void teensy_zd_board_setup(void)
                                      (1u << PWM_BITS), &teensy_zd.hooks, now_us, teensy_config);
     oamr_zd_app_set_encoder_source(&teensy_zd.app, OAMR_ZD_ENC_SOURCE_REAL, true);
     teensy_zd.boot_disabled = 1u;
-    if (status != OAMR_STATUS_OK) safety_disable(now_us, CUTOFF_SETUP);
+    if (status != OAMR_STATUS_OK || teensy_zd.fault_vectors_ok == 0u) {
+        safety_disable(now_us, CUTOFF_SETUP);
+    }
 }
 
 #ifdef OAMR_TEENSY_LATE_PIT
@@ -466,6 +656,7 @@ void teensy_zd_board_start_safety(void)
 void teensy_zd_board_tick(void)
 {
     uint64_t now_us = board_now_us();
+    encoder_edge_rate();
     safety_reconcile(now_us);
     if (safety_latched()) {
         /* Passive sampling only: encoders and odometry stay observable during
@@ -539,6 +730,10 @@ void teensy_zd_set_enabled(bool enable)
         return;
     }
 #endif
+    if (teensy_zd.fault_vectors_ok == 0u) {
+        safety_disable(now_us, CUTOFF_SETUP); /* fault kill not on every vector (T1) */
+        return;
+    }
     if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) {
         safety_disable(now_us, CUTOFF_LINK);
         return;
@@ -549,18 +744,18 @@ void teensy_zd_set_enabled(bool enable)
     teensy_zd.safety_cmd_us = 0u;
     teensy_zd.safety_host_us = now_us;
     teensy_zd.safety_tick_us = now_us;
-    before = teensy_zd.safety_cutoffs;
+    before = teensy_zd.safety_events;
     interrupts();
     ok = oamr_zd_output_provider_request_enable(&teensy_zd.provider, now_us);
 #ifdef OAMR_TEENSY_HOST_TEST
+    /* Test-only event delivery (clock/ISR); production makes every decision. */
     if (teensy_zd.safety_rearm_hook != NULL) {
         teensy_zd.safety_rearm_hook(teensy_zd.safety_rearm_hook_ctx);
-        if (teensy_zd.safety_isr_latched != 0u) ++teensy_zd.safety_cutoffs;
     }
 #endif
     noInterrupts();
-    if (ok && before == teensy_zd.safety_cutoffs && teensy_zd.app.initialised &&
-        teensy_zd.app.host_up) {
+    if (ok && before == teensy_zd.safety_events && rearm_baseline_holds() &&
+        teensy_zd.app.initialised && teensy_zd.app.host_up) {
         teensy_zd.safety_isr_latched = 0u;
         teensy_zd.safety_main_latched = 0u;
         interrupts();

@@ -12,6 +12,8 @@ uint32_t test_micros;
 int test_interrupt_depth;
 uint32_t test_hw_count;
 int32_t test_encoder_values[2];
+uint32_t test_encoder_edges[2][2];
+int test_pin_levels[64];
 test_timer_callback_t test_timer_callback;
 bool test_timer_available;
 unsigned test_timer_starts;
@@ -235,11 +237,93 @@ static void hand_turn(int ticks)
         test_encoder_values[0] += 7; test_encoder_values[1] -= 5; tick();
     }
 }
+/* Item 2: the raw encoder report maps left = pins 14/15, right = 11/12 and
+ * separates "no edges" from "edges, no count" from "count, not published". */
+static void encoder_diag_reports_raw_evidence(void)
+{
+    teensy_zd_encoder_diag_t d;
+    setup();
+#ifdef OAMR_TEENSY_LATE_PIT
+    teensy_zd_board_start_safety();
+#endif
+    std::memset(test_encoder_edges, 0, sizeof(test_encoder_edges));
+    std::memset(test_pin_levels, 0, sizeof(test_pin_levels));
+    tick(); tick();
+    teensy_zd_encoder_diag(&d);
+    CHECK(d.edges[0][0] == 0u && d.edges[0][1] == 0u && d.raw[0] == 0 && d.position[0] == 0);
+    CHECK(d.valid[0] && d.valid[1] && d.samples[0] == 2u);
+    /* Left channel A toggles alone (B dead): edges on A only, no net count. */
+    test_encoder_edges[0][0] = 40u; test_pin_levels[14] = 1; test_pin_levels[15] = 0;
+    /* Right: both channels, real counts. */
+    test_encoder_edges[1][0] = 9u; test_encoder_edges[1][1] = 8u; test_pin_levels[12] = 1;
+    test_encoder_values[1] = -17;
+    tick();
+    teensy_zd_encoder_diag(&d);
+    CHECK(d.edges[0][0] == 40u && d.edges[0][1] == 0u);
+    CHECK(d.level[0][0] == 1u && d.level[0][1] == 0u);
+    CHECK(d.raw[0] == 0 && d.position[0] == 0);
+    CHECK(d.edges[1][0] == 9u && d.edges[1][1] == 8u);
+    CHECK(d.level[1][0] == 0u && d.level[1][1] == 1u);
+    CHECK(d.raw[1] == -17 && d.position[1] == -17 && debug_counts(1) == -17);
+    CHECK(d.suspect[0] == 0u && d.jumps[1] == 0u);
+    /* Finding 3: a burst of spurious edges is counted, not hidden. */
+    CHECK(d.max_edges_per_tick[0] == 40u && d.edge_bursts[0] == 0u);
+    test_encoder_edges[0][0] += 300u; test_encoder_edges[0][1] += 10u;
+    tick(); tick();
+    teensy_zd_encoder_diag(&d);
+    CHECK(d.max_edges_per_tick[0] == 310u && d.edge_bursts[0] == 1u && d.edge_bursts[1] == 0u);
+    std::memset(test_encoder_edges, 0, sizeof(test_encoder_edges));
+    std::memset(test_pin_levels, 0, sizeof(test_pin_levels));
+}
 static void safe_start_neutralises_pins(void)
 {
     for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
     teensy_zd_board_safe_start();
     CHECK(all_neutral());
+}
+/* T1: the RAM vector table as the Teensy 1.60 core leaves it before setup():
+ * every slot at the crash handler except PendSV/SysTick, and the enabled
+ * thermal panic IRQ (vector 80) at an ISR that only tail-calls it. */
+void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);
+void test_crash_handler(void) {}
+void test_panic_isr(void) {}
+static void test_pendsv(void) {}
+static void test_systick(void) {}
+static void core_vectors(void)
+{
+    for (unsigned v = 0u; v < OAMR_TEST_VECTORS; ++v) test_vectors[v] = test_crash_handler;
+    test_vectors[14] = test_pendsv;
+    test_vectors[15] = test_systick;
+    test_vectors[16u + 64u] = test_panic_isr;
+}
+static void no_vector_enters_the_crash_handler_without_the_kill(void)
+{
+    core_vectors();
+    teensy_zd_board_safe_start();
+    unsigned fatal = 0u;
+    for (unsigned v = 2u; v < OAMR_TEST_VECTORS; ++v) {
+        if (test_vectors[v] == test_crash_handler || test_vectors[v] == test_panic_isr) ++fatal;
+    }
+    CHECK(fatal == 0u);
+    CHECK(test_vectors[16u + 64u] != test_panic_isr); /* thermal panic, IRQ 64 */
+    CHECK(test_vectors[2] != test_crash_handler);     /* NMI */
+    CHECK(test_vectors[3] != test_crash_handler);     /* HardFault */
+    CHECK(test_vectors[14] == test_pendsv && test_vectors[15] == test_systick);
+}
+extern "C" void (*oamr_fault_chain[176])(void);
+extern "C" void oamr_fault_entry(void);
+static void fault_chain_keeps_the_original_handler(void)
+{
+    core_vectors();
+    setup(); /* safe_start in setup() and again in the board setup */
+    CHECK(test_vectors[3] == oamr_fault_entry && oamr_fault_chain[3] == test_crash_handler);
+    CHECK(test_vectors[80] == oamr_fault_entry && oamr_fault_chain[80] == test_panic_isr);
+    CHECK(oamr_fault_chain[175] == test_crash_handler);
+    CHECK(teensy_zd.fault_vectors_ok == 1u);
+    /* A handler attached later owns its slot; a second install keeps chains. */
+    test_vectors[16u + 50u] = test_systick;
+    teensy_zd_board_safe_start();
+    CHECK(test_vectors[16u + 50u] == test_systick && oamr_fault_chain[80] == test_panic_isr);
 }
 #ifndef OAMR_TEENSY_SETUP_TRACE
 /* T5: elapsed time is the free-running counter, not one period per callback. */
@@ -323,6 +407,63 @@ static void odometry_is_taken_once_per_fresh_sample(void)
     hand_turn(1); advance(41u);
     CHECK(!teensy_zd_odom_take(&o, &age));
 }
+/* T4 residual: a long latched pause after driving is not an encoder fault. */
+static void long_latched_pause_is_not_a_no_edge_fault(void)
+{
+    drive(); advance(21u);
+    CHECK(!teensy_zd_outputs_enabled());
+    advance(500u);
+    teensy_zd_board_tick();
+    CHECK(teensy_zd.app.backend.st.suspect[0] == 0u && teensy_zd.app.backend.st.suspect[1] == 0u);
+    tick();
+    CHECK(teensy_zd.app.backend.st.valid[0] && teensy_zd.app.backend.st.valid[1]);
+    oamr_zd_odom_t o; uint64_t age;
+    CHECK(teensy_zd_odom_take(&o, &age));
+    CHECK(all_neutral());
+}
+/* T6: rearm under real timing only; no test-only state change in production. */
+static void gap_seen_by_latched_isr(void *ctx)
+{
+    (void)ctx;
+    test_hw_count += 3000u * 24u; /* one serviced callback after a 3 ms gap */
+    ++rearm_injections;
+    test_timer_callback();
+}
+static void deadline_passes_without_isr(void *ctx)
+{
+    (void)ctx;
+    test_hw_count += 25000u * 24u; /* 25 ms elapse; the ISR is not serviced */
+    ++rearm_injections;
+}
+static void rearm_refused_after_gap_seen_while_latched(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd.safety_rearm_hook = gap_seen_by_latched_isr;
+    teensy_zd_set_enabled(true);
+    teensy_zd.safety_rearm_hook = NULL;
+    CHECK(rearm_injections == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    command(); tick(); CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+}
+static void rearm_refused_when_deadline_passed_unserviced(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd.safety_rearm_hook = deadline_passes_without_isr;
+    teensy_zd_set_enabled(true);
+    teensy_zd.safety_rearm_hook = NULL;
+    CHECK(rearm_injections == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    CHECK(!teensy_zd_outputs_enabled());
+}
+static void clean_rearm_still_works(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd_set_enabled(true);
+    CHECK(teensy_zd.safety_isr_latched == 0u && teensy_zd.safety_main_latched == 0u);
+    tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
 #else
 /* T9: trace images (A, and B with the late PIT) never enable or actuate. */
 static void trace_build_never_actuates(void)
@@ -358,6 +499,9 @@ static void trace_build_never_actuates(void)
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
+    RUN(no_vector_enters_the_crash_handler_without_the_kill);
+    RUN(fault_chain_keeps_the_original_handler);
+    RUN(encoder_diag_reports_raw_evidence);
 #ifdef OAMR_TEENSY_SETUP_TRACE
     RUN(trace_build_never_actuates);
     return TEST_END();
@@ -372,6 +516,10 @@ int main(void)
     RUN(command_timeout_exact_age_and_disconnect_recovery);
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
+    RUN(long_latched_pause_is_not_a_no_edge_fault);
+    RUN(rearm_refused_after_gap_seen_while_latched);
+    RUN(rearm_refused_when_deadline_passed_unserviced);
+    RUN(clean_rearm_still_works);
     return TEST_END();
 #endif
 }

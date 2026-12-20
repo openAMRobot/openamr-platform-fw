@@ -33,6 +33,7 @@
 #include "teensy_zd_board.h"
 #include "teensy_zd_command.h"
 #include "teensy_zd_budget.h"
+#include "teensy_zd_imu_health.h"
 #include <uxr/client/profile/transport/custom/custom_transport.h>
 
 #ifndef NODE_NAME
@@ -113,18 +114,88 @@ static void trace_banner(void)
     Serial.print(" variant ");
     Serial.println(OAMR_TRACE_VARIANT);
     if (CrashReport) Serial.print(CrashReport);
+#ifdef OAMR_TEENSY_FAULT_TEST
+    Serial.println("F FAULT-INJECTION IMAGE: drive DC off, motors unplugged. "
+                   "Stop the agent, type FAULT T (thermal) or FAULT H (HardFault), Enter.");
+#endif
     Serial.flush();
 }
+
+/* Raw encoder evidence on the trace console while no agent is connected
+ * (item 2): pin-change edges per channel A/B, present levels, PJRC count and
+ * the published accumulator, every 500 ms. */
+static void trace_encoders(void)
+{
+    static uint32_t last_ms;
+    teensy_zd_encoder_diag_t d;
+    if ((uint32_t)(millis() - last_ms) < 500u) return;
+    last_ms = millis();
+    teensy_zd_encoder_diag(&d);
+    for (uint8_t w = 0; w < OAMR_ZD_WHEELS; ++w) {
+        Serial.print(w == 0 ? "E L(14/15)" : " | R(11/12)");
+        Serial.print(" edgesA ");
+        Serial.print((unsigned long)d.edges[w][0]);
+        Serial.print(" edgesB ");
+        Serial.print((unsigned long)d.edges[w][1]);
+        Serial.print(" levelAB ");
+        Serial.print((int)d.level[w][0]);
+        Serial.print((int)d.level[w][1]);
+        Serial.print(" raw ");
+        Serial.print((long)d.raw[w]);
+        Serial.print(" pos ");
+        Serial.print((long)d.position[w]);
+        Serial.print(d.valid[w] ? " valid" : " invalid");
+        if (d.suspect[w] != 0u) {
+            Serial.print(" suspect ");
+            Serial.print((unsigned long)d.suspect[w]);
+        }
+    }
+    Serial.println();
+}
+
+#ifdef OAMR_TEENSY_FAULT_TEST
+/* BENCH FAULT-INJECTION IMAGE (variant F) only: "FAULT T" or "FAULT H" and
+ * Enter on the trace console, agent stopped. Drive DC off, motors unplugged. */
+static void fault_cmd_feed(const uint8_t *buf, size_t n)
+{
+    static char line[8];
+    static uint8_t len;
+    for (size_t i = 0; i < n; ++i) {
+        const char c = (char)buf[i];
+        if (c == '\r' || c == '\n') {
+            if (len == 7u && memcmp(line, "FAULT ", 6) == 0 && (line[6] == 'T' || line[6] == 'H')) {
+                Serial.print("F fault test ");
+                Serial.println(line[6] == 'T' ? "thermal panic IRQ 64" : "HardFault");
+                Serial.flush();
+                delay(20);
+                teensy_zd_fault_test(line[6]);
+            }
+            len = 0u;
+        } else if (len < sizeof(line)) {
+            line[len++] = c;
+        } else {
+            len = sizeof(line) + 1u; /* too long: ignore until end of line */
+        }
+    }
+}
+#define FAULT_SNOOP(buf, n) do { if (state == WAITING_AGENT && !trace_quiet) fault_cmd_feed((buf), (n)); } while (0)
+#else
+#define FAULT_SNOOP(buf, n) do {} while (0)
+#endif
 
 #define TRACE_BANNER() trace_banner()
 #define TRACE_START(n, name) trace_step((n), (name), "start")
 #define TRACE_DONE(n, name) do { trace_step((n), (name), "done"); trace_blink((n)); } while (0)
 #define TRACE_OK(n, name, expr) trace_result((n), (name), (expr))
+#define TRACE_IMU_CAL(n) do { Serial.print("S5 imu.init calibration short reads "); \
+    Serial.println((unsigned long)(n)); Serial.flush(); } while (0)
 #else
 #define TRACE_BANNER() do {} while (0)
+#define FAULT_SNOOP(buf, n) do {} while (0)
 #define TRACE_START(n, name) do {} while (0)
 #define TRACE_DONE(n, name) do {} while (0)
 #define TRACE_OK(n, name, expr) (expr)
+#define TRACE_IMU_CAL(n) do {} while (0)
 #endif
 
 static rcl_publisher_t odom_publisher;
@@ -133,6 +204,7 @@ static rcl_publisher_t mag_publisher;
 static rcl_publisher_t debug_left_publisher;
 static rcl_publisher_t debug_right_publisher;
 static rcl_publisher_t debug_pwm_publisher;
+static rcl_publisher_t debug_enc_publisher;
 static rcl_subscription_t twist_subscriber;
 static rcl_subscription_t tune_subscriber;
 static rcl_subscription_t enc_cal_subscriber;
@@ -151,6 +223,20 @@ static geometry_msgs__msg__Vector3 debug_left_msg;
 static geometry_msgs__msg__Vector3 debug_right_msg;
 static geometry_msgs__msg__Vector3 debug_pwm_msg;
 static std_msgs__msg__Float32MultiArray enc_cal_msg;
+/* /debug/encoders (best effort, 10 Hz): raw encoder and telemetry evidence
+ * for the bench, layout in README.md ("Encoder and telemetry evidence"). */
+enum { DIAG_WHEEL = 8, DIAG_LEN = 40 };
+static std_msgs__msg__Float32MultiArray debug_enc_msg;
+static float debug_enc_data[DIAG_LEN];
+static uint32_t diag_divider;
+static uint32_t odom_taken;   /* fresh samples handed to the publisher */
+static uint32_t odom_sent;    /* rcl_publish returned OK for odometry */
+static uint32_t imu_invalid;  /* samples dropped: short/failed I2C read or slow-read backoff */
+static uint32_t imu_max_read_us;
+static uint32_t imu_cal_short; /* short I2C reads during the gyro calibration */
+static uint32_t imu_backoff_until_ms;
+static oamr_imu_health_t imu_health;
+static oamr_io_bound_t io_bound;
 static std_msgs__msg__Bool enable_msg;
 static float enc_cal_recv[2 * OAMR_ZD_CAL_BINS];
 static IMU imu;
@@ -164,10 +250,11 @@ static uint32_t last_ping_ms;
 static uint32_t ping_misses;
 
 /* Telemetry in publication order; costs are worst-case bounds (T3). */
-enum { TLM_ODOM, TLM_IMU, TLM_MAG, TLM_LEFT, TLM_RIGHT, TLM_PWM, TLM_COUNT };
+enum { TLM_ODOM, TLM_IMU, TLM_MAG, TLM_LEFT, TLM_RIGHT, TLM_PWM, TLM_ENC, TLM_COUNT };
 static const uint32_t tlm_cost_us[TLM_COUNT] = {
     OAMR_COST_RELIABLE_2FRAG_US, OAMR_COST_RELIABLE_US, OAMR_COST_RELIABLE_US,
     OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US, OAMR_COST_BEST_EFFORT_US,
+    OAMR_COST_BEST_EFFORT_US,
 };
 
 enum {
@@ -184,6 +271,7 @@ enum {
     ENTITY_CAL = 1u << 10,
     ENTITY_ENABLE = 1u << 11,
     ENTITY_EXECUTOR = 1u << 12,
+    ENTITY_ENC = 1u << 13,
 };
 #define ENTITY_STEP(bit, fn) do { \
     rcl_ret_t rc_ = (fn); \
@@ -246,8 +334,37 @@ void enableCallback(const void *msgin)
  * Stream::readBytes(), whose timeout restarts for every byte, and a blocking
  * write that can wait 120 ms for a stalled host. Here a read returns what has
  * arrived, or nothing once the caller's timeout has elapsed since entry; a
- * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. Partial transfers
- * are handled by the XRCE framing layer. */
+ * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. In connected mode
+ * every call also stops at the shared deadline io_bound (next control tick
+ * minus the margin), so one XRCE operation of many calls cannot overrun the
+ * tick (teensy_zd_budget.h). Partial transfers are handled by the XRCE
+ * framing layer. */
+static int stream_room(void *ctx) { return ((Stream *)ctx)->availableForWrite(); }
+static size_t stream_write(void *ctx, const uint8_t *buf, size_t len)
+{
+    return ((Stream *)ctx)->write(buf, len);
+}
+static int stream_read_byte(void *ctx)
+{
+    Stream *stream = (Stream *)ctx;
+    return stream->available() > 0 ? stream->read() : -1;
+}
+static uint32_t stream_now_us(void *ctx)
+{
+    (void)ctx;
+    return micros();
+}
+static oamr_io_port_t stream_port(Stream *stream)
+{
+    oamr_io_port_t p;
+    p.ctx = stream;
+    p.room = stream_room;
+    p.write = stream_write;
+    p.read_byte = stream_read_byte;
+    p.now_us = stream_now_us;
+    return p;
+}
+
 static bool oamr_transport_open(struct uxrCustomTransport *transport)
 {
     (void)transport;
@@ -263,40 +380,17 @@ static bool oamr_transport_close(struct uxrCustomTransport *transport)
 static size_t oamr_transport_write(struct uxrCustomTransport *transport, const uint8_t *buf,
                                    size_t len, uint8_t *errcode)
 {
-    Stream *stream = (Stream *)transport->args;
-    const uint32_t start_us = micros();
-    size_t sent = 0;
-    (void)errcode;
-    while (sent < len) {
-        int room = stream->availableForWrite();
-        if (room > 0) {
-            size_t chunk = len - sent;
-            if (chunk > (size_t)room) chunk = (size_t)room;
-            size_t n = stream->write(buf + sent, chunk);
-            sent += n;
-            if (n != 0u) continue;
-        }
-        if ((uint32_t)(micros() - start_us) >= OAMR_UROS_WRITE_DEADLINE_US) break;
-    }
-    return sent;
+    const oamr_io_port_t port = stream_port((Stream *)transport->args);
+    return oamr_io_write(&port, &io_bound, buf, len, OAMR_UROS_WRITE_DEADLINE_US, errcode);
 }
 
 static size_t oamr_transport_read(struct uxrCustomTransport *transport, uint8_t *buf, size_t len,
                                   int timeout, uint8_t *errcode)
 {
-    Stream *stream = (Stream *)transport->args;
-    const uint32_t start_us = micros();
-    const uint32_t limit_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
-    size_t got = 0;
-    (void)errcode;
-    for (;;) {
-        while (got < len && stream->available() > 0) {
-            int c = stream->read();
-            if (c < 0) break;
-            buf[got++] = (uint8_t)c;
-        }
-        if (got != 0u || (uint32_t)(micros() - start_us) >= limit_us) break;
-    }
+    const oamr_io_port_t port = stream_port((Stream *)transport->args);
+    const uint32_t wait_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
+    const size_t got = oamr_io_read(&port, &io_bound, buf, len, wait_us, errcode);
+    FAULT_SNOOP(buf, got);
     return got;
 }
 #endif
@@ -328,6 +422,49 @@ static struct timespec sampleTime(uint64_t age_us)
     return tp;
 }
 
+/* /debug/encoders payload; indices are documented in README.md. */
+static void fillEncoderDiag(void)
+{
+    teensy_zd_encoder_diag_t d;
+    float *v = debug_enc_data;
+    teensy_zd_encoder_diag(&d);
+    for (uint8_t w = 0; w < OAMR_ZD_WHEELS; ++w) {
+        float *e = v + w * DIAG_WHEEL;
+        e[0] = (float)d.raw[w];
+        e[1] = (float)d.position[w];
+        e[2] = (float)d.edges[w][0];
+        e[3] = (float)d.edges[w][1];
+        e[4] = (float)d.level[w][0];
+        e[5] = (float)d.level[w][1];
+        e[6] = d.valid[w] ? 1.0f : 0.0f;
+        e[7] = (float)d.suspect[w];
+    }
+    v[16] = (float)odom_taken;
+    v[17] = (float)odom_sent;
+    v[18] = (float)teensy_zd.publish_errors;
+    v[19] = (float)tlm.deferred;
+    v[20] = (float)tlm.replaced;
+    v[21] = (float)teensy_zd_i2c.short_reads;
+    v[22] = (float)imu_invalid;
+    v[23] = (float)imu_max_read_us;
+    v[24] = (float)(teensy_zd.safety_cutoff_mask | (teensy_zd.safety_seen_mask << 8));
+    v[25] = (float)teensy_zd.fault_vectors_ok;
+    v[26] = (float)io_bound.cut_writes;
+    v[27] = (float)io_bound.cut_reads;
+    v[28] = (float)imu_cal_short;
+    v[29] = (float)d.max_edges_per_tick[0];
+    v[30] = (float)d.max_edges_per_tick[1];
+    v[31] = (float)d.edge_bursts[0];
+    v[32] = (float)d.edge_bursts[1];
+    v[33] = (float)imu_health.published;
+    v[34] = (float)imu_health.withheld;
+    v[35] = imu_health.stuck ? 1.0f : 0.0f;
+    v[36] = (float)imu_health.stuck_events;
+    v[37] = (float)imu_health.recoveries;
+    v[38] = (float)imu_health.recoveries_ok;
+    v[39] = (float)d.jumps[0] + (float)d.jumps[1];
+}
+
 /* Reads the sensors and fills one telemetry cycle; published by telemetryStep(). */
 static void prepareTelemetry(void)
 {
@@ -337,11 +474,44 @@ static void prepareTelemetry(void)
     struct timespec stamp = getTime();
     struct timespec odom_stamp;
     bool odom_fresh;
+    bool imu_ok = false;
     oamr_zd_app_debug(&teensy_zd.app, &debug);
     odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
     odom_stamp = sampleTime(odom_age_us);
+    if (odom_fresh) ++odom_taken;
 
-    imu_msg = imu.getData();
+    /* T7: publish an IMU sample only if every I2C read behind it returned
+     * its full length. T3: one read slower than its budget (Wire timeouts
+     * are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
+    if ((int32_t)(millis() - imu_backoff_until_ms) >= 0) {
+        const uint32_t mark = oamr_i2c_mark(&teensy_zd_i2c);
+        const uint32_t t0 = micros();
+        uint32_t took;
+        bool read_ok;
+        imu_msg = imu.getData();
+        took = micros() - t0;
+        if (took > imu_max_read_us) imu_max_read_us = took;
+        read_ok = oamr_i2c_clean_since(&teensy_zd_i2c, mark);
+        if (took > OAMR_COST_SENSOR_READ_US) {
+            imu_backoff_until_ms = millis() + 1000u;
+            read_ok = false;
+        }
+        {
+            /* Item 7: a frozen sensor (identical words) is withheld too. */
+            const double v[6] = {
+                imu_msg.angular_velocity.x, imu_msg.angular_velocity.y,
+                imu_msg.angular_velocity.z, imu_msg.linear_acceleration.x,
+                imu_msg.linear_acceleration.y, imu_msg.linear_acceleration.z,
+            };
+            imu_ok = oamr_imu_health_sample(&imu_health, v, read_ok);
+        }
+    }
+    if (!imu_ok) ++imu_invalid;
+    if (oamr_imu_recovery_due(&imu_health, millis()) &&
+        oamr_budget_allows(micros(), next_control_us, OAMR_COST_IMU_RECOVERY_US)) {
+        /* Bounded recovery: bus and sensor restart, calibration kept. */
+        oamr_imu_recovery_done(&imu_health, millis(), imu.startSensor());
+    }
     mag_msg = mag.getData();
     imu_msg.header.stamp.sec = stamp.tv_sec;
     imu_msg.header.stamp.nanosec = stamp.tv_nsec;
@@ -375,11 +545,17 @@ static void prepareTelemetry(void)
     debug_pwm_msg.z = teensy_zd_outputs_enabled() ? 1.0 : 0.0;
     {
         /* Only a new valid sample is published; a cached pose is never restamped. */
-        uint32_t mask = (1u << TLM_IMU) | (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
+        uint32_t mask = (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
 #ifndef USE_FAKE_MAG
         mask |= 1u << TLM_MAG;
 #endif
+        if (imu_ok) mask |= 1u << TLM_IMU;
         if (odom_fresh) mask |= 1u << TLM_ODOM;
+        if (++diag_divider >= 5u) {
+            diag_divider = 0u;
+            fillEncoderDiag();
+            mask |= 1u << TLM_ENC;
+        }
         oamr_tlm_load(&tlm, mask);
     }
 }
@@ -389,7 +565,10 @@ static void prepareTelemetry(void)
 static void telemetryStep(void)
 {
     switch (oamr_tlm_next(&tlm, micros(), next_control_us, tlm_cost_us, TLM_COUNT)) {
-    case TLM_ODOM: RCSOFTCHECK(rcl_publish(&odom_publisher, &odom_msg, NULL)); break;
+    case TLM_ODOM:
+        if (rcl_publish(&odom_publisher, &odom_msg, NULL) == RCL_RET_OK) ++odom_sent;
+        else ++teensy_zd.publish_errors;
+        break;
     case TLM_IMU: RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL)); break;
 #ifndef USE_FAKE_MAG
     case TLM_MAG: RCSOFTCHECK(rcl_publish(&mag_publisher, &mag_msg, NULL)); break;
@@ -397,6 +576,7 @@ static void telemetryStep(void)
     case TLM_LEFT: RCSOFTCHECK(rcl_publish(&debug_left_publisher, &debug_left_msg, NULL)); break;
     case TLM_RIGHT: RCSOFTCHECK(rcl_publish(&debug_right_publisher, &debug_right_msg, NULL)); break;
     case TLM_PWM: RCSOFTCHECK(rcl_publish(&debug_pwm_publisher, &debug_pwm_msg, NULL)); break;
+    case TLM_ENC: RCSOFTCHECK(rcl_publish(&debug_enc_publisher, &debug_enc_msg, NULL)); break;
     default: break;
     }
 }
@@ -417,6 +597,8 @@ static bool createEntities(void)
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "debug/right"));
     ENTITY_STEP(ENTITY_PWM, rclc_publisher_init_best_effort(&debug_pwm_publisher, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "debug/pwm"));
+    ENTITY_STEP(ENTITY_ENC, rclc_publisher_init_best_effort(&debug_enc_publisher, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "debug/encoders"));
     ENTITY_STEP(ENTITY_IMU, rclc_publisher_init_default(&imu_publisher, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu), "imu/data_raw"));
 #ifndef USE_FAKE_MAG
@@ -437,6 +619,13 @@ static bool createEntities(void)
     enc_cal_msg.layout.dim.data = NULL;
     enc_cal_msg.layout.dim.capacity = 0;
     enc_cal_msg.layout.dim.size = 0;
+    debug_enc_msg.data.data = debug_enc_data;
+    debug_enc_msg.data.capacity = DIAG_LEN;
+    debug_enc_msg.data.size = DIAG_LEN;
+    debug_enc_msg.layout.dim.data = NULL;
+    debug_enc_msg.layout.dim.capacity = 0;
+    debug_enc_msg.layout.dim.size = 0;
+    debug_enc_msg.layout.data_offset = 0;
     executor = rclc_executor_get_zero_initialized_executor();
     ENTITY_STEP(ENTITY_EXECUTOR, rclc_executor_init(&executor, &support.context, 4, &allocator));
     ENTITY_STEP(0u, rclc_executor_add_subscription(&executor, &twist_subscriber, &twist_msg,
@@ -492,6 +681,7 @@ static void destroyEntities(void)
 #endif
     if ((entities_ready & ENTITY_IMU) != 0u) RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node));
     if ((entities_ready & ENTITY_PWM) != 0u) RCSOFTCHECK(rcl_publisher_fini(&debug_pwm_publisher, &node));
+    if ((entities_ready & ENTITY_ENC) != 0u) RCSOFTCHECK(rcl_publisher_fini(&debug_enc_publisher, &node));
     if ((entities_ready & ENTITY_RIGHT) != 0u)
         RCSOFTCHECK(rcl_publisher_fini(&debug_right_publisher, &node));
     if ((entities_ready & ENTITY_LEFT) != 0u)
@@ -531,7 +721,13 @@ void setup(void)
     initOta();
     TRACE_DONE(4, "initWifis/initOta");
     TRACE_START(5, "imu.init");
-    if (!TRACE_OK(5, "imu.init", imu.init())) {
+    const uint32_t cal_mark = oamr_i2c_mark(&teensy_zd_i2c);
+    const bool imu_up = imu.init();
+    /* T7: a short read during the 40-sample gyro calibration biases every
+     * later rate; it is reported (debug/encoders[28]), not hidden. */
+    imu_cal_short = teensy_zd_i2c.short_reads - cal_mark;
+    TRACE_IMU_CAL(imu_cal_short);
+    if (!TRACE_OK(5, "imu.init", imu_up)) {
         Serial.println("IMU init failed");
         syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
         while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
@@ -606,6 +802,17 @@ void loop(void)
         loop_traced = true;
         Serial.println("L1 loop entered");
     }
+    if (!trace_quiet) {
+        trace_encoders();
+#ifdef OAMR_TEENSY_FAULT_TEST
+        while (Serial.available() > 0) {
+            const int c = Serial.read();
+            if (c < 0) break;
+            const uint8_t b = (uint8_t)c;
+            fault_cmd_feed(&b, 1u);
+        }
+#endif
+    }
 #endif
     switch (state) {
     case WAITING_AGENT:
@@ -634,7 +841,9 @@ void loop(void)
         break;
     case AGENT_CONNECTED:
         /* Each blocking step runs only if its bound ends before the next
-         * control tick; otherwise it waits for a later pass (T3). */
+         * control tick; otherwise it waits for a later pass (T3). Every
+         * transport call also stops at the shared deadline. */
+        oamr_io_bound_to_tick(&io_bound, next_control_us);
 #ifndef USE_STAY_CONNECTED
         if ((uint32_t)(millis() - last_ping_ms) > 200u &&
             oamr_budget_allows(micros(), next_control_us, OAMR_COST_PING_US)) {
@@ -659,6 +868,7 @@ void loop(void)
                 telemetryStep();
             }
         }
+        oamr_io_unbound(&io_bound);
         break;
     case AGENT_DISCONNECTED:
         syslog(LOG_INFO, "%s agent disconnected %lu", __FUNCTION__, millis());
