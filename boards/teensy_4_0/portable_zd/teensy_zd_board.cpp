@@ -520,6 +520,9 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
 static bool fault_kill_install(void)
 {
     const oamr_fault_spec_t *m = &oamr_fault_manifest;
+    /* Opaque to the optimiser: the install really reads the linked manifest
+     * (so it is not folded away and CI checks what the code uses). */
+    asm volatile("" : "+r"(m));
     const uint32_t rows[6][4] = {
         OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
         OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
