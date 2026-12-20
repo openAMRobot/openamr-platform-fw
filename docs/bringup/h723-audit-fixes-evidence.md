@@ -98,6 +98,27 @@ estimate from the cost of the 64-bit divisions in the time conversion, not a mea
 refresh and the behaviour after a 60 ms halt are host-model results, not measured. A common-mode freeze that also stops the loop
 is not detectable by the loop and is caught by the independent watchdog: the loop is not running to refresh it.
 
+## H1, closing check of round 5: only measured progress of TIM13 serves the watchdog
+
+Independent firmware audit, 20 Dec round-5 closing check, finding B1 (partly). The audit's probe: after a healthy proof, the HAL tick advanced by
+65 ms with TIM13 unchanged gave valid = 1, one additional reload and a proof age of 65 ms, because the inferred whole wrap set `progress_pending`. The time is
+right (the reference says how many wraps) and the proof is still fresh, so the status and the validity were correct; but the step measured nothing about TIM13, and a reload
+is a statement about TIM13. Red on f2e775f in commit `9efb57a`.
+
+The class is "every step that infers rather than measures". `progress_pending` is now set only in the branch that measured: no whole wrap inferred, the raw delta of the
+fine counter within the tolerance of the elapsed reference time, **and** at least one fine tick and one reference millisecond in the step. Everything else gives no
+reload: an inferred wrap (64 to 66 ms for a 16-bit counter at 1 MHz), RESYNCED and BACKWARDS (they clear any pending progress), a latched failure, a step with no TIM13 tick
+(inside the tolerance of 2 ms, so not yet a failure), and a step in which the reference did not move. A normal 1 ms healthy step is measured and reloads once;
+a loop that only infers wraps never reloads and loses its validity when the proof ages out (`test_a_loop_that_only_infers_wraps_never_reloads`).
+
+Tests: `test_an_inferred_wrap_after_a_healthy_proof_gives_no_extra_reload`, `test_a_loop_that_only_infers_wraps_never_reloads`,
+`test_a_measured_step_gives_progress_once_and_an_inferred_wrap_gives_none`, `test_a_step_in_which_tim13_did_not_move_gives_no_progress`,
+`test_a_healthy_measured_step_after_an_inferred_wrap_serves_again`, `test_a_resync_or_a_backwards_step_gives_no_progress`. Everything else of the clock check is unchanged.
+
+**Unconfirmed.** That every reload on the board follows a fine-counter tick that really came from a running TIM13 is shown by the host model, not by a measurement
+(bench item 22 stays: the shortest pass, the repeated clock reads from interrupts, the time to the first reload). A fast healthy loop can still withhold validity for a few
+passes; no wall-time bound on the detection follows when both inputs freeze.
+
 ## IWDG debug-halt policy, option B (Debug freezes, Release does not)
 
 Independent firmware audit, 19 Dec spot-check. The freeze bit (`DBGMCU_APB4FZ1.DBG_IWDG1`, bit 18) was set in every build,

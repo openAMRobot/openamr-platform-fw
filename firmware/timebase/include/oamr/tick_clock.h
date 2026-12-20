@@ -63,9 +63,11 @@ extern "C" {
  * really were that fast would lose its time validity for a few passes at a time, which is the safe side. A caller that uses time to decide something safety-relevant must require both
  * oamr_tick_status_ok(status) and proven (use oamr_tick_clock_usable()).
  *
- * Recurring service is tied to NEW, checked progress: oamr_tick_clock_take_progress() returns true once for
- * each stretch of reference time that advanced in a step that passed every check, and only while the clock
- * is proven. A watchdog that is serviced only when it returns true is not kept alive by an old proof when
+ * Recurring service is tied to NEW, MEASURED progress of the fine counter: oamr_tick_clock_take_progress()
+ * returns true once for each step in which the reference advanced, the fine counter ticked and the two agreed
+ * within the tolerance with no whole wrap inferred, and only while the clock is proven. A step that infers a
+ * wrap, disagrees (RESYNCED, BACKWARDS) or in which the fine counter did not tick advances the time at most and
+ * never counts (independent firmware audit, 20 Dec round-5 closing check). A watchdog that is serviced only when it returns true is not kept alive by an old proof when
  * both inputs stand still, however many passes the loop makes.
  *
  * What a step proves. A running counter is proven for any gap up to the range less the tolerance
@@ -182,7 +184,7 @@ bool oamr_tick_clock_failed(const oamr_tick_clock_t *clock);
 bool oamr_tick_clock_proven(const oamr_tick_clock_t *clock);
 
 /*
- * True once for each checked advance of the reference since the last call, and only while the clock is proven.
+ * True once for each MEASURED advance of the fine counter since the last call (see above), and only while the clock is proven.
  * For the recurring service of an independent watchdog: it is false in a loop that runs without the
  * reference moving, however fresh the proof looks, and false for an unproven or failed clock.
  */

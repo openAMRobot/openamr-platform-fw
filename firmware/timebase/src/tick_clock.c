@@ -239,12 +239,9 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
         return OAMR_TICK_RESYNCED;
     }
     if (wraps != 0u) {
-        /* Time follows the reference, but the step proves nothing about the counter. */
+        /* Time follows the reference, but the step proves and measures nothing about the counter: no progress. */
         oamr_tick_window_restart(clock);
         clock->ticks += candidate;
-        if (delta_ref != 0u) {
-            clock->progress_pending = true;
-        }
         *now_us = oamr_tick_publish(clock);
         return OAMR_TICK_OK;
     }
@@ -256,7 +253,10 @@ oamr_tick_status_t oamr_tick_clock_update(oamr_tick_clock_t *clock,
         return OAMR_TICK_FAILED;
     }
     clock->ticks += candidate;
-    if (delta_ref != 0u) {
+    /* MEASURED progress of the fine counter: no wrap was inferred, the step is within the tolerance of the reference, and
+     * both inputs moved. A step that infers (a whole wrap), that disagrees (RESYNCED) or in which TIM13 did not tick
+     * advances the time at most, and never serves the watchdog (independent firmware audit, 20 Dec round-5 closing check). */
+    if (delta_ref != 0u && delta_fine != 0u) {
         clock->progress_pending = true;
     }
     *now_us = oamr_tick_publish(clock);
