@@ -387,7 +387,8 @@ static void test_stopped_counter_small_steps_fails(void)
         ref += 1u;
         CHECK(oamr_tick_clock_update(&clock, (500u + (i + 1u) * 1000u) & 0xFFFFu, ref, &now) ==
               OAMR_TICK_OK);
-        CHECK(oamr_tick_clock_proven(&clock));
+        /* Unproven until the first window of 20 proven ms is complete (the 20th step). */
+        CHECK(oamr_tick_clock_proven(&clock) == (i >= 19u));
     }
     previous = now;
     /* TIM13 stops. The HAL tick advances 1 ms per call, so every single step has
@@ -689,16 +690,23 @@ static void test_running_counter_sampled_slowly_stays_usable(void)
         uint32_t ref = 123456u;
         uint32_t fine = 4000u;
         unsigned int bad = 0u;
+        unsigned int first_usable = 0u;
 
         CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
         CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
         for (i = 0u; i < 5000u; i++) {
             ref += gaps[g];
             fine += gaps[g] * 1000u;
-            if (!oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now))) {
+            if (oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now))) {
+                if (first_usable == 0u) {
+                    first_usable = i + 1u;
+                }
+            } else if (first_usable != 0u) {
                 bad++;
             }
         }
+        /* Unusable until a window of 20 ms of proven steps is complete, then usable for good. */
+        CHECK(first_usable != 0u && first_usable <= (20u + gaps[g] - 1u) / gaps[g]);
         CHECK(bad == 0u);
         CHECK(!oamr_tick_clock_failed(&clock));
     }
@@ -718,7 +726,7 @@ static void test_stall_longer_than_the_proof_age_recovers_after_one_window(void)
     for (i = 0u; i < 200u; i++) {
         ref += 1u;
         fine += 1000u;
-        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now)));
+        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now)) == (i >= 19u));
     }
     /* A healthy stall of 45 ms (the service budget): the proof is still fresh. */
     ref += 45u;
@@ -788,7 +796,7 @@ static void test_detection_bound_holds_for_every_phase(void)
                 }
                 /* At most 5 reference ms after the freeze (3 ms of lost progress plus a step and
                  * the rounding of the start of the window), a fraction of the 20 ms window. */
-                CHECK((last_usable_ref - freeze_ref) <= 5u);
+                CHECK((int32_t)(last_usable_ref - freeze_ref) <= 5);
                 CHECK(oamr_tick_clock_failed(&clock));
             }
         }
@@ -856,9 +864,87 @@ static void test_a_phase_matched_reinitialisation_is_not_detectable(void)
     for (i = 0u; i < 100u; i++) {
         ref += 1u;
         /* The counter was restarted from 0 and happens to read what a running counter would. */
-        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, (30000u + (i + 1u) * 1000u) & 0xFFFFu, ref, &now)));
+        CHECK(oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, (30000u + (i + 1u) * 1000u) & 0xFFFFu, ref, &now)) == (i >= 19u));
     }
     CHECK(!oamr_tick_clock_failed(&clock));
+}
+
+/* ---- Round 5, finding H1: the clock starts unproven ------------------------------------------ */
+
+static void test_a_clock_starts_unproven_and_is_proven_by_a_completed_window(void)
+{
+    unsigned int service;
+
+    for (service = 0u; service < 2u; service++) {
+        oamr_tick_clock_t clock;
+        uint64_t now = 0u;
+        uint32_t ref = 5000u;
+        uint32_t fine = 321u;
+        unsigned int i;
+        unsigned int proven_at = 0u;
+        oamr_tick_status_t status;
+
+        CHECK((service ? oamr_tick_clock_init_service : oamr_tick_clock_init)(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+        status = oamr_tick_clock_update(&clock, fine, ref, &now);
+        CHECK(status == OAMR_TICK_STARTED);
+        CHECK(!oamr_tick_clock_proven(&clock));
+        CHECK(!oamr_tick_clock_usable(&clock, status));
+        for (i = 1u; i <= 40u; i++) {
+            ref += 1u;
+            fine += 1000u;
+            status = oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now);
+            CHECK(status == OAMR_TICK_OK);
+            if (oamr_tick_clock_usable(&clock, status) && proven_at == 0u) {
+                proven_at = i;
+            }
+        }
+        CHECK(proven_at == 20u);
+    }
+}
+
+static void test_the_start_does_not_age_into_proof_when_the_reference_stands_still(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    unsigned int i;
+    unsigned int usable = 0u;
+
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, 777u, 9000u, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 5000u; i++) {
+        if (oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, 777u, 9000u, &now))) {
+            usable++;
+        }
+    }
+    CHECK(usable == 0u);
+    CHECK(!oamr_tick_clock_proven(&clock));
+}
+
+static void test_a_proof_does_not_survive_a_freeze_of_both_inputs(void)
+{
+    oamr_tick_clock_t clock;
+    uint64_t now = 0u;
+    uint32_t ref = 100u;
+    uint32_t fine = 0u;
+    unsigned int i;
+    unsigned int last_usable = 0u;
+
+    CHECK(oamr_tick_clock_init_service(&clock, FINE_BITS, FINE_HZ, TOL_MS));
+    CHECK(oamr_tick_clock_update(&clock, fine, ref, &now) == OAMR_TICK_STARTED);
+    for (i = 0u; i < 40u; i++) {
+        ref += 1u;
+        fine += 1000u;
+        CHECK(oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now) == OAMR_TICK_OK);
+    }
+    CHECK(oamr_tick_clock_proven(&clock));
+    /* Both inputs stand still: the age of the proof is measured in reference time and never grows. */
+    for (i = 1u; i <= 10000u; i++) {
+        if (oamr_tick_clock_usable(&clock, oamr_tick_clock_update(&clock, fine & 0xFFFFu, ref, &now))) {
+            last_usable = i;
+        }
+    }
+    CHECK(last_usable <= 16u);
+    CHECK(!oamr_tick_clock_proven(&clock));
 }
 
 int main(void)
@@ -891,5 +977,8 @@ int main(void)
     RUN(test_detection_bound_holds_for_every_phase);
     RUN(test_jump_latch_in_service_mode);
     RUN(test_a_phase_matched_reinitialisation_is_not_detectable);
+    RUN(test_a_clock_starts_unproven_and_is_proven_by_a_completed_window);
+    RUN(test_the_start_does_not_age_into_proof_when_the_reference_stands_still);
+    RUN(test_a_proof_does_not_survive_a_freeze_of_both_inputs);
     return TEST_END();
 }

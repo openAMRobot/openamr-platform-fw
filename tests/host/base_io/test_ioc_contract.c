@@ -694,6 +694,77 @@ static void test_watchdog_refresh_is_last_step_of_the_loop(void)
     free(loop);
 }
 
+/* The class behind finding H1 (independent firmware audit, 19 Dec round-4 spot-check): every path of the board code
+ * that reports time as valid, or services the independent watchdog, goes through the proof of the clock. A path
+ * that tested the status alone (oamr_tick_status_ok) would accept the start credit again. */
+static void test_every_path_that_reports_time_valid_goes_through_the_proof(void)
+{
+    static const char *const sources[] = {
+        "Core/Src/main.c", "Core/Src/stm32h7xx_it.c", "Core/Src/stm32h7xx_hal_msp.c", "App/Src/board_boot.c",
+        "App/Src/board_clock.c", "App/Src/board_debug.c", "App/Src/board_io.c", "App/Src/board_sense.c",
+        "App/Src/board_loop.c", "App/Src/board_watchdog.c", "App/Src/board_stdio.c", "App/Src/stm32h7_reset_flags.c",
+    };
+    char *loop = read_board_file("App/Src/board_loop.c");
+    size_t i;
+    unsigned int readers = 0u;
+
+    CHECK(loop != NULL);
+    for (i = 0u; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        char *text = read_board_file(sources[i]);
+
+        CHECK(text != NULL);
+        if (text == NULL) {
+            continue;
+        }
+        /* The status alone is never a test of validity in board code. */
+        CHECK(count_substr(text, "oamr_tick_status_ok(") == 0u);
+        /* Time is read by the loop and by the clock module only, and judged by the loop only. */
+        if (strstr(sources[i], "board_loop.c") == NULL && strstr(sources[i], "board_clock.c") == NULL) {
+            CHECK(count_substr(text, "board_clock_now_us(") == 0u);
+            CHECK(count_substr(text, "board_clock_usable(") == 0u);
+            CHECK(count_substr(text, "board_clock_take_progress(") == 0u);
+        } else {
+            readers++;
+        }
+        free(text);
+    }
+    CHECK(readers == 2u);
+    {
+        /* The board files of Phase 2 (the drive, motion, BMS, CAN, host interface and micro-ROS paths): they take a time STAMP from board_clock_now_us() (a receive stamp, a request
+         * time) but never judge validity and never feed the watchdog: no status test, no usable test, no progress test. The loop decides, once per pass, and they are told. */
+        static const char *const phase2_sources[] = {
+            "App/Src/board_base_status.c", "App/Src/board_bms.c", "App/Src/board_can.c", "App/Src/board_can2.c", "App/Src/board_drive.c", "App/Src/board_drive_cfg.c",
+            "App/Src/board_fdcan_rx.c", "App/Src/board_host_if.c", "App/Src/board_motion.c", "App/Src/board_transport.c", "App/Src/board_uros.c",
+            "Core/Src/syscalls.c", "Core/Src/sysmem.c", "Core/Src/system_stm32h7xx.c",
+        };
+        size_t k;
+
+        for (k = 0u; k < sizeof(phase2_sources) / sizeof(phase2_sources[0]); k++) {
+            char *text = read_board_file(phase2_sources[k]);
+
+            CHECK(text != NULL);
+            if (text == NULL) {
+                continue;
+            }
+            CHECK(count_substr(text, "oamr_tick_status_ok(") == 0u);
+            CHECK(count_substr(text, "board_clock_usable(") == 0u);
+            CHECK(count_substr(text, "board_clock_take_progress(") == 0u);
+            free(text);
+        }
+    }
+    if (loop != NULL) {
+        /* The validity of a pass is the usable test, one test, and nothing else sets it. */
+        CHECK(count_substr(loop, "board_clock_usable(") == 1u);
+        CHECK(strstr(loop, "clock_ok = board_clock_usable(status);") != NULL);
+        CHECK(count_substr(loop, "time_valid = ") == 2u); /* init and the pass */
+        CHECK(strstr(loop, "time_valid = clock_ok;") != NULL);
+        /* The refresh needs the gate AND new checked progress. */
+        CHECK(count_substr(loop, "board_clock_take_progress(") == 1u);
+        CHECK(strstr(loop, "if (oamr_loop_gate_may_refresh(&gate) && board_clock_take_progress())") != NULL);
+        free(loop);
+    }
+}
+
 static void test_inputs_match_ioc(void)
 {
     struct in {
@@ -1084,13 +1155,23 @@ static void test_early_power_wait_is_bounded(void)
             if (body != NULL) {
                 memcpy(body, fn, len);
                 body[len] = '\0';
-                CHECK(strstr(body, "\"    ldr   r3, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
+                CHECK(strstr(body, "\"    ldr   r0, =\" OAMR_ASM_STR(OAMR_EARLY_PWR_READY_MAX_READS)") != NULL);
                 CHECK(strstr(body, "tst   r1, #0x2000") != NULL);
-                CHECK(strstr(body, "subs  r3, r3, #1") != NULL);
+                CHECK(strstr(body, "subs  r0, r0, #1") != NULL);
                 CHECK(strstr(body, "0x05FA0004") != NULL);
                 CHECK(strstr(body, "bx    lr") != NULL);
                 CHECK(strstr(body, "push") == NULL && strstr(body, "pop") == NULL && strstr(body, "bl ") == NULL);
                 CHECK(strstr(body, "sp") == NULL);
+                /* 3 attempts, then a park (19 Dec round-4 spot-check, answer 13): the count in RTC_BKP0R, trusted only
+                 * after a software reset, the park clears the reset flags and sleeps; registers r0 to r3 only. */
+                CHECK(strstr(body, "ldr   r1, =0x58004050") != NULL);
+                CHECK(strstr(body, "tst   r2, #0x01000000") != NULL);
+                CHECK(strstr(body, "OAMR_ASM_STR(OAMR_EARLY_COUNT_MAGIC)") != NULL);
+                CHECK(strstr(body, "OAMR_ASM_STR(OAMR_EARLY_MAX_ATTEMPTS)") != NULL);
+                CHECK(strstr(body, "orr   r0, r0, #0x100") != NULL);
+                CHECK(strstr(body, "mov   r1, #0x10000") != NULL);
+                CHECK(strstr(body, "wfi") != NULL);
+                CHECK(strstr(body, "r4") == NULL && strstr(body, "r5") == NULL && strstr(body, "r12") == NULL && strstr(body, "lr,") == NULL);
                 free(body);
             }
         }
@@ -1244,6 +1325,7 @@ int main(void)
     RUN(test_watchdog_key_sequence_and_bounded_wait);
     RUN(test_reset_cause_log_and_debug_stall_hook);
     RUN(test_watchdog_refresh_is_last_step_of_the_loop);
+    RUN(test_every_path_that_reports_time_valid_goes_through_the_proof);
     RUN(test_inputs_match_ioc);
     RUN(test_adc_matches_ioc_and_init);
     RUN(test_reserved_pins_stay_free);
