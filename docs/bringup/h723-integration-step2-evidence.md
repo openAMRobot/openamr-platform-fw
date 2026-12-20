@@ -118,3 +118,77 @@ One merge commit, both sides kept: H4 stackless early wait (7fac0c6, 82542a2), H
 - **H6, the dormant defect of the receive path.** The overwrite branch that `board_fdcan_rx.c` copied from the HAL wrapped the index with "& size" instead of a modulo (at a size of 16 it can select index 16). The wrap is a modulo now, the mode is not enabled and stays off (the reset default, blocking): `test_the_receive_fifos_stay_in_blocking_mode` (`test_ioc_contract`) fails if any board source calls `HAL_FDCAN_ConfigRxFifoOverwrite`, writes `RXF0C` or `RXF1C`, or brings the old wrap back, and the comment of the file says so. The pop and acknowledge path of the overwrite mode has no test: do not enable the mode before it has one.
 - **H5 documents.** 1000 ms is per entity (not a deadline for the whole creation or session; destruction does not wait, a reliable publish waits 20 ms); the Robot gap assertion is the 45 ms design budget (it was 90 ms; the CI measured 5 to 22 ms).
 
+
+
+## Round 5 (independent firmware audit, 19 Dec round-4 spot-check): evidence
+
+Scope fixed by the owner: H2 blocker (the order of the stop's transmission and the drive's answer), the TX-capacity blocker, the H2 diagnostics (identity of the stop-zero, a known transmission is recorded), the precision of the bus-load row, the receive-FIFO-mode check at the start of FDCAN1 and FDCAN2, and the merge of #96's round-5 head. Method: every counterexample is a test that FAILS on the head before the fix, pushed alone and seen red in CI; then the fix; then a mutation that turns the test red again. The tests run the board's own CAN files (`App/Src/board_can.c`, `board_can2.c`, `board_fdcan_rx.c`) on the host against a model of the two FDCAN controllers (`tests/host/can_board`, the vendor HAL replaced by `stubs/stm32h7xx_hal.h`), with the real transmit tracker and the real motion supervisor on top.
+
+### Commits (all by Evans Klenam Kwashie-Seyram, signed off, on top of 953f8c1)
+
+| Step | Commit |
+|---|---|
+| CI: run every tests/host project, then fail | `aae761c`; the shell of the step was still `bash -e`: `d349545` |
+| Tests, red on 953f8c1 | `564702b` (board CAN: B2, F2 identity, FIFO mode), `6a64fc6` (capacity), `5aced2a` (supervisor retries, known TX), `4cc35a0` (bus-load checks) |
+| Fix B2 / F2 identity / FIFO mode CAN1 and CAN2 | `fa36c6b` |
+| Fix B3 (8 elements, 3 kept for the stop) | `c4478bc` |
+| Fix B3 retries and F2 known TX | `191d30f` |
+| Fix F4 | `26df80f`, and after the first CI run of the X3 image `c9965af` |
+| Documents | `7753da6` |
+| Merge of #96 f2e775f (B1, F3, the supply park) | `58d4c7d` |
+
+### CI
+
+| Head | What it shows | Runs |
+|---|---|---|
+| `4cc35a0` (tests only) | red: the host job stopped at the first failing project (can_board); the six boot legs red at the host checks of `tools/renode` (the F4 tests); the Renode checks green | [host](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50553555742), [boot](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50553551564) |
+| `d349545` (the harness runs every project) | **red: 16 round-5 host tests in 3 projects fail together** (can_board 7 tests, motion 4, transport 5 of the new file), the six boot legs red at the host checks | [host](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50555647282), [boot](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50555643417) |
+| `7753da6` (the fixes) | green except the bus-load row of the 25 MHz image (the reconciliation took the direct count, 99, against 100 by the counter: a mistake of the new assertion, not of the firmware) | [boot](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50557503699), [release](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50557509673) |
+| `c9965af` | all green | [boot](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50559364457), [host](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50559369092), [release](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50559370835) |
+| `58d4c7d` (merge of #96) | all green, 56 checks and one skipped; the early-boot checks of #96 run in `firmware-renode.yml` | [boot](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50560978052), [host](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50560981990), [Renode checks](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50560979885), [release](https://github.com/openAMRobot/openamr-platform-fw/actions/runs/50560984128) |
+
+### Per item: the class, the tests, the mutation
+
+| Item | Class | Tests (red before, green after) | Mutation that turns it red again |
+|---|---|---|---|
+| B2 | every confirmation of a stop by a status frame (quick stop, disable voltage, escalation, retry) | `test_a_status_frame_received_before_the_stop_frame_left_is_not_dated_after_it`, `..._whose_interrupt_is_late_...`, `test_the_audits_interleaving_does_not_confirm_the_stop` (the audit's +10 / +11 / +12 case); positive controls `test_a_status_frame_that_comes_after_the_transmission_confirms_the_stop`, `..._after_the_audits_interleaving_confirms_the_stop`; tracker: `test_the_fence_dates_the_transmission_after_the_flags_and_the_acceptance_after_the_add`, `..._without_a_fence_is_known_but_not_ordered`, `..._found_when_the_controller_reuses_the_buffer_...` | the fence returns the clock without draining the receive FIFO: the late-interrupt test fails; the tracker dates the transmission with the caller's time: three tests fail |
+| B2 enqueue | the enqueue times of the record | `test_the_enqueue_of_a_stop_frame_is_the_acceptance_boundary_not_the_time_of_the_pass` (added with the fix: its red proof is the mutation, not a CI run) | `board_can1_last_accept_us()` returns 0: fails |
+| B3 | every stop command of an escalation and its retries | `test_can_tx_capacity`: the audit's sequence with the production depth and reserves, the fullest routine traffic then the whole escalation, retries on a stuck bus, 40000 random steps that include escalations and retries; `test_motion_supervisor`: `..._still_queued_is_not_queued_again_by_its_retry`, `..._of_an_immediate_stop_...`; the old test `..._a_later_request_of_the_same_command_does_not_stand_in_...` assumed a retry queued behind a held request and now checks that none is made | depth 4 and one stop frame (the numbers of 953f8c1): three tests fail; the supervisor queues the retry again: three tests fail |
+| F2 | every stop frame in the record | `test_the_stop_zero_has_its_own_identity_in_the_record`; `test_the_transmission_of_a_stop_frame_is_recorded_when_the_confirmation_is_blocked`, `..._of_a_superseded_stop_frame_is_still_recorded` | the zero keeps the previous identity: fails; the known TX is not recorded: two tests fail |
+| F4 | every check of the velocity-frame row | `tools/renode/test_busload_check.py` (12 tests; the Robot row calls the tool) | the edge gaps are not checked: three tests fail |
+| FIFO | every start of a controller that uses the shared pop helper | `test_board_can_start` (CAN1 and CAN2, before the notification and the start) | the check removed from CAN1 or from CAN2: the matching test fails |
+
+The local output of every mutation is kept with the round (10 mutations, each red). The CI compilers were used locally (gcc-13 13.3.0 with ASan and UBSan, arm-none-eabi-gcc 13.2.1): all host projects and `tools/ci`, `tools/renode` and `tests/renode/early_boot` unit tests green, every image of the CI builds, `check_early_boot.py` and `check_iwdg_freeze.py` pass on Debug and Release.
+
+### What the design is, and what it is not
+
+* **B2 (the order).** The completion time of a transmission is read by a fence after the tracker has read the completion flags: with the interrupts masked the board drains the receive FIFO of FDCAN1 (every frame the controller holds is stamped with the clock read there) and returns that clock. A frame stamped after the transmission time was therefore received after the controller reported the transmission; one received before is stamped at or before it. A transmission without that fence is "known, order unknown": it is not DONE and the stop is not confirmed. The controller's timestamp counter and a transmit event FIFO would give a second hardware timebase; they are not used, so no `.ioc` setting changed for B2.
+* **B3 (the capacity).** FDCAN1's transmit FIFO has 8 elements (it had 4; `.ioc`, `main.c`, `tools/ci/check_fdcan_config.py`: message RAM words 0 to 97, no overlap with FDCAN2): targets take at most 2, routine frames at most 5, the last 3 are for the three distinct stop frames that can be outstanding (the quick stop, the zero targets, the disable voltage). The supervisor does not queue a retry of a stop controlword behind its queued request. A stop-zero retry is coalesced by the tracker. **Admission is capacity, not latency**: on a stuck bus nothing leaves the controller whatever the depth.
+* **F4.** On the 25 MHz image the log of the master holds 99 velocity frames where the model's counter says 100; the cause is not established. The assertions use the log, the monitor reconciliation the counter.
+* **The merge of #96.** Conflicts: `test_board_loop_clock.c` (the first 19 passes of 1 ms are invalid: the polls number 100000 - 19, the invalid passes clear the micro-ROS state) and the bench checklist (moved here; its items 18 and 19 are first power-up items 56 and 57, its new items 22 to 25 are 64 to 67). `test_every_path_that_reports_time_valid_goes_through_the_proof` also covers the board files of Phase 2. No Robot wait or assertion needed a change: every boot leg stayed green with the clock starting unproven.
+
+### Unconfirmed, and where it goes
+
+| Claim not proven | Why | Bench item |
+|---|---|---|
+| the controller has stored a received frame in its message RAM before it shows the transmission flag of a later one, so the drain holds every frame received before the transmission | the model assumes it; the datasheet does not state it for this peripheral | first power-up item 60 |
+| the masked drain (up to 16 elements) does not lengthen the worst interrupt latency that the watchdog and clock proofs assume | not measured | item 61 |
+| the 8-element FIFO and the admission of an escalation on a stuck bus, on silicon | the CI check proves the message RAM layout, not the board | item 62 |
+| the receive FIFO mode after the HAL init | the model sets it | item 63 |
+| the order of the stop on the physical bus and the 50 ms of Y32 | Renode transmits at once and has no arbitration, acknowledgement or interrupt latency | items 52 and 60 |
+| the cause of the one-frame difference between the log and the counter on the 25 MHz image | not investigated | none: reported |
+
+### The images (the six that Renode runs, the head `58d4c7d`; the same hashes as the local CI-compiler build)
+
+| Image | Tests (pass / skip), before and after | SHA-256 |
+|---|---|---|
+| default | 72 / 9 of 81, unchanged | `08eaef9c6c0999fa5175753f1215ccc738462ad32a667ae95a6faed1df1fc17b` |
+| x3 | 72 / 9 of 81, unchanged | `8b211ca785f22915f848796153b60d1afe34db662917104fbf54583d7e14b9b3` |
+| robot | 72 / 9 of 81, unchanged | `1ba93d0e9da7e30ba85d29c2d4a80f800b3a67ed7dc04997b470fb76fa13f804` |
+| robot921600 | 72 / 9 of 81, unchanged | `ff6dcbdf1ddff8680bda19e2112432777bbdc8d4de4f86e3d5b53964a0c12547` |
+| defaults | 46 / 24 of 70, unchanged | `65b366d458bcdc1d2f22fb8e7fd9b68325cd8c5144fa83893d8611c2749bb5d8` |
+| rulings-open | 46 / 24 of 70, unchanged | `635050a34f41a7e4051c78403d209c4cbf5c74a83129ffba2f4a6dad2b67906c` |
+
+### Core diff
+
+`git diff 953f8c1 58d4c7d -- firmware/drive_core firmware/common firmware/drive firmware/canopen` is empty. The changes under `firmware/` are `motion_safety` (+91/-25 in the supervisor, +10 in its header), `transport/can_tx_tracker` (+89/-8) and `timebase` (the #96 clock, +76/-8); the board files are `board_can.c`, `board_can.h`, `board_can2.c`, `board_motion.c` and `oamr_drive_config.h`, `main.c` and the `.ioc` for the FIFO depth.
