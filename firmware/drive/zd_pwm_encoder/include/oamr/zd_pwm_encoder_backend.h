@@ -18,7 +18,7 @@
  *     until oamr_zd_backend_enable_outputs(true) is called by the owner's
  *     permit provider (enable boundary, drive_safety_hooks.h);
  *   - the reaction to a stale command: the drive core asks
- *     hooks->command_fresh(); the H723 command watchdog is 500 ms in
+ *     hooks->command_fresh(); the command watchdog is 200 ms in
  *     config.command_timeout_us, and oamr_zd_command_fresh() gives the exact
  *     boundary for a provider that chooses to use it;
  *   - braking: Option B has no spring-applied brake; zero command means
@@ -51,7 +51,7 @@ typedef struct {
     float gear_ratio;          /* motor rev per wheel rev, diagnostics only */
     uint32_t pwm_period;       /* output timer compare range (ARR + 1) */
     uint64_t control_period_us; /* 20000 (50 Hz) */
-    uint64_t command_timeout_us; /* H723 command watchdog: 500000 us */
+    uint64_t command_timeout_us; /* command watchdog: 200000 us (CMD-VEL-TIMEOUT) */
     /* Feedback plausibility: a wheel whose confirmed output is non-zero for
      * this long with no encoder edge is ENCODER_SUSPECT (standstill, jam or
      * disconnected cannot be told apart from a flat count). Development

@@ -76,7 +76,7 @@ typedef struct {
 #define OAMR_ZD_OBSERVATION_FRESH_PERIODS 2u
 
 /* Extended host-session loss disables the drive until a deliberate
- * re-enable. This is separate from the 0.5 s command watchdog. */
+ * re-enable. This is separate from the 200 ms command watchdog. */
 #define OAMR_ZD_HOST_SESSION_LOSS_US 2000000u
 
 typedef struct {
@@ -195,7 +195,7 @@ void oamr_zd_app_debug(const oamr_zd_app_t *app, oamr_zd_debug_t *debug);
 void oamr_zd_app_odom(const oamr_zd_app_t *app, oamr_zd_odom_t *odom);
 
 /* Test-only permit provider used by the host tests and SIL: grants when
- * view->inhibit == 0 and answers command_fresh() with the 500 ms watchdog.
+ * view->inhibit == 0 and answers command_fresh() with the 200 ms watchdog.
  * It is NOT the firmware owner's provider and is never linked into a board
  * image (zd_test_provider.c is built by tests only). */
 typedef struct {

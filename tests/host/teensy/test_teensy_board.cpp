@@ -107,9 +107,10 @@ static void blocked_main_loop_cuts_output(void)
 static void command_timeout_boundary_with_live_loop(void)
 {
     drive();
-    /* Start at a known command, then withhold only commands for 499 ms. */
+    /* Start at a known command, then withhold only commands for 199 ms
+     * (fix3.2 item 3: 200 ms, CMD-VEL-TIMEOUT). */
     command();
-    for (int i = 0; i < 24; ++i) { tick(); teensy_zd_host_activity(); }
+    for (int i = 0; i < 9; ++i) { tick(); teensy_zd_host_activity(); }
     advance(19u); CHECK(teensy_zd_outputs_enabled());
     advance(1u); CHECK(!teensy_zd_outputs_enabled());
     CHECK((teensy_zd.safety_cutoff_mask & 1u) != 0u);
@@ -150,12 +151,12 @@ static void command_timeout_exact_age_and_disconnect_recovery(void)
 {
     drive();
     command();
-    for (int i = 0; i < 24; ++i) { tick(); teensy_zd_host_activity(); }
+    for (int i = 0; i < 9; ++i) { tick(); teensy_zd_host_activity(); }
     advance(19u);
-    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 499000u);
+    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 199000u);
     CHECK(teensy_zd_outputs_enabled());
     advance(1u);
-    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 500000u);
+    CHECK(teensy_zd.safety_now_us - teensy_zd.safety_cmd_us == 200000u);
     CHECK(!teensy_zd_outputs_enabled());
     /* Reconcile, then deliberate enable and fresh feedback/command recovers. */
     teensy_zd_board_tick();

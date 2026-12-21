@@ -52,7 +52,10 @@ extern "C" {
 #define OAMR_ZD_LAB_RIGHT_GAIN 1.0f        /* [T] MOTOR2_GAIN */
 /* ---- timing ---- */
 #define OAMR_ZD_LAB_CONTROL_PERIOD_US 20000u  /* 50 Hz */
-#define OAMR_ZD_LAB_COMMAND_TIMEOUT_US 500000u /* H723 ruling: 0.5 s command watchdog */
+/* CMD-VEL-TIMEOUT (decisions register, openAMRobot/.github#128, 20 Dec 2026):
+ * /cmd_vel is stale 200 ms after the last accepted command, as on the H723.
+ * A build may shorten it, never lengthen it. Was 500 ms until fix3.2. */
+#define OAMR_ZD_LAB_COMMAND_TIMEOUT_US 200000u
 /* Development parameter, NOT tuned: output driven with no encoder edge for
  * this long latches ENCODER_SUSPECT. Chosen only to exceed the legacy
  * 150 ms no-edge stop and the 200 ms command baseline so a start from rest

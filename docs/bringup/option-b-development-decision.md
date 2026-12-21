@@ -39,14 +39,14 @@ The first implementation must not infer success from a build, CAN-SIL, Renode or
   and require a deliberate enable after valid encoder observations and a live host session.
 - A fresh non-zero command alone never performs the initial enable or clears a disable
   latch. After re-enable, a new command is required.
-- Command watchdog: **500 ms**. A known disconnect immediately clears the command and
+- Command watchdog: **200 ms** (CMD-VEL-TIMEOUT, 20 Dec 2026; 500 ms before fix3.2). A known disconnect immediately clears the command and
   disables outputs. More than **2 s** without host activity latches disabled and requires
   deliberate re-enable.
 - Stage 1 bench motion limits, approved by Evans on 14 December 2026: **0.30 m/s** linear,
   **0.6 rad/s** angular and **0.45 m/s** wheel rim speed; acceleration/deceleration
   **0.3/0.5 m/s²** linear and **1.0/1.5 rad/s²** angular. Reason: ≤ 0.3 m/s Stage 1 rule;
   the lab robot has no brakes and coasts; gentler deceleration limits regen spikes on the
-  lead-acid bus. The 0.5 m/s compile-time ceiling, the 500 ms watchdog and the `/cmd_vel`
+  lead-acid bus. The 0.5 m/s compile-time ceiling, the command watchdog and the `/cmd_vel`
   reject thresholds (|linear.x| > 2.0 m/s, |angular.z| > 10 rad/s, non-zero holonomic
   fields) are unchanged.
 - Direction changes pass through neutral/zero duty; FWD and REV are never asserted together.

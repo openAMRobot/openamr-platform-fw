@@ -102,14 +102,15 @@ static void enable_without_host_refused(void)
 static void command_timeout_disables_without_changing_arm(void)
 {
     enable_seed_feedback_new_command_drives();
-    for (uint8_t i = 0; i < 24u; ++i) {
+    for (uint8_t i = 0; i < 3u; ++i) { /* the command was 6 ticks ago */
         raw[0] -= 10u;
         raw[1] += 10u;
         oamr_zd_app_host_activity(&app, now);
         tick();
     }
+    CHECK(app.backend.out.enabled); /* 180 ms after the command */
     tick();
-    CHECK(!app.backend.out.enabled);
+    CHECK(!app.backend.out.enabled); /* 200 ms */
     CHECK(oamr_zd_output_provider_armed(&provider));
 }
 

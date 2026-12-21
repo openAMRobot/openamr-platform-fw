@@ -50,7 +50,7 @@ it is not a braking-distance claim.
 | 5 | Zero `/cmd_vel` | Neutral/zero PWM and coast | |
 | 6 | Low reverse | Neutral between directions; both wheels reverse | |
 | 7 | Low left/right turn | Correct differential wheel direction | |
-| 8 | Stop command traffic | At 500 ms, neutral and output disabled | |
+| 8 | Stop command traffic | At 200 ms, neutral and output disabled | |
 | 9 | New command after timeout | Only normal fresh-command behaviour, no stale restart | |
 | 10 | Stop/disconnect agent | Immediate command clear and output disable | |
 | 11 | Reconnect agent | No automatic motion; deliberate enable required | |

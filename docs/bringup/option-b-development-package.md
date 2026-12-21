@@ -53,7 +53,7 @@ ctest --test-dir build/host/drive-sanitize --output-on-failure \
 Result: **11/11 projects passed**, including the actual Teensy board adapter and:
 
 - odometry invalidation/reseed on feedback failure and implausible counts;
-- 500 ms command watchdog with valid stationary feedback;
+- 200 ms command watchdog with valid stationary feedback;
 - known disconnect immediately disables outputs;
 - deliberate `/debug/enable`, live host and two accepted encoder observations;
 - fresh command after enabling; no enable from command or agent connection alone;
@@ -87,7 +87,7 @@ are 32-bit on Teensy; there is no TIM3/TIM23 truncation or second inversion.
 - A new `/cmd_vel` is required after enabling. A command never arms by itself.
 - The normal controller runs at 50 Hz. A 1 ms PIT ISR cuts physical outputs on loop,
   command or host expiry even when micro-ROS blocks the main loop.
-- No command for 500 ms produces neutral/zero duty; known disconnect disables immediately.
+- No command for 200 ms produces neutral/zero duty; known disconnect disables immediately.
 - Stage 1 bench motion limits (approved 14 December 2026): **0.30 m/s**, **0.6 rad/s** and
   **0.45 m/s** wheel rim; **0.3/0.5 m/s²** linear and **1.0/1.5 rad/s²** angular
   acceleration/deceleration. The 0.5 m/s compile-time ceiling is unchanged.
