@@ -1285,6 +1285,38 @@ static void acknowledged_enable_boundary_and_recovery(void)
     CHECK(enable_then_drive());
     CHECK(teensy_zd.enable_refused == 3u); /* the queued true and two above */
 }
+/* ---- fix3.4 item 4 (Astra fix3.3 section 2): an enabled idle wheel ---- */
+static void scramble_wheel(unsigned w)
+{
+    for (unsigned i = 0u; i < 3u; ++i) {
+        const uint8_t p = w ? (i == 0u ? MOTOR2_PWM : i == 1u ? MOTOR2_IN_A : MOTOR2_IN_B)
+                            : (i == 0u ? MOTOR1_PWM : i == 1u ? MOTOR1_IN_A : MOTOR1_IN_B);
+        pwm[p] = 512; gpio[p] = OAMR_ZD_DIR_ACTIVE_LEVEL; pin_mode[p] = -1; pwm_muxed[p] = true;
+        pulled[p] = true;
+    }
+}
+static void wire_recovery_reasserts_an_enabled_idle_wheel(void)
+{
+    drive(); command(0.0);
+    for (int i = 0; i < 40; ++i) { tick(); command(0.0); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    scramble_outputs(); wire_reset(1u);
+    CHECK(oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u));
+    CHECK(all_neutral()); CHECK(teensy_zd_outputs_enabled());
+    /* Mixed: the right wheel neutral, the left one running. */
+    drive();
+    CHECK(teensy_output_apply(NULL, 1u, OAMR_ZD_DIR_NONE, 0u, 1024u, teensy_zd.safety_now_us));
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 300u, 1024u, teensy_zd.safety_now_us));
+    const int lmode = pin_mode[MOTOR1_IN_A], lgpio = gpio[MOTOR1_IN_A];
+    scramble_wheel(1u); motor_pin_ops = 0u; wire_reset(0u);
+    teensy_zd_wire_restarted();
+    CHECK(pin_at_safe_level(MOTOR2_PWM, safe_cfg[5].level));
+    CHECK(pin_at_safe_level(MOTOR2_IN_A, safe_cfg[2].level));
+    CHECK(pin_at_safe_level(MOTOR2_IN_B, safe_cfg[3].level));
+    CHECK(pwm[MOTOR1_PWM] == 300 && pwm_muxed[MOTOR1_PWM]);
+    CHECK(pin_mode[MOTOR1_IN_A] == lmode && gpio[MOTOR1_IN_A] == lgpio);
+    CHECK(teensy_zd_outputs_enabled());
+}
 #else
 /* T9: trace images (A, and B with the late PIT) never enable or actuate. */
 static void trace_build_never_actuates(void)
@@ -1368,6 +1400,7 @@ int main(void)
     RUN(queued_enable_after_pass_first_expiry_is_refused);
     RUN(queued_enable_after_pit_first_expiry_is_refused);
     RUN(acknowledged_enable_boundary_and_recovery);
+    RUN(wire_recovery_reasserts_an_enabled_idle_wheel);
     return TEST_END();
 #endif
 }

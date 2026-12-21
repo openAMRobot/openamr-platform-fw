@@ -2,12 +2,20 @@
 """fix3.3 item 2 (build.sh): replace PJRC Wire 1.60 TwoWire::force_clock()
 in a copy of WireIMXRT.cpp by a call to the board's oamr_wire_force_clock()
 (teensy_zd_board.cpp). Refuses any file that is not the expected original."""
+import hashlib
 import re
 import sys
 from pathlib import Path
 
 p = Path(sys.argv[1])
 s = p.read_text()
+# fix3.4 (Astra fix3.3 re-check section 2): the whole upstream file, not only
+# force_clock(), must be the reviewed PJRC original of framework-arduinoteensy
+# 1.160.0 (Teensyduino 1.60).
+WANT = "afa6221d7d7af8e87930e1f75c4495e634dddfe07c28763c8721de76dba445e1"
+got = hashlib.sha256(p.read_bytes()).hexdigest()
+if got != WANT:
+    raise SystemExit("%s: SHA-256 %s is not the reviewed PJRC 1.60 WireIMXRT.cpp (%s)" % (p, got, WANT))
 if s.count("bool TwoWire::force_clock()") != 1:
     raise SystemExit("%s: expected exactly one TwoWire::force_clock() definition" % p)
 m = re.search(r"bool TwoWire::force_clock\(\)\s*\{.*?\n\}[ \t]*\r?\n", s, re.S)
