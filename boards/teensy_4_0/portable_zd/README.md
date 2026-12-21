@@ -117,6 +117,9 @@ calls masks only the control IRQ while it touches controller state. After the fi
 deliberate enable, the 1 ms safety PIT checks the last sketch-loop pass on every callback:
 **100 ms without a pass latches neutral** (cause bit 8, fix3.2) at the first serviced
 callback at or after the deadline; a late pass cannot clear it, only a deliberate re-enable.
+fix3.3: the resumed pass, a command, host activity or an enable request first checks the old
+stamp in the same IRQ-masked section, so **every completed gap of ≥ 100000 µs latches**,
+whatever the PIT phase; an enable request that ends such a gap is refused.
 Any foreground wait of 100 ms or more while enabled (Wire timeout path, USB write wait,
 IMU restart) therefore trips by design. The command and 2 s host watchdogs and the 21 ms
 control-tick cutoff are separate. Measured maxima: indices 41–44.

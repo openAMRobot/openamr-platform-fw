@@ -125,6 +125,16 @@ enum {
  * the stamp. Armed from the first deliberate enable (setup() and the agent
  * search never pass the loop and never drive). */
 static const uint32_t FOREGROUND_DEADLINE_US = 100000u;
+/* fix3.3 item 1: the PIT alone sees a completed stall only if one of its
+ * callbacks falls inside the expired interval (1 ms phase, service latency).
+ * So every writer of the stamp, and every loop-context entry point, first
+ * checks the old stamp in the same IRQ-masked section: a completed gap of
+ * >= 100000 us latches whoever observes it first. */
+static bool foreground_expired(uint32_t now32)
+{
+    return teensy_zd.safety_fg_armed != 0u &&
+           (uint32_t)(now32 - teensy_zd.safety_fg_us) >= FOREGROUND_DEADLINE_US;
+}
 
 /* Safety time comes from GPT1, free-running at 24 MHz from the crystal
  * (independent of CPU clock, PIT and systick; 32-bit wrap every ~179 s).
@@ -221,9 +231,15 @@ void teensy_zd_timing(teensy_zd_timing_t *timing)
     interrupts();
 }
 
+static uint64_t board_now_locked(void);
+static void foreground_check_locked(uint64_t now);
+
 void teensy_zd_foreground_alive(void)
 {
-    const uint32_t now = (uint32_t)board_now_us();
+    uint32_t now;
+    noInterrupts();
+    now = (uint32_t)board_now_locked();
+    foreground_check_locked(now); /* the old stamp, before it is replaced */
     if (teensy_zd.fg_seen != 0u) {
         const uint32_t gap = now - teensy_zd.fg_alive_us;
         if (gap > teensy_zd.fg_max_gap_us) teensy_zd.fg_max_gap_us = gap;
@@ -231,6 +247,7 @@ void teensy_zd_foreground_alive(void)
     teensy_zd.fg_alive_us = now;
     teensy_zd.fg_seen = 1u;
     teensy_zd.safety_fg_us = now; /* one aligned 32-bit store: read by the PIT */
+    interrupts();
 }
 
 static void ctl_start(uint64_t now_us)
@@ -277,6 +294,18 @@ static void neutral_raw(void)
 {
     motor_write_raw(0u, OAMR_ZD_DIR_NONE, 0u);
     motor_write_raw(1u, OAMR_ZD_DIR_NONE, 0u);
+}
+
+/* Caller masks IRQs. Latches exactly as the PIT does; main reconciles. */
+static void foreground_check_locked(uint64_t now)
+{
+    if (!foreground_expired((uint32_t)now)) return;
+    if (teensy_zd.safety_isr_latched != 0u) return;
+    neutral_raw();
+    teensy_zd.safety_cutoff_mask |= CUTOFF_FOREGROUND;
+    ++teensy_zd.safety_cutoffs;
+    ++teensy_zd.safety_events;
+    teensy_zd.safety_isr_latched = 1u;
 }
 
 static void safety_cutoff_isr(void)
@@ -332,10 +361,7 @@ static void safety_cutoff_isr(void)
         }
         return;
     }
-    if (teensy_zd.safety_fg_armed != 0u &&
-        (uint32_t)((uint32_t)now - teensy_zd.safety_fg_us) >= FOREGROUND_DEADLINE_US) {
-        mask |= CUTOFF_FOREGROUND;
-    }
+    if (foreground_expired((uint32_t)now)) mask |= CUTOFF_FOREGROUND;
     if (mask == 0u) return;
 
     /* Do not modify app/backend/session objects in interrupt context. Main
@@ -386,6 +412,7 @@ static void safety_reconcile(uint64_t now_us)
 {
     bool latched;
     noInterrupts();
+    foreground_check_locked(board_now_locked());
     if (teensy_zd.safety_isr_latched != 0u) teensy_zd.safety_main_latched = 1u;
     latched = safety_latched();
     interrupts();
@@ -971,6 +998,13 @@ void teensy_zd_set_enabled(bool enable)
     uint64_t now_us = board_now_us();
     uint32_t before;
     bool ok;
+    bool stalled;
+    /* An enable request that ends an unobserved stall is refused: the stall
+     * latches first, and only a later deliberate enable starts a baseline. */
+    noInterrupts();
+    stalled = teensy_zd.safety_isr_latched == 0u && foreground_expired((uint32_t)board_now_locked());
+    foreground_check_locked(board_now_locked());
+    interrupts();
     if (!enable) {
         safety_disable(now_us, CUTOFF_LINK);
         return;
@@ -979,6 +1013,10 @@ void teensy_zd_set_enabled(bool enable)
     safety_disable(now_us, CUTOFF_TRACE); /* diagnostic image: never enable */
     return;
 #endif
+    if (stalled) {
+        safety_disable(now_us, CUTOFF_FOREGROUND);
+        return;
+    }
     safety_reconcile(now_us);
 #ifdef OAMR_TEENSY_LATE_PIT
     if (teensy_zd.safety_running == 0u) {
