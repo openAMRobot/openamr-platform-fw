@@ -67,8 +67,8 @@ the encoder counts and the acceleration and angular limits unset, which makes th
 | `OAMR_TRACK_UM` | um | unset (TODO(Evans), measured) | 460000 | test value only: the 0.46 m wheel distance of the same unit |
 | `OAMR_ENCODER_COUNTS_PER_REV` | counts | unset (TODO(Evans), measured wheels up) | 4096 | test value only (the model's own) |
 | `OAMR_WHEEL_LEFT_SIGN`, `OAMR_WHEEL_RIGHT_SIGN` | +1 / -1 | 1 / -1 (TODO(Evans), bench) | - | mounting; measured at the first power-up, wheels up |
-| `OAMR_CMD_VEL_TIMEOUT_MS` | ms | 200 | - | owner |
-| `OAMR_HOST_HB_TIMEOUT_MS` | ms | 500 | - | owner |
+| `OAMR_CMD_VEL_TIMEOUT_MS` | ms | 200 | - | owner; register CMD-VEL-TIMEOUT, at most 200 (compile-time check) |
+| `OAMR_HOST_HB_TIMEOUT_MS` | ms | 500 | - | owner; register HOST-HEARTBEAT-TIMEOUT, at most 500 (compile-time check) |
 | ZLAC heartbeat | ms | 3 missed periods of 100 ms = 300 ms | - | owner (the consumer of #95; unchanged) |
 | `OAMR_CONTROL_PERIOD_MS` | ms | 20 | - | the event-timer period of the feedback PDOs and of the bus-load analysis of D-24 (platform-fw #49, 1.35 %) |
 | `OAMR_ENABLE_STEP_TIMEOUT_MS` | ms | 200 | - | proposal (TODO(Evans)): the time the drive has per step of the enable sequence |

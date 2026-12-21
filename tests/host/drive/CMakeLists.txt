@@ -164,3 +164,22 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                            -Wstrict-prototypes -Wpedantic)
 endif()
 add_test(NAME test_zlac_hb_fallback COMMAND test_zlac_hb_fallback)
+
+# The timeout ceilings of Config/oamr_drive_config.h (register CMD-VEL-TIMEOUT 200 ms, HOST-HEARTBEAT-TIMEOUT 500 ms):
+# the defaults and the ceilings compile, one millisecond more is refused by the compiler.
+set(DRIVE_CONFIG_DIR "${REPO_ROOT}/boards/stm32/OpenAMRobot/Config")
+function(oamr_drive_config_probe name expect_regex)
+    add_test(NAME ${name} COMMAND "${CMAKE_C_COMPILER}" -std=c11 -fsyntax-only -I "${DRIVE_CONFIG_DIR}" ${ARGN}
+             "${CMAKE_CURRENT_SOURCE_DIR}/drive_config_probe.c")
+    if("${expect_regex}" STREQUAL "")
+        set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "error")
+    else()
+        set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expect_regex}")
+    endif()
+endfunction()
+oamr_drive_config_probe(drive_config_timeouts_default_compile "")
+oamr_drive_config_probe(drive_config_timeouts_at_ceiling_compile "" -DOAMR_CMD_VEL_TIMEOUT_MS_BUILD=200 -DOAMR_HOST_HB_TIMEOUT_MS_BUILD=500)
+oamr_drive_config_probe(drive_config_cmd_vel_above_200_is_refused "at most 200 ms" -DOAMR_CMD_VEL_TIMEOUT_MS_BUILD=201)
+oamr_drive_config_probe(drive_config_host_hb_above_500_is_refused "at most 500 ms" -DOAMR_HOST_HB_TIMEOUT_MS_BUILD=501)
+oamr_drive_config_probe(drive_config_host_hb_10s_is_refused "at most 500 ms" -DOAMR_HOST_HB_TIMEOUT_MS_BUILD=10000)
+oamr_drive_config_probe(drive_config_timeout_zero_is_refused "at least 1" -DOAMR_HOST_HB_TIMEOUT_MS_BUILD=0)
