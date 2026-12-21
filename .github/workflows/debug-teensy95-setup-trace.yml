@@ -206,6 +206,17 @@ jobs:
             echo "::warning::${{ matrix.variant }}: FWD/REV safe level is LOW. ZBLD.C20 FWD/REV are NPN inputs (to COM = RUN, manual V1.02 4.1.1-4.1.4); if the Teensy pins drive them directly, LOW = RUN and the safe level must be HIGH-Z. Set it after the wiring check (teensy_zd_safe_level.h)."
           fi
 
+      - name: Guard - Wire bus recovery cannot write a motor pin (fix3.3 item 2)
+        run: |
+          set -euo pipefail
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          # The patched project copy of Wire is the one compiled (LDF prefers lib/).
+          n=$(grep -cE 'Compiling .*/Wire/WireIMXRT\.cpp\.o' out/build-${{ matrix.variant }}.log || true)
+          [ "$n" = 1 ] || { echo "::error::WireIMXRT.cpp compiled $n times"; exit 1; }
+          python3 tools/ci/check_teensy_wire_recovery.py "$bin/arm-none-eabi-nm" "$bin/arm-none-eabi-objdump" \
+            "$fw/.pio/build/teensy40/firmware.elf" "$fw/lib/Wire/WireIMXRT.cpp" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Guard - IMU I2C reads go through the length check (T7)
         run: |
           set -euo pipefail

@@ -854,6 +854,93 @@ void teensy_zd_board_safe_start(void)
     teensy_zd.fault_vectors_ok = fault_kill_install() ? 1u : 0u;
 }
 
+/* ---- I2C bus recovery (fix3.3 item 2) ----
+ * PJRC's TwoWire::force_clock() (Wire 1.60; wait_idle() calls it when the
+ * bus stays busy > 16 ms) did unmasked whole-port GDIR read/modify/writes for
+ * SDA 18 / SCL 19. GDIR6 also holds motor pins 20, 21 and 1: a PIT cutoff
+ * between its read and its write was undone by the stale write. build.sh
+ * patches force_clock() to call oamr_wire_force_clock(), which writes only the
+ * SDA/SCL mux, DR_SET/DR_CLEAR and their own GDIR bit, the GDIR write with
+ * interrupts masked, so no motor bit written by an interrupt can be lost.
+ * CI checks the patched, linked code (tools/ci/check_teensy_wire_recovery.py). */
+static bool is_motor_pin(uint8_t pin)
+{
+    const oamr_safe_out_t *t = safe_outputs();
+    unsigned i;
+    for (i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        if (t[i].pin == pin) return true;
+    }
+    return false;
+}
+#ifdef OAMR_TEENSY_HOST_TEST
+static void wire_mux(uint8_t pin, uint32_t mux) { test_wire_reg(pin, 5u, mux); }
+static void wire_latch(uint8_t pin, bool high) { test_wire_reg(pin, high ? 1u : 2u, test_pin_bit(pin)); }
+static bool wire_level(uint8_t pin) { return test_wire_input(pin) != 0; }
+void oamr_wire_gdir_output(uint8_t pin)
+{
+    noInterrupts();
+    test_wire_reg(pin, 3u, test_pin_bit(pin));
+    interrupts();
+}
+#else
+static void wire_mux(uint8_t pin, uint32_t mux) { *portConfigRegister(pin) = mux; }
+static void wire_latch(uint8_t pin, bool high)
+{
+    if (high) *portSetRegister(pin) = digitalPinToBitMask(pin);
+    else *portClearRegister(pin) = digitalPinToBitMask(pin);
+}
+static bool wire_level(uint8_t pin) { return (*portInputRegister(pin) & digitalPinToBitMask(pin)) != 0u; }
+/* The recovery's only GDIR writer; PRIMASK is saved and restored, so it nests. */
+__attribute__((noinline, used)) void oamr_wire_gdir_output(uint8_t pin)
+{
+    volatile uint32_t *const gdir = portModeRegister(pin);
+    const uint32_t bit = digitalPinToBitMask(pin);
+    uint32_t primask;
+    asm volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
+    *gdir = *gdir | bit;
+    asm volatile("msr primask, %0" ::"r"(primask) : "memory");
+}
+#endif
+
+void teensy_zd_wire_restarted(void)
+{
+    CtlLock lock;
+    noInterrupts();
+    if (safety_latched() || !teensy_zd.app.backend.out.enabled) neutral_raw();
+    interrupts();
+}
+
+__attribute__((noinline, used)) bool oamr_wire_force_clock(uint8_t sda_pin, uint8_t scl_pin,
+                                                           uint32_t sda_mux, uint32_t scl_mux)
+{
+    bool ok = false;
+    unsigned i;
+    if (sda_pin == scl_pin || is_motor_pin(sda_pin) || is_motor_pin(scl_pin)) return false;
+    /* Same sequence as PJRC: both pads to GPIO, released high, then up to
+     * nine SCL pulses until a slave lets SDA go, then back to LPI2C. */
+    wire_mux(sda_pin, OAMR_KILL_MUX_GPIO);
+    wire_latch(sda_pin, true);
+    oamr_wire_gdir_output(sda_pin);
+    wire_mux(scl_pin, OAMR_KILL_MUX_GPIO);
+    wire_latch(scl_pin, true);
+    oamr_wire_gdir_output(scl_pin);
+    delayMicroseconds(10);
+    for (i = 0u; i < 9u; ++i) {
+        if (wire_level(sda_pin) && wire_level(scl_pin)) {
+            ok = true;
+            break;
+        }
+        wire_latch(scl_pin, false);
+        delayMicroseconds(5);
+        wire_latch(scl_pin, true);
+        delayMicroseconds(5);
+    }
+    wire_mux(sda_pin, sda_mux);
+    wire_mux(scl_pin, scl_mux);
+    teensy_zd_wire_restarted();
+    return ok;
+}
+
 void teensy_zd_board_setup(void)
 {
     oamr_zd_output_ops_t ops;

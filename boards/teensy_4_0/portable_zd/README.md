@@ -151,6 +151,16 @@ each Teensy pin and FWD/REV/VAR, prove both direction inputs inactive and the sp
 zero demand through power sequencing, reset, reflash, fault and loss of logic. Do not fit
 pull-downs from FWD or REV to COM: on these terminals that requests motion.
 
+**I2C bus recovery (fix3.3).** PJRC Wire's `TwoWire::force_clock()` (run by `wait_idle()`
+when the bus stays busy > 16 ms) did unmasked read/modify/writes of the whole GPIO6
+direction register, which also holds motor pins 20, 21 and 1: a PIT cutoff between its read
+and write could be undone (a HIGH-Z pin driven again). `build.sh` builds a project copy of the
+framework Wire whose `force_clock()` calls the board's `oamr_wire_force_clock()`: SDA/SCL
+only, each GDIR read/modify/write with interrupts masked, a motor pin refused; afterwards,
+and after the IMU's `Wire.begin()` restart, the six outputs go back to their safe levels
+unless a wheel is being driven. CI checks the patched source and the linked code
+(`tools/ci/check_teensy_wire_recovery.py`).
+
 ### Variant F (fault injection, fixture only)
 
 Built only by a manual workflow run (`fault_fixture_image=true`) into the separate artifact
