@@ -34,6 +34,10 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
   Timer allocation failure leaves the board uninitialised and outputs disabled.
 - No fresh command for **200 ms** forces neutral/zero duty (CMD-VEL-TIMEOUT, fix3.2; was 500 ms).
 - More than **2 s** without host activity requires deliberate re-enable.
+- **Re-enable after any cutoff (fix3.4):** `/debug/enable false`, wait **≥ 200 ms**, then
+  `/debug/enable true` and a fresh `/cmd_vel`. A `true` without such a `false` (for example
+  one queued before the trip) is refused, and each `false` allows one attempt. A `true`
+  while already enabled is ignored: it does not restart any deadline.
 - **No-feedback supervisor (fix3.4):** from the first non-zero output of a motion request,
   each wheel must show **2 counts** of progress in the commanded direction within
   **200 ms**; otherwise both outputs go neutral, the board latches cause **bit 9** in `[24]`
@@ -212,6 +216,7 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 5. Hand-turn each wheel: verify sign and 1,024 counts per wheel revolution.
 6. Connect the agent; confirm that commands alone cannot move either wheel.
 7. Send `/debug/enable true`, then a fresh low forward command; verify left and right signs.
+   After any cutoff: `false`, ≥ 200 ms, `true`, fresh command (fix3.4).
 8. Exercise low forward, reverse, turn and zero command; log targets, measured RPM and PWM.
 9. Stop command traffic for 200 ms and confirm neutral; stop the agent and confirm immediate
    disable. Reconnect and verify no resume without another deliberate enable.

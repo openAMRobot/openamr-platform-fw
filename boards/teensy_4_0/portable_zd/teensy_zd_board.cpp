@@ -122,6 +122,13 @@ enum {
     CUTOFF_FOREGROUND = 1u << 8, /* sketch loop (ROS, commands) silent >= 100 ms */
     CUTOFF_STALL = 1u << 9, /* fix3.4: a motion request without encoder progress */
 };
+/* fix3.4 item 2: after any latch, /debug/enable true is accepted only after a
+ * /debug/enable false (which itself latches, so it comes after every earlier
+ * trip) at least this long ago; each false allows one attempt. A Bool carries
+ * no stamp: the delay is what tells a deliberate re-enable from a true queued
+ * before the trip, and by then every command sent before the trip is stale
+ * too (CMD-VEL-TIMEOUT, 200 ms). */
+static const uint64_t ENABLE_ACK_MIN_US = 200000u;
 /* fix3.2 item 1: the control tick does not wait for the foreground, so a
  * stalled sketch loop (USB, XRCE, Wire) would otherwise keep the last command
  * until the command watchdog. The 1 ms safety PIT compares every callback with
@@ -1114,8 +1121,11 @@ void teensy_zd_set_enabled(bool enable)
     CtlLock lock;
     uint64_t now_us = board_now_us();
     uint32_t before;
+    uint32_t cutoffs;
     bool ok;
     bool stalled;
+    bool latched;
+    bool acked;
     /* An enable request that ends an unobserved stall is refused: the stall
      * latches first, and only a later deliberate enable starts a baseline. */
     noInterrupts();
@@ -1124,6 +1134,9 @@ void teensy_zd_set_enabled(bool enable)
     interrupts();
     if (!enable) {
         safety_disable(now_us, CUTOFF_LINK);
+        /* fix3.4 item 2: acknowledges every latch up to and including this one. */
+        teensy_zd.enable_ack_us = now_us;
+        teensy_zd.enable_ack_valid = 1u;
         return;
     }
 #ifdef OAMR_TEENSY_SETUP_TRACE
@@ -1135,6 +1148,25 @@ void teensy_zd_set_enabled(bool enable)
         return;
     }
     safety_reconcile(now_us);
+    noInterrupts();
+    latched = safety_latched();
+    cutoffs = teensy_zd.safety_cutoffs;
+    interrupts();
+    /* fix3.4 item 2: a repeated true while armed is ignored; it neither
+     * restarts the timing baseline nor rearms. */
+    if (!latched && teensy_zd.safety_fg_armed != 0u) {
+        ++teensy_zd.enable_duplicates;
+        return;
+    }
+    /* From a latched state only after an acknowledgement (ENABLE_ACK_MIN_US).
+     * Each acknowledgement allows one attempt. Boot, never latched, is clean. */
+    acked = teensy_zd.enable_ack_valid != 0u && now_us >= teensy_zd.enable_ack_us &&
+            now_us - teensy_zd.enable_ack_us >= ENABLE_ACK_MIN_US;
+    teensy_zd.enable_ack_valid = 0u;
+    if (cutoffs != 0u && !acked) {
+        ++teensy_zd.enable_refused;
+        return;
+    }
 #ifdef OAMR_TEENSY_LATE_PIT
     if (teensy_zd.safety_running == 0u) {
         safety_disable(now_us, CUTOFF_SETUP);

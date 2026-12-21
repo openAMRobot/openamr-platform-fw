@@ -48,6 +48,13 @@ typedef struct {
     volatile uint8_t safety_running;
     volatile uint8_t safety_isr_latched;
     uint8_t safety_main_latched;
+    /* fix3.4 item 2: /debug/enable false latches and acknowledges every
+     * latch so far; true from a latched state needs it, ENABLE_ACK_MIN_US
+     * earlier, and consumes it. */
+    uint8_t enable_ack_valid;
+    uint64_t enable_ack_us;
+    uint32_t enable_refused;     /* true refused for lack of acknowledgement */
+    uint32_t enable_duplicates;  /* true while already armed: ignored */
     uint32_t stall_seen;         /* backend stall trips already latched (bit 9) */
 #ifdef OAMR_TEENSY_HOST_TEST
     /* Test-only event hook: production leaves it NULL and adds no behavior. */
