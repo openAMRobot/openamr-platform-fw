@@ -44,11 +44,14 @@ static bool is_dir_pin(uint8_t pin)
     return pin == MOTOR1_IN_A || pin == MOTOR1_IN_B || pin == MOTOR2_IN_A || pin == MOTOR2_IN_B;
 }
 /* fix3.3 item 2: Arduino-level writes to any of the six motor outputs. */
-static unsigned motor_pin_ops;
-static void note_motor_pin(uint8_t pin)
+static unsigned motor_pin_ops, motor_gpio_ops; /* all writes / pinMode and digitalWrite only */
+static void note_motor_pin(uint8_t pin, bool gpio_op = true)
 {
     for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
-        if (safe_cfg[i].pin == pin) ++motor_pin_ops;
+        if (safe_cfg[i].pin == pin) {
+            ++motor_pin_ops;
+            if (gpio_op) ++motor_gpio_ops;
+        }
     }
 }
 /* I2C bus recovery doubles: SDA 18 is held low by a slave until it has
@@ -72,7 +75,7 @@ static void wire_reset(unsigned sda_low)
 }
 void analogWrite(uint8_t pin, int value)
 {
-    note_motor_pin(pin);
+    note_motor_pin(pin, false);
     pwm[pin] = value;
     pwm_muxed[pin] = true;
     /* PIT time advances only in advance(), never as a side effect of GPIO. */
@@ -297,7 +300,9 @@ static void interrupted_write_cannot_restore_motion(void)
     inject_on_forward = true; gpio_injections = 0u;
     /* Race the actual real-output entry point, not an assumption that a
      * controller tick must rewrite an unchanged direction pin. */
-    (void)teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 512u, 1024u,
+    /* fix3.3: an unchanged direction only updates the duty, so race a
+     * reversal, which writes the direction pins. */
+    (void)teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 512u, 1024u,
                               teensy_zd.safety_now_us);
     CHECK(gpio_injections != 0u);
     CHECK(!teensy_zd_outputs_enabled()); CHECK(pwm[1] == 0 && pwm[5] == 0);
@@ -892,6 +897,58 @@ static void enable_after_an_unobserved_expiry_is_refused(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+/* fix3.3 item 3 (Astra fix3.2 section 1): a loop stall while already latched
+ * by another cause is still recorded in [40], by the PIT or by the pass. */
+static void foreground_stall_recorded_while_latched(void)
+{
+    drive(); teensy_zd_set_enabled(false);
+    for (int i = 0; i < 5; ++i) tick();
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 3));
+    CHECK((teensy_zd.safety_seen_mask & (1u << 8)) == 0u);
+    advance(150u); /* PIT only: no loop pass, no control tick */
+    CHECK((teensy_zd.safety_seen_mask & (1u << 8)) != 0u);
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 3)); CHECK(all_neutral());
+    drive(); teensy_zd_set_enabled(false);
+    advance_us(250u); teensy_zd_foreground_alive();
+    advance_us(100250u); /* no callback saw 100 ms */
+    CHECK((teensy_zd.safety_seen_mask & (1u << 8)) == 0u);
+    teensy_zd_foreground_alive();
+    CHECK((teensy_zd.safety_seen_mask & (1u << 8)) != 0u);
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 3));
+}
+/* fix3.3 item 3 (Astra fix3.2 section 3): rewriting an unchanged running
+ * direction only updates the duty: no neutral notch, no GPIO/FlexPWM remux.
+ * A reversal and a start from neutral still pass through the safe level. */
+static void unchanged_direction_only_updates_the_duty(void)
+{
+    drive();
+    const uint8_t lfwd = MOTOR1_IN_A, lrev = MOTOR1_IN_B;
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, 250u, 1024u, teensy_zd.safety_now_us));
+    CHECK(pwm[1] == 250);
+    motor_gpio_ops = 0u;
+    for (uint32_t duty = 260u; duty <= 300u; duty += 10u) {
+        CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_FWD, duty, 1024u, teensy_zd.safety_now_us));
+        CHECK(pwm[1] == (int)duty);
+    }
+    CHECK(motor_gpio_ops == 0u && pwm[1] == 300 && pwm_muxed[1]);
+    CHECK(pin_mode[lfwd] == OUTPUT && gpio[lfwd] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    /* Reversal: through the safe level, then the other direction. */
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 300u, 1024u, teensy_zd.safety_now_us));
+    CHECK(motor_gpio_ops != 0u && pwm[1] == 300);
+    CHECK(pin_at_safe_level(lfwd, safe_cfg[0].level));
+    CHECK(pin_mode[lrev] == OUTPUT && gpio[lrev] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    /* Zero duty: neutral; the next start writes the direction again. */
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 0u, 1024u, teensy_zd.safety_now_us));
+    CHECK(pwm[1] == 0 && pin_at_safe_level(1u, safe_cfg[4].level));
+    CHECK(pin_at_safe_level(lrev, safe_cfg[1].level));
+    motor_gpio_ops = 0u;
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 200u, 1024u, teensy_zd.safety_now_us));
+    CHECK(motor_gpio_ops != 0u && pwm[1] == 200 && gpio[lrev] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    /* A cutoff resets it: the same direction afterwards is refused, neutral. */
+    advance(21u);
+    CHECK(!teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 200u, 1024u, teensy_zd.safety_now_us));
+    CHECK(all_neutral());
+}
 /* fix3.3 item 2: while a wheel is driven, recovery and restart do not write
  * a motor pin at all. */
 static void wire_recovery_while_driving_leaves_the_outputs(void)
@@ -1024,6 +1081,8 @@ int main(void)
     RUN(command_after_an_unobserved_expiry_is_refused);
     RUN(enable_after_an_unobserved_expiry_is_refused);
     RUN(wire_recovery_while_driving_leaves_the_outputs);
+    RUN(foreground_stall_recorded_while_latched);
+    RUN(unchanged_direction_only_updates_the_duty);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);

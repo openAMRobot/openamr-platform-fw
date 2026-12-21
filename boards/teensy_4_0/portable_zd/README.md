@@ -78,7 +78,7 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 21 | short or failed `I2Cdev::readBytes` (wrapped reads only) |
 | 22 | prepared cycles without an IMU sample (any reason, incl. backoff) |
 | 23 | longest `imu.getData()` call, µs (normally nonzero) |
-| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop silent ≥ 100 ms) |
+| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop silent ≥ 100 ms; since fix3.3 bit 8 is also recorded in 40) |
 | 25 | fault kill installed on every fatal vector at boot (1) |
 | 26 / 27 | transport writes / reads cut by the 20 ms frame deadline (**counts, not timings**) |
 | 28 | short I2C reads during the last gyro calibration attempt |
@@ -130,7 +130,10 @@ Each of the six motor outputs has a compile-time **safe level** — LOW, HIGH or
 input, no pull, no keeper) — in `teensy_zd_safe_level.h`. The one table is applied by
 `startup_middle_hook` (before the core's ~300 ms USB delay and before C++ constructors), by
 `setup()`, by every neutral path (PIT cutoff, the latched PIT every 1 ms, disable, refused or
-zero-duty writes; the PWM pad is detached from FlexPWM) and by the T1 fault kill rows. The
+zero-duty writes; the PWM pad is detached from FlexPWM) and by the T1 fault kill rows. Since
+fix3.3 a write in the direction a wheel is already running only updates the duty (no neutral
+notch, no GPIO/FlexPWM remux); a reversal or a start from neutral still passes through the
+safe level. The
 build default is **all LOW, run level HIGH** (the fix3.1 behaviour); CI fails if the linked
 table differs from the expected levels, or if the boot hook and the kill-row builder do not
 read the same table. Trace images print the linked levels in the banner
