@@ -22,6 +22,7 @@ new = (
     "// OpenAMRobot fix3.3 (boards/teensy_4_0/portable_zd/build.sh): the bus recovery\n"
     "// is the board's oamr_wire_force_clock(), which drives only SDA/SCL and masks\n"
     "// interrupts around each GDIR read/modify/write (motor pins share the port).\n"
+    "// Licence and attribution of this modified PJRC file: THIRD_PARTY_NOTICES.md.\n"
     "extern \"C\" bool oamr_wire_force_clock(uint8_t sda_pin, uint8_t scl_pin, uint32_t sda_mux,\n"
     "                                      uint32_t scl_mux);\n"
     "bool TwoWire::force_clock()\n"
@@ -32,5 +33,15 @@ new = (
     "\t\thardware.scl_pins[scl_pin_index_].mux_val);\n"
     "}\n"
 )
-p.write_text(s[:m.start()] + new + s[m.end():])
+# fix3.4 item 3: the PJRC file carries no banner of its own; its terms are
+# those of WireIMXRT.h (MIT-style, PJRC funding notice), copied alongside.
+header = (
+    "// Wire library for Teensy 4 (WireIMXRT.cpp), PJRC Teensyduino 1.60\n"
+    "// (PlatformIO framework-arduinoteensy 1.160.0). Copyright (c) 2014-2017, Paul\n"
+    "// Stoffregen, paul@pjrc.com; terms and funding notice in WireIMXRT.h.\n"
+    "// MODIFIED by OpenAMRobot (2026, fix3.3): TwoWire::force_clock() replaced by a\n"
+    "// call to oamr_wire_force_clock() (boards/teensy_4_0/portable_zd). See\n"
+    "// THIRD_PARTY_NOTICES.md of openAMRobot/openamr-platform-fw.\n"
+)
+p.write_text(header + s[:m.start()] + new + s[m.end():])
 print("patched %s: TwoWire::force_clock() -> oamr_wire_force_clock()" % p)

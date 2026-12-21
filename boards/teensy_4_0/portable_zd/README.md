@@ -174,7 +174,7 @@ and write could be undone (a HIGH-Z pin driven again). `build.sh` builds a proje
 framework Wire whose `force_clock()` calls the board's `oamr_wire_force_clock()`: SDA/SCL
 only, each GDIR read/modify/write with interrupts masked, a motor pin refused; afterwards,
 and after the IMU's `Wire.begin()` restart, the six outputs go back to their safe levels
-unless a wheel is being driven. CI checks the patched source and the linked code
+unless a wheel is being driven. Licence and attribution of the patched PJRC file: `THIRD_PARTY_NOTICES.md`. CI checks the patched source and the linked code
 (`tools/ci/check_teensy_wire_recovery.py`).
 
 ### Variant F (fault injection, fixture only)
