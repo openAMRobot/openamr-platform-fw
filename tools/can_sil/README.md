@@ -87,6 +87,11 @@ the dictionary is a proposal, `TODO(Evans)`):
   fault whose condition still holds (result 7) and F01, F02, F03, F05, F09 need homing after:
   the position is not valid and a move is refused (result 6) until START_HOMING re-references it.
   F03 (stall or over-current) invalidates because a stall leaves the Hall count short of the travel.
+  Recovery then stays set until a START_HOMING run re-references the lift: a START_HOMING refused
+  for lack of motor power (result 11) references nothing, a node reset or power cycle at a stop
+  sensor does not make the position valid, and START_HOMING away from the lowest sensor drives
+  down to the sensor edge instead of referencing at the sensor it stands on. Hall supply loss sets
+  the same latch. Without a lost position, power-up at a sensor is still valid without homing.
 - Plant values (stroke, sensor positions, Hall mm per count, current while moving) are
   simulation placeholders, `TODO(Evans)`.
 
