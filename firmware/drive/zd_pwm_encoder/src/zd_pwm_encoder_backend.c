@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #define RAD_S_PER_RPM 0.10471975511965977f /* 2 pi / 60 */
@@ -22,7 +23,11 @@ bool oamr_zd_backend_config_valid(const oamr_zd_backend_config_t *c)
     if (c == NULL || c->read_counter == NULL || c->output.apply == NULL ||
         c->output.disable_all == NULL || c->pwm_period == 0u || c->control_period_us == 0u ||
         c->command_timeout_us == 0u || !isfinite(c->gear_ratio) || c->gear_ratio <= 0.0f ||
-        c->encoder_suspect_window_us < 2u * c->control_period_us) {
+        c->encoder_suspect_window_us < 2u * c->control_period_us ||
+        c->stall_window_us < 2u * c->control_period_us || !isfinite(c->stall_deadband_rpm) ||
+        c->stall_deadband_rpm < 0.0f || c->stall_progress_counts == 0u ||
+        c->stall_burst_counts < c->stall_progress_counts ||
+        c->stall_burst_counts > (uint32_t)INT32_MAX) {
         return false;
     }
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
@@ -138,6 +143,14 @@ static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
                 b->seen_width_violations[w] = b->quad[w].width_violations;
                 mark_suspect(b, w, OAMR_ZD_SUSPECT_WRAP_ANOMALY, now_us);
             }
+            if (r == OAMR_ZD_QUAD_DELTA && b->quad[w].last_delta != 0 &&
+                (b->quad[w].last_delta > (int32_t)b->cfg.stall_burst_counts ||
+                 b->quad[w].last_delta < -(int32_t)b->cfg.stall_burst_counts)) {
+                /* Implausible step: not progress for the stall supervisor. */
+                b->stall_ref[w] = (int32_t)((uint32_t)b->stall_ref[w] +
+                                            (uint32_t)b->quad[w].last_delta);
+                b->st.stall_bursts[w] += 1u;
+            }
         } else {
             b->st.counter_read_failures += 1u;
             oamr_zd_quad_reseed(&b->quad[w]);
@@ -181,11 +194,45 @@ static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
     return OAMR_STATUS_OK;
 }
 
+static int8_t request_sign(float rpm)
+{
+    return (rpm > 0.0f) ? (int8_t)1 : ((rpm < 0.0f) ? (int8_t)-1 : (int8_t)0);
+}
+
+/* No-feedback supervisor (fix3.4), evaluated before this tick's outputs on
+ * the position of this tick's poll. true: the window expired. */
+static bool stall_expired(oamr_zd_pwm_encoder_backend_t *b, uint8_t w, int8_t sign,
+                          uint64_t now_us)
+{
+    int64_t moved;
+    if (sign == 0 || sign != b->stall_dir[w] || !b->out.enabled) {
+        /* Zero demand, a new direction or disabled outputs end the window. */
+        b->stall_timing[w] = false;
+        b->stall_dir[w] = sign;
+        return false;
+    }
+    if (!b->stall_timing[w]) {
+        return false;
+    }
+    moved = (int64_t)(int32_t)((uint32_t)b->quad[w].position - (uint32_t)b->stall_ref[w]);
+    if (sign < 0) {
+        moved = -moved;
+    }
+    if (moved >= (int64_t)b->cfg.stall_progress_counts) {
+        b->stall_since_us[w] = now_us;
+        b->stall_ref[w] = b->quad[w].position;
+        return false;
+    }
+    return now_us < b->stall_since_us[w] ||
+           (now_us - b->stall_since_us[w]) >= b->cfg.stall_window_us;
+}
+
 static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64_t now_us)
 {
     oamr_zd_pwm_encoder_backend_t *b = self(ctx);
     float target[OAMR_ZD_WHEELS] = {0.0f, 0.0f};
     oamr_status_t result = OAMR_STATUS_OK;
+    bool trip = false;
     uint8_t w;
 
     if (b == NULL || !b->configured) {
@@ -194,6 +241,21 @@ static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64
     if (wheels != NULL && b->st.valid[0] && b->st.valid[1]) {
         target[0] = wheels->left_rad_s / RAD_S_PER_RPM;
         target[1] = wheels->right_rad_s / RAD_S_PER_RPM;
+    }
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        if (!(fabsf(target[w]) > b->cfg.stall_deadband_rpm)) {
+            target[w] = 0.0f; /* zero demand: never driven, never supervised */
+        }
+        if (stall_expired(b, w, request_sign(target[w]), now_us)) {
+            mark_suspect(b, w, OAMR_ZD_SUSPECT_STALL, now_us);
+            trip = true;
+        }
+    }
+    if (trip) {
+        /* Both wheels neutral at once; held until rearm. */
+        b->st.stall_latched = true;
+        b->st.stalls += 1u;
+        oamr_zd_output_enable(&b->out, false, now_us);
     }
     if (b->have_step && now_us > b->last_step_us &&
         (now_us - b->last_step_us) > (b->cfg.control_period_us * 3u) / 2u) {
@@ -204,7 +266,7 @@ static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64
     b->st.steps += 1u;
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
         float pwm = oamr_zd_wheel_step(&b->wheel[w], target[w], b->st.measured_rpm[w]);
-        if (b->st.suspect[w] != 0u) {
+        if (b->st.suspect[w] != 0u || b->st.stall_latched) {
             /* ENCODER_SUSPECT: the wheel loop output is held at zero until
              * rearm; the integrator does not wind up meanwhile. */
             oamr_zd_wheel_reset(&b->wheel[w]);
@@ -223,6 +285,12 @@ static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64
             b->driven_since_us[w] = now_us;
         }
         b->driven[w] = driven;
+        if (driven && b->out.enabled && !b->stall_timing[w] && b->stall_dir[w] != 0) {
+            /* First effective drive of this request starts the window. */
+            b->stall_timing[w] = true;
+            b->stall_since_us[w] = now_us;
+            b->stall_ref[w] = b->quad[w].position;
+        }
     }
     b->st.outputs_enabled = b->out.enabled;
     b->st.output_state = b->out.state;
@@ -320,6 +388,9 @@ void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool
 {
     if (backend != NULL && backend->configured) {
         uint8_t w;
+        if (backend->st.stall_latched) {
+            enabled = false; /* a stall trip holds both outputs until rearm */
+        }
         oamr_zd_output_enable(&backend->out, enabled, now_us);
         backend->st.outputs_enabled = backend->out.enabled;
         backend->st.output_state = backend->out.state;
@@ -345,11 +416,14 @@ oamr_status_t oamr_zd_backend_rearm_outputs(oamr_zd_pwm_encoder_backend_t *backe
     s = oamr_zd_output_rearm(&backend->out, now_us);
     if (s == OAMR_STATUS_OK) {
         uint8_t w;
+        backend->st.stall_latched = false;
         for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
             backend->st.suspect[w] = 0u;
             backend->st.valid[w] = false;
             backend->was_valid[w] = false;
             backend->driven[w] = false;
+            backend->stall_timing[w] = false;
+            backend->stall_dir[w] = 0;
             oamr_zd_quad_reseed(&backend->quad[w]);
             oamr_zd_wheel_reset(&backend->wheel[w]);
         }

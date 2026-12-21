@@ -15,6 +15,7 @@
 #include <string.h>
 
 #define FIXTURE_SUSPECT_WINDOW_US 300000u /* test fixture, 15 control ticks */
+#define FIXTURE_STALL_OFF_US 10000000u    /* isolates the older no-edge check */
 
 static oamr_zd_app_t app;
 static oamr_zd_test_provider_t prov;
@@ -195,6 +196,7 @@ static void flat_count_while_driven_is_suspect(void)
         uint32_t faults_before;
         CHECK(setup_with(true, false) == OAMR_STATUS_OK);
         app.backend.cfg.encoder_suspect_window_us = FIXTURE_SUSPECT_WINDOW_US;
+        app.backend.cfg.stall_window_us = FIXTURE_STALL_OFF_US;
         run(40u, true, 0.2);
         CHECK(app.backend.st.suspect[w] == 0u);
         faults_before = prov.faults;
@@ -271,6 +273,169 @@ static void suspect_window_validated(void)
     CHECK(!oamr_zd_backend_config_valid(&c));
 }
 
+/* ---- fix3.4: no-feedback (stall) supervisor ---- */
+static void tick_at(uint64_t t, double v)
+{
+    plant((double)(t - now) * 1e-6);
+    now = t;
+    oamr_zd_app_host_activity(&app, now);
+    (void)oamr_zd_app_cmd_vel(&app, v, 0, 0, 0, 0, 0, now);
+    (void)oamr_zd_app_tick(&app, now);
+}
+
+/* Frozen from the start: returns the time of the first non-zero output. */
+static uint64_t first_drive(double v)
+{
+    uint32_t i;
+    for (i = 0u; i < 20u; ++i) {
+        run(1u, true, v);
+        if (pins(0)->compare != 0u || pins(1)->compare != 0u) {
+            return now;
+        }
+    }
+    return 0u;
+}
+
+static void stall_window_boundary_to_the_microsecond(void)
+{
+    uint64_t t0;
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    CHECK(t0 != 0u);
+    tick_at(t0 + 180000u, 0.05);
+    tick_at(t0 + 199999u, 0.05);
+    CHECK(!app.backend.st.stall_latched && app.backend.out.enabled);
+    CHECK(app.backend.st.suspect[0] == 0u && app.backend.st.suspect[1] == 0u);
+    tick_at(t0 + 200000u, 0.05);
+    CHECK(app.backend.st.stall_latched && app.backend.st.stalls == 1u);
+    CHECK(!app.backend.out.enabled);
+    CHECK(pins(0)->compare == 0u && pins(1)->compare == 0u);
+    CHECK(pins(0)->dir == OAMR_ZD_DIR_NONE && pins(1)->dir == OAMR_ZD_DIR_NONE);
+    CHECK(app.backend.st.suspect[0] == OAMR_ZD_SUSPECT_STALL);
+    CHECK(app.backend.st.suspect[1] == OAMR_ZD_SUSPECT_STALL);
+    CHECK(app.backend.wheel[0].pid.integral == 0.0f && app.backend.wheel[1].pid.integral == 0.0f);
+}
+
+static void stall_latch_holds_until_rearm(void)
+{
+    uint32_t i;
+    bool drove = false;
+    stall_window_boundary_to_the_microsecond();
+    frozen[0] = frozen[1] = false;
+    for (i = 0u; i < 20u; ++i) {
+        run(1u, true, 0.05);
+        CHECK(pins(0)->compare == 0u && pins(1)->compare == 0u);
+    }
+    oamr_zd_backend_enable_outputs(&app.backend, true, now);
+    CHECK(!app.backend.out.enabled);
+    CHECK(oamr_zd_backend_rearm_outputs(&app.backend, now) == OAMR_STATUS_OK);
+    CHECK(!app.backend.st.stall_latched && app.backend.st.suspect[0] == 0u);
+    for (i = 0u; i < 100u; ++i) {
+        run(1u, true, 0.05);
+        drove = drove || pins(0)->compare != 0u;
+    }
+    CHECK(drove && !app.backend.st.stall_latched && app.backend.st.stalls == 1u);
+}
+
+/* Progress starts over from where it was seen; a wheel moving the wrong way
+ * or one sample step above the burst limit is not progress. */
+static void stall_progress_wrong_sign_and_burst(void)
+{
+    uint64_t t0;
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    pos[0] += 2.0; /* left: two counts robot-forward */
+    pos[1] -= 2.0; /* right: two counts the wrong way */
+    tick_at(t0 + 100000u, 0.05);
+    tick_at(t0 + 200000u, 0.05);
+    CHECK(app.backend.st.stall_latched);
+    CHECK(app.backend.st.suspect[0] == 0u && app.backend.st.suspect[1] == OAMR_ZD_SUSPECT_STALL);
+    /* The wheel that moved is neutral too, in the same tick. */
+    CHECK(!app.backend.out.enabled && pins(0)->compare == 0u && pins(1)->compare == 0u);
+
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    pos[0] += 2.0;
+    pos[1] += 2.0;
+    tick_at(t0 + 100000u, 0.05); /* progress on both: the window restarts here */
+    tick_at(t0 + 299999u, 0.05);
+    CHECK(!app.backend.st.stall_latched);
+    tick_at(t0 + 300000u, 0.05);
+    CHECK(app.backend.st.stall_latched);
+
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    pos[0] += 64.0; /* at the burst limit: progress */
+    pos[1] += 65.0; /* above it: not progress */
+    tick_at(t0 + 100000u, 0.05);
+    tick_at(t0 + 200000u, 0.05);
+    CHECK(app.backend.st.suspect[0] == 0u && app.backend.st.suspect[1] == OAMR_ZD_SUSPECT_STALL);
+    CHECK(app.backend.st.stall_bursts[0] == 0u && app.backend.st.stall_bursts[1] == 1u);
+    CHECK(app.backend.quad[1].jumps == 0u);
+}
+
+/* At or below the deadband a target is zero demand: never driven. */
+static void stall_deadband_is_zero_demand(void)
+{
+    uint32_t i;
+    bool drove = false;
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    app.backend.cfg.stall_deadband_rpm = 19.2f; /* 0.2 m/s = 19.1 rpm */
+    for (i = 0u; i < 50u; ++i) {
+        run(1u, true, 0.2);
+        drove = drove || pins(0)->compare != 0u || pins(1)->compare != 0u;
+    }
+    CHECK(!drove && !app.backend.st.stall_latched && app.backend.out.enabled);
+    app.backend.cfg.stall_deadband_rpm = 19.0f;
+    for (i = 0u; i < 5u; ++i) {
+        run(1u, true, 0.2);
+        drove = drove || pins(0)->compare != 0u;
+    }
+    CHECK(drove);
+}
+
+static void stall_config_validated(void)
+{
+    oamr_zd_backend_config_t c;
+    oamr_zd_output_log_t l;
+    oamr_zd_lab_backend_config(&c);
+    oamr_zd_output_log_init(&l);
+    c.output = oamr_zd_output_log_ops(&l);
+    c.read_counter = read_counter;
+    c.pwm_period = 1000u;
+    CHECK(c.stall_window_us == 200000u && c.stall_deadband_rpm == 0.1f);
+    CHECK(c.stall_progress_counts == 2u && c.stall_burst_counts == 64u);
+    CHECK(oamr_zd_backend_config_valid(&c));
+    c.stall_window_us = 2u * c.control_period_us;
+    CHECK(oamr_zd_backend_config_valid(&c));
+    c.stall_window_us = 2u * c.control_period_us - 1u;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+    oamr_zd_lab_backend_config(&c);
+    c.output = oamr_zd_output_log_ops(&l);
+    c.read_counter = read_counter;
+    c.pwm_period = 1000u;
+    c.stall_deadband_rpm = -0.1f;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+    c.stall_deadband_rpm = NAN;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+    c.stall_deadband_rpm = 0.0f;
+    CHECK(oamr_zd_backend_config_valid(&c));
+    c.stall_progress_counts = 0u;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+    c.stall_progress_counts = 2u;
+    c.stall_burst_counts = 1u;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+    c.stall_burst_counts = 2u;
+    CHECK(oamr_zd_backend_config_valid(&c));
+    c.stall_burst_counts = 0x80000000u;
+    CHECK(!oamr_zd_backend_config_valid(&c));
+}
+
 int main(void)
 {
     RUN(init_result_reported);
@@ -280,5 +445,10 @@ int main(void)
     RUN(standstill_not_driven_is_not_suspect);
     RUN(jump_and_wrap_anomaly_are_suspect);
     RUN(suspect_window_validated);
+    RUN(stall_window_boundary_to_the_microsecond);
+    RUN(stall_latch_holds_until_rearm);
+    RUN(stall_progress_wrong_sign_and_burst);
+    RUN(stall_deadband_is_zero_demand);
+    RUN(stall_config_validated);
     return TEST_END();
 }

@@ -48,6 +48,7 @@ typedef struct {
     volatile uint8_t safety_running;
     volatile uint8_t safety_isr_latched;
     uint8_t safety_main_latched;
+    uint32_t stall_seen;         /* backend stall trips already latched (bit 9) */
 #ifdef OAMR_TEENSY_HOST_TEST
     /* Test-only event hook: production leaves it NULL and adds no behavior. */
     void (*safety_rearm_hook)(void *ctx);

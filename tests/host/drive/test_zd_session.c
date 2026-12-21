@@ -175,6 +175,43 @@ static void feedback_loss_disarms(void)
     CHECK(!oamr_zd_output_provider_armed(&provider));
 }
 
+/* fix3.4: a stall trip disarms, clears the command and needs a deliberate
+ * re-enable with a new command. */
+static void stall_trip_clears_command_and_needs_reenable(void)
+{
+    uint32_t i;
+    bool drove = false;
+    enable_seed_feedback_new_command_drives(); /* counts flat since the command */
+    for (i = 0u; i < 20u && !app.backend.st.stall_latched; ++i) {
+        command();
+        oamr_zd_app_host_activity(&app, now);
+        tick();
+    }
+    CHECK(app.backend.st.stall_latched);
+    CHECK((app.backend.st.suspect[0] & OAMR_ZD_SUSPECT_STALL) != 0u);
+    CHECK(!app.backend.out.enabled);
+    tick(); /* the fault report reaches the provider */
+    CHECK(!oamr_zd_output_provider_armed(&provider));
+    CHECK(oamr_drive_control_status(&app.ctl)->command_us == 0u);
+    raw[0] += 3;
+    command();
+    tick();
+    tick();
+    CHECK(!app.backend.out.enabled);
+    CHECK(oamr_zd_output_provider_request_enable(&provider, now));
+    CHECK(!app.backend.st.stall_latched && app.backend.st.suspect[0] == 0u);
+    for (i = 0u; i < 20u; ++i) {
+        raw[0] += 3;
+        raw[1] += 3;
+        if (i == 2u) command();
+        oamr_zd_app_host_activity(&app, now);
+        tick();
+        drove = drove || app.backend.out.enabled;
+        if (i % 5u == 4u) command();
+    }
+    CHECK(drove && app.backend.out.enabled && !app.backend.st.stall_latched);
+}
+
 int main(void)
 {
     RUN(boot_command_and_connection_cannot_drive);
@@ -184,5 +221,6 @@ int main(void)
     RUN(disconnect_requires_deliberate_reenable);
     RUN(host_loss_latch_requires_deliberate_reenable);
     RUN(feedback_loss_disarms);
+    RUN(stall_trip_clears_command_and_needs_reenable);
     return TEST_END();
 }

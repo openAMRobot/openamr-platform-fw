@@ -34,6 +34,15 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
   Timer allocation failure leaves the board uninitialised and outputs disabled.
 - No fresh command for **200 ms** forces neutral/zero duty (CMD-VEL-TIMEOUT, fix3.2; was 500 ms).
 - More than **2 s** without host activity requires deliberate re-enable.
+- **No-feedback supervisor (fix3.4):** from the first non-zero output of a motion request,
+  each wheel must show **2 counts** of progress in the commanded direction within
+  **200 ms**; otherwise both outputs go neutral, the board latches cause **bit 9** in `[24]`
+  and the wheel shows suspect `0x08`. Dither zeros, repeated commands, rocking or
+  wrong-sign counts and single steps above 64 counts do not restart the window. A wheel
+  target at or below 0.1 rpm is zero demand (not driven). At 0.05 m/s, 1,024 counts/rev,
+  an edge is expected every 12.3 ms (16 counts per window); a steady wheel request below
+  about 0.006 m/s trips by design. Development values, not measured breakaway times
+  (`zd_lab_config.h`).
 - Agent reconnection, fresh commands or a recovery by themselves never resume motion.
 - FWD/REV changes pass through neutral and zero duty; no direct FWD↔REV transition.
 - `/debug/openloop` is not exposed. It cannot bypass the enable provider.
@@ -67,7 +76,7 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 2, 3 | edges A, B | 10, 11 | edges A, B | serviced pin-change interrupts, pins 14/15 (left), 11/12 (right) |
 | 4, 5 | level A, B | 12, 13 | level A, B | input level when sampled (pull-up: 1 when floating) |
 | 6 | valid | 14 | valid | last encoder sample accepted by the portable layer |
-| 7 | suspect | 15 | suspect | `OAMR_ZD_SUSPECT_*` (1 no edge, 2 jump, 4 wrap) |
+| 7 | suspect | 15 | suspect | `OAMR_ZD_SUSPECT_*` (1 no edge, 2 jump, 4 wrap, 8 no progress for a motion request) |
 
 | Index | Meaning |
 |---:|---|
@@ -78,7 +87,7 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 21 | short or failed `I2Cdev::readBytes` (wrapped reads only) |
 | 22 | prepared cycles without an IMU sample (any reason, incl. backoff) |
 | 23 | longest `imu.getData()` call, µs (normally nonzero) |
-| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop silent ≥ 100 ms; since fix3.3 bit 8 is also recorded in 40) |
+| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop silent ≥ 100 ms; since fix3.3 bit 8 is also recorded in 40; 9 no encoder progress for a motion request, fix3.4) |
 | 25 | fault kill installed on every fatal vector at boot (1) |
 | 26 / 27 | transport writes / reads cut by the 20 ms frame deadline (**counts, not timings**) |
 | 28 | short I2C reads during the last gyro calibration attempt |
