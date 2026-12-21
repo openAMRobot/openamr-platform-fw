@@ -49,7 +49,7 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 | `/debug/tune` | `geometry_msgs/Twist` | Existing controller tuning mapping |
 | `/debug/enc_cal` | `std_msgs/Float32MultiArray` | 36 left + 36 right ripple ratios |
 | `/odom/unfiltered` | `nav_msgs/Odometry` | Published only while pose is valid |
-| `/debug/left`, `/debug/right` | `geometry_msgs/Vector3` | Target RPM, measured RPM, accumulated counts |
+| `/debug/left`, `/debug/right` | `geometry_msgs/Vector3` | Target RPM, measured RPM, PJRC reader count (raw, as on the fallback; the odometry accumulator is `/debug/encoders` [1]/[9]) |
 | `/debug/pwm` | `geometry_msgs/Vector3` | Signed controller PWM; z = software enabled |
 
 The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 0 remain.
@@ -89,7 +89,7 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 36 | stale-axis events |
 | 37 / 38 | IMU restart attempts / restarts whose `startSensor()` returned true |
 | 39 | encoder jumps rejected from odometry (both wheels) |
-| 41 | longest interval between two **control ticks**, µs (nominal 20,000) |
+| 41 | longest interval between two **control ticks**, µs (nominal 20,000); 41–43 and 47 are one locked snapshot |
 | 42 | longest interval between two **safety PIT** callbacks, µs (nominal 1,000) |
 | 43 | longest interval between two sketch loop passes, µs |
 | 44 | longest connected-mode loop pass (ping, spin, telemetry), µs |
@@ -97,9 +97,11 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 46 | gyro calibration accepted (1) |
 | 47 | control ticks run |
 
-Reading it: edges stay 0 while a wheel is turned → no signal at the Teensy pin (supply,
-cable, connector) **for that wiring state**. Edges on one channel only → that channel is
-dead; the decoded count only rocks by ±1. Raw moves but `/debug` z does not → firmware.
+Reading it: edges stay 0 while a wheel is turned → no serviced pin interrupts at the Teensy
+pin for that wiring state (look at supply, cable, connector; no ISR counts is not proof that
+no voltage transitions reached the pin — scope it). Edges on one channel only → the channel
+**without** activity is the suspect one; the decoded count only rocks by ±1. Raw moves but
+`/debug` z does not → firmware.
 16 > 0 but no `/odom/unfiltered` on the host → transport/QoS; 16 = 0 → look at 6/7, 14/15.
 The per-pin counts are serviced interrupts, not a lossless edge capture (changes can coalesce).
 

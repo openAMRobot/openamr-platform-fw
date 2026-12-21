@@ -343,6 +343,14 @@ static void control_tick_is_paced_by_the_pit(void)
     CHECK(test_ctl_pends == 11u);
     advance(20u);
     CHECK(test_ctl_pends == 12u);
+    /* fix3.2 item 4: [41]-[43], [47] come from one snapshot taken with the
+     * control IRQ and the PIT masked. */
+    teensy_zd_board_tick(); advance(20u); teensy_zd_board_tick(); teensy_zd_foreground_alive();
+    teensy_zd_timing_t t;
+    teensy_zd_timing(&t);
+    CHECK(t.ctl_ticks == 2u && t.ctl_max_gap_us == 20000u);
+    CHECK(t.safety_max_gap_us == 45000u && t.fg_max_gap_us == 0u);
+    CHECK(test_interrupt_depth == 0 && !test_ctl_masked && teensy_zd_ctl_lock_depth() == 0u);
 }
 static void entry_points_mask_the_control_tick(void)
 {

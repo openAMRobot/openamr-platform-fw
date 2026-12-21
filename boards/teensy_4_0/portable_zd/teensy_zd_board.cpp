@@ -209,6 +209,18 @@ public:
 };
 uint32_t teensy_zd_ctl_lock_depth(void) { return ctl_lock_depth; }
 
+void teensy_zd_timing(teensy_zd_timing_t *timing)
+{
+    CtlLock lock;
+    if (timing == NULL) return;
+    noInterrupts();
+    timing->ctl_max_gap_us = teensy_zd.ctl_max_gap_us;
+    timing->safety_max_gap_us = teensy_zd.safety_max_gap_us;
+    timing->fg_max_gap_us = teensy_zd.fg_max_gap_us;
+    timing->ctl_ticks = teensy_zd.ctl_ticks;
+    interrupts();
+}
+
 void teensy_zd_foreground_alive(void)
 {
     const uint32_t now = (uint32_t)board_now_us();

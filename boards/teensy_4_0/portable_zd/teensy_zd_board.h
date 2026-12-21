@@ -65,7 +65,7 @@ extern oamr_i2c_stats_t teensy_zd_i2c;
  * "edges but no count" from "count but not published". */
 typedef struct {
     int32_t raw[OAMR_ZD_WHEELS];      /* PJRC reader (quadrature-decoded, config inversion) */
-    int32_t position[OAMR_ZD_WHEELS]; /* portable accumulator = /debug/left|right z */
+    int32_t position[OAMR_ZD_WHEELS]; /* portable odometry accumulator (/debug/encoders [1]/[9]) */
     uint32_t edges[OAMR_ZD_WHEELS][2]; /* pin-change interrupts since boot, channel A, B */
     uint8_t level[OAMR_ZD_WHEELS][2];  /* present input level, channel A, B */
     uint32_t samples[OAMR_ZD_WHEELS];
@@ -111,6 +111,15 @@ void teensy_zd_board_tick(void);
 /* Nesting depth of the control-IRQ mask held by board entry points (0 when
  * no entry point is active). */
 uint32_t teensy_zd_ctl_lock_depth(void);
+/* Timing evidence /debug/encoders [41]-[43], [47], copied in one snapshot
+ * with the control IRQ and interrupts masked (fix3.2 item 4). */
+typedef struct {
+    uint32_t ctl_max_gap_us;    /* [41] longest control-tick interval */
+    uint32_t safety_max_gap_us; /* [42] longest safety-PIT interval */
+    uint32_t fg_max_gap_us;     /* [43] longest interval between loop passes */
+    uint32_t ctl_ticks;         /* [47] control ticks run */
+} teensy_zd_timing_t;
+void teensy_zd_timing(teensy_zd_timing_t *timing);
 /* Called once per sketch loop pass. After the first deliberate enable, the
  * 1 ms safety PIT latches neutral (cause bit 8) when no pass was seen for
  * 100 ms; a later pass cannot clear it. */

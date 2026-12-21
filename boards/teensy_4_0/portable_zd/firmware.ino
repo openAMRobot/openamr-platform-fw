@@ -524,13 +524,15 @@ static void fillEncoderDiag(void)
     v[38] = (float)imu_health.recoveries_ok;
     v[39] = (float)d.jumps[0] + (float)d.jumps[1];
     v[40] = (float)teensy_zd.safety_seen_mask;
-    v[41] = (float)teensy_zd.ctl_max_gap_us;    /* longest control-tick interval */
-    v[42] = (float)teensy_zd.safety_max_gap_us; /* longest safety-PIT interval */
-    v[43] = (float)teensy_zd.fg_max_gap_us;     /* longest interval between loop passes */
+    teensy_zd_timing_t timing;
+    teensy_zd_timing(&timing); /* one locked snapshot of [41]-[43], [47] */
+    v[41] = (float)timing.ctl_max_gap_us;    /* longest control-tick interval */
+    v[42] = (float)timing.safety_max_gap_us; /* longest safety-PIT interval */
+    v[43] = (float)timing.fg_max_gap_us;     /* longest interval between loop passes */
     v[44] = (float)connected_max_pass_us;
     v[45] = (float)imu_health.last_reason;
     v[46] = imu_health.cal_ok ? 1.0f : 0.0f;
-    v[47] = (float)teensy_zd.ctl_ticks;
+    v[47] = (float)timing.ctl_ticks;
 }
 
 /* Reads the sensors and fills one telemetry cycle; published by telemetryStep(). */
