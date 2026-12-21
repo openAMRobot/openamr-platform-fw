@@ -2,6 +2,7 @@
 #ifndef OAMR_TEST_ARDUINO_H
 #define OAMR_TEST_ARDUINO_H
 #include <cstdint>
+#define INPUT 0
 #define OUTPUT 1
 #define LOW 0
 #define HIGH 1
@@ -31,4 +32,8 @@ extern unsigned char test_ctl_priority;
 extern void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);
 void test_crash_handler(void);
 void test_panic_isr(void);
+/* Pin register doubles for the fault kill rows (fix3.2 item 2): fake
+ * addresses (kind << 8) | pin, kind 1 DR_SET, 2 DR_CLEAR, 3 GDIR, 4 pad, 5 mux. */
+uint32_t test_pin_reg(uint8_t pin, uint32_t kind);
+inline uint32_t test_pin_bit(uint8_t pin) { return 1u << (pin & 31u); }
 #endif

@@ -41,7 +41,8 @@ jobs:
             echo "::endgroup::"
             echo "- \`$name\`: $(grep -E 'tests passed' "build/host/$name.ctest" | tail -1)" >> "$GITHUB_STEP_SUMMARY"
           done
-          for t in test_teensy_board test_teensy_board_trace_A test_teensy_board_trace_B; do
+          for t in test_teensy_board test_teensy_board_trace_A test_teensy_board_trace_B \
+                   test_teensy_board_safe_HIGH test_teensy_board_safe_HIGHZ; do
             grep -qE "Test +#[0-9]+: $t \.+ +Passed" build/host/drive.ctest || { echo "::error::$t did not pass"; exit 1; }
           done
 
@@ -134,10 +135,21 @@ jobs:
           if grep -E '^(push|pop|stm|ldm|bl|blx|svc|b)(\.[nw])? |[ ,\[{]sp[],} ]|[ ,\[{]sp$' entry.ops; then
             echo "::error::oamr_fault_entry uses the stack, calls out or branches away"; exit 1
           fi
-          test "$(grep -cE '^str' entry.ops)" -ge 3 || { echo "::error::kill stores missing"; exit 1; }
+          test "$(grep -cE '^str' entry.ops)" -ge 4 || { echo "::error::kill stores missing"; exit 1; }
           grep -qE '^orr' entry.ops && grep -qE '^dsb' entry.ops && grep -qiE '^mrs .*ipsr' entry.ops \
             && grep -qE '^ubfx r0, r0, #0, #9' entry.ops && tail -1 entry.ops | grep -qE '^bx r0' || {
             echo "::error::oamr_fault_entry does not kill, then chain via the 9-bit IPSR"; exit 1; }
+          # fix3.2 item 2: per-pin safe level. 32-byte rows (teensy_zd_safe_level.h): latch
+          # register (DR_SET/DR_CLEAR) and bit at 0/4, GDIR and its output bits at 8/12
+          # (bic then orr: output, or input for HIGH-Z), pad register/value at 16/20, mux at 24.
+          for off in 4 8 12 16 20 24; do
+            grep -qE "^ldr(\.w)? (r[0-9]+|ip), \[r0, #$off\]" entry.ops \
+              || { echo "::error::oamr_fault_entry does not load row word +$off"; exit 1; }
+          done
+          grep -qE '^ldr(\.w)? r[0-9]+, \[r0(, #0)?\]' entry.ops && grep -qE '^bic' entry.ops \
+            && grep -qE '^adds(\.w)? r0, (r0, )?#32' entry.ops && grep -qE '^subs(\.w)? r0, (r0, )?#192' entry.ops \
+            && grep -qE '^movs r3, #21' entry.ops || {
+            echo "::error::oamr_fault_entry does not walk 6 x 32-byte rows with the configured level"; exit 1; }
           src=boards/teensy_4_0/portable_zd
           # The linked installer spec: every one of the 176 vectors, the core crash
           # handler and the thermal panic ISR (IRQ 64), chained through a full table.
@@ -179,6 +191,20 @@ jobs:
           awk '/^void setup\(void\)/{f=1} f&&/teensy_zd_board_safe_start\(\)/{s=NR} f&&/TRACE_BANNER\(\)/{t=NR; exit} END{exit !(s && t && s < t)}' "$src/firmware.ino" \
             || { echo "::error::setup() does not neutralise pins before TRACE_BANNER()"; exit 1; }
           echo "OK: fault kill linked, stack-free, chains via IPSR, all 176 vectors incl. thermal panic, before the banner" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Guard - one safe-level table for the boot hook and the fault kill (fix3.2 item 2)
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          # Every CI image keeps the fix3.1 default (all six LOW) until Evans sets the
+          # levels after the wiring check; a changed default must change this line too.
+          levels="0,0,0,0,0,0"
+          python3 tools/ci/check_teensy_safe_levels.py "$bin/arm-none-eabi-nm" "$bin/arm-none-eabi-objdump" \
+            "$b/firmware.elf" "$levels" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q 'SAFE LEVEL: a FWD/REV output is safe-LOW' out/build-${{ matrix.variant }}.log; then
+            echo "::warning::${{ matrix.variant }}: FWD/REV safe level is LOW. ZBLD.C20 FWD/REV are NPN inputs (to COM = RUN, manual V1.02 4.1.1-4.1.4); if the Teensy pins drive them directly, LOW = RUN and the safe level must be HIGH-Z. Set it after the wiring check (teensy_zd_safe_level.h)."
+          fi
 
       - name: Guard - IMU I2C reads go through the length check (T7)
         run: |

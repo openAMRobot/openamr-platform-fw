@@ -136,6 +136,35 @@ foreach(v A B)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+# fix3.2 item 2: the base adapter with every motor output at safe level HIGH
+# (direction run level LOW) and at HIGH-Z; the default build is all LOW.
+foreach(v HIGH HIGHZ)
+    set(t test_teensy_board_safe_${v})
+    add_executable(${t}
+        ../teensy/test_teensy_board.cpp
+        ${REPO_ROOT}/boards/teensy_4_0/portable_zd/teensy_zd_board.cpp)
+    target_include_directories(${t} PRIVATE
+        ../common ../teensy ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+    target_link_libraries(${t} PRIVATE oamr_drive_all)
+    target_compile_definitions(${t} PRIVATE OAMR_TEENSY_HOST_TEST=1)
+    foreach(o LEFT_PWM LEFT_FWD LEFT_REV RIGHT_PWM RIGHT_FWD RIGHT_REV)
+        target_compile_definitions(${t} PRIVATE OAMR_SAFE_${o}=OAMR_SAFE_${v})
+    endforeach()
+    if(v STREQUAL "HIGH")
+        target_compile_definitions(${t} PRIVATE OAMR_ZD_DIR_ACTIVE_LEVEL=0)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow -Wpedantic
+                               -Wno-missing-field-initializers)
+        if(OAMR_SANITIZE)
+            target_compile_options(${t} PRIVATE -fsanitize=address,undefined
+                                    -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
 # Foreground I/O budget and telemetry deferral of the Teensy sketch (T3).
 add_executable(test_teensy_budget ../teensy/test_teensy_budget.c)
 target_include_directories(test_teensy_budget PRIVATE

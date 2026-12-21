@@ -7,9 +7,11 @@
 #define OAMR_FAULT_BARRIER() asm volatile("dsb" ::: "memory")
 #endif
 #include "teensy_zd_fault.h"
+#include "teensy_zd_safe_level.h"
 
 #include <Arduino.h>
 #include <IntervalTimer.h>
+#include <stddef.h>
 #include <string.h>
 
 /* Teensy newlib sys/types.h defines the BSD alias quad -> quad_t. */
@@ -36,6 +38,63 @@ static const teensy_motor_pin_t motor_pins[OAMR_ZD_WHEELS] = {
     {MOTOR1_PWM, MOTOR1_IN_A, MOTOR1_IN_B},
     {MOTOR2_PWM, MOTOR2_IN_A, MOTOR2_IN_B},
 };
+
+/* fix3.2 item 2: the one per-pin safe-level table (teensy_zd_safe_level.h).
+ * The boot hook, every neutral path and the fault kill rows read it through
+ * safe_outputs(); CI reads it from the ELF and checks that the boot hook and
+ * the kill-row builder both load it. */
+#if !defined(OAMR_TEENSY_HOST_TEST) &&                                               \
+    (OAMR_SAFE_LEFT_FWD == OAMR_SAFE_LOW || OAMR_SAFE_LEFT_REV == OAMR_SAFE_LOW ||   \
+     OAMR_SAFE_RIGHT_FWD == OAMR_SAFE_LOW || OAMR_SAFE_RIGHT_REV == OAMR_SAFE_LOW)
+#warning "SAFE LEVEL: a FWD/REV output is safe-LOW (fix3.1 default). ZBLD.C20 FWD/REV are NPN inputs: FWD/REV to COM = RUN (manual V1.02 4.1.1-4.1.4). If the Teensy pin drives the terminal directly, LOW = RUN and the safe level must be OAMR_SAFE_HIGHZ (or HIGH via a defined interface). Set it after the wiring check: teensy_zd_safe_level.h"
+#endif
+extern "C" {
+extern const oamr_safe_out_t oamr_motor_safe_outputs[OAMR_MOTOR_OUTPUTS];
+__attribute__((used)) const oamr_safe_out_t oamr_motor_safe_outputs[OAMR_MOTOR_OUTPUTS] =
+    OAMR_SAFE_OUTPUTS_INIT;
+}
+/* Table index of each wheel's PWM, FWD and REV output. */
+static const uint8_t wheel_outputs[OAMR_ZD_WHEELS][3] = {{4u, 0u, 1u}, {5u, 2u, 3u}};
+static_assert(MOTOR1_IN_A != MOTOR1_IN_B && MOTOR2_IN_A != MOTOR2_IN_B, "distinct direction pins");
+
+/* Opaque to the optimiser, so every user really loads the linked table. */
+static const oamr_safe_out_t *safe_outputs(void)
+{
+    const oamr_safe_out_t *t = oamr_motor_safe_outputs;
+    asm volatile("" : "+r"(t));
+    return t;
+}
+
+/* Puts one pin at an OAMR_SAFE_* level. The output latch is written through
+ * DR_SET/DR_CLEAR before the pin becomes an output, so no other level is
+ * driven on the way; digitalWrite() is not used because on an input it
+ * switches a pull resistor on. HIGHZ = pinMode(INPUT): GPIO input, pad
+ * DSE 7 without pull or keeper. pinMode also takes a PWM pad from FlexPWM. */
+static void pin_to_level(uint8_t pin, uint8_t level)
+{
+#ifdef OAMR_TEENSY_HOST_TEST
+    if (level != OAMR_SAFE_HIGHZ) digitalWrite(pin, level == OAMR_SAFE_HIGH ? HIGH : LOW);
+#else
+    if (level == OAMR_SAFE_HIGH) *portSetRegister(pin) = digitalPinToBitMask(pin);
+    else *portClearRegister(pin) = digitalPinToBitMask(pin);
+#endif
+    pinMode(pin, level == OAMR_SAFE_HIGHZ ? INPUT : OUTPUT);
+}
+
+static void pin_run(uint8_t pin)
+{
+    pin_to_level(pin, OAMR_ZD_DIR_ACTIVE_LEVEL ? OAMR_SAFE_HIGH : OAMR_SAFE_LOW);
+}
+
+static void wheel_to_safe(uint8_t wheel)
+{
+    const oamr_safe_out_t *t = safe_outputs();
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        const oamr_safe_out_t *o = &t[wheel_outputs[wheel][i]];
+        pin_to_level(o->pin, o->level);
+    }
+}
 
 /* PJRC applies the deployed mounting inversion once. */
 static Encoder encoders[OAMR_ZD_WHEELS] = {
@@ -182,21 +241,20 @@ static bool safety_latched(void)
 #endif
 }
 
+/* Neutral = all three outputs of the wheel at their configured safe level,
+ * the PWM pad detached from FlexPWM (fix3.2 item 2). analogWrite() re-muxes
+ * the pad, with its new duty, only for a nonzero compare. */
 static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
 {
     const teensy_motor_pin_t *p = &motor_pins[wheel];
-    analogWrite(p->pwm, 0u);
-    digitalWrite(p->fwd, LOW);
-    digitalWrite(p->rev, LOW);
+    wheel_to_safe(wheel);
     if (compare != 0u) {
-        if (dir == OAMR_ZD_DIR_FWD) digitalWrite(p->fwd, HIGH);
-        else if (dir == OAMR_ZD_DIR_REV) digitalWrite(p->rev, HIGH);
+        if (dir == OAMR_ZD_DIR_FWD) pin_run(p->fwd);
+        else if (dir == OAMR_ZD_DIR_REV) pin_run(p->rev);
         /* A real ISR may preempt the direction write. Recheck before PWM so
          * an interrupted caller cannot restore power after neutral_raw(). */
         if (safety_latched()) {
-            analogWrite(p->pwm, 0u);
-            digitalWrite(p->fwd, LOW);
-            digitalWrite(p->rev, LOW);
+            wheel_to_safe(wheel);
             return;
         }
         analogWrite(p->pwm, (int)compare);
@@ -524,32 +582,79 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
  * The kill runs inline in the naked entry, before anything else: no call, no
  * stack, no heap, Arduino, interrupt or FlexPWM register (CI disassembles it
  * and fails on any sp/push/branch-with-link). It uses only r0-r3 and r12,
- * which the hardware already stacked, and walks oamr_fault_kill_table, filled
- * at install from the core's CORE_PINn_* macros for the configured pins
- * (FWD/REV 20/21/6/8 first, then PWM 1/5). For each pin it writes
- * GPIOn_DR_CLEAR = bit (output latch low) and GPIOn_GDIR |= bit (output);
- * then for each pad SW_MUX_CTL_PAD = ALT5|SION (pad owned by GPIO). The
- * direction pins already are GPIO, so the first store drives them low; the
- * PWM pads are detached from FlexPWM and driven low whatever its counter
- * does. GPIO and IOMUXC are always clocked; the stores are to device memory
- * and are followed by a DSB. The ZBLD inputs have no brake line in this
- * configuration (USE_SHORT_BRAKE off): the safe state is PWM low and both
- * direction inputs low (coast). */
+ * which the hardware already stacked, and walks oamr_fault_kill_table, built
+ * at install by oamr_fault_rows_build() from the same per-pin safe-level
+ * table as the boot hook (FWD/REV 20/21/6/8 first, then PWM 1/5; row layout
+ * in teensy_zd_safe_level.h). For each pin it writes DR_SET or DR_CLEAR = bit
+ * (output latch at the configured level) and GDIR = (GDIR & ~bit) | out
+ * (output for LOW/HIGH, input for HIGH-Z); then for each pad SW_PAD_CTL =
+ * DSE 7 without pull/keeper and SW_MUX_CTL_PAD = ALT5|SION (pad owned by
+ * GPIO). The direction pins already are GPIO, so the first loop sets them;
+ * the PWM pads are detached from FlexPWM whatever its counter does. GPIO and
+ * IOMUXC are always clocked; the stores are to device memory and are
+ * followed by a DSB. The ZBLD inputs have no brake line in this
+ * configuration (USE_SHORT_BRAKE off): the safe state is coast. */
 #define OAMR_FAULT_VECTORS 176u /* NVIC_NUM_INTERRUPTS + 16 on the IMXRT1062 */
 
 extern "C" {
 oamr_vector_t oamr_fault_chain[OAMR_FAULT_VECTORS];
+oamr_kill_row_t oamr_fault_kill_table[OAMR_MOTOR_OUTPUTS];
 void oamr_fault_entry(void);
+bool oamr_fault_rows_build(void);
+}
+static_assert(sizeof(oamr_kill_row_t) == OAMR_KILL_ROW_BYTES, "kill row layout");
+static_assert(offsetof(oamr_kill_row_t, latch_reg) == 0u && offsetof(oamr_kill_row_t, bit) == 4u &&
+              offsetof(oamr_kill_row_t, gdir_reg) == 8u && offsetof(oamr_kill_row_t, gdir_out) == 12u &&
+              offsetof(oamr_kill_row_t, pad_reg) == 16u && offsetof(oamr_kill_row_t, pad_val) == 20u &&
+              offsetof(oamr_kill_row_t, mux_reg) == 24u, "row offsets used by oamr_fault_entry");
+static_assert(OAMR_MOTOR_OUTPUTS == 6u && OAMR_KILL_MUX_GPIO == 0x15u, "oamr_fault_entry immediates");
+
+#ifdef OAMR_TEENSY_HOST_TEST
+#define OAMR_REG_SET(pin) test_pin_reg((pin), 1u)
+#define OAMR_REG_CLEAR(pin) test_pin_reg((pin), 2u)
+#define OAMR_REG_GDIR(pin) test_pin_reg((pin), 3u)
+#define OAMR_REG_PAD(pin) test_pin_reg((pin), 4u)
+#define OAMR_REG_MUX(pin) test_pin_reg((pin), 5u)
+#define OAMR_PIN_BIT(pin) test_pin_bit(pin)
+#else
+static_assert(IOMUXC_PAD_DSE(7) == OAMR_KILL_PAD_RELEASED && (OAMR_KILL_PAD_RELEASED & IOMUXC_PAD_PKE) == 0u,
+              "kill pad value = pinMode(INPUT/OUTPUT) pad: no pull, no keeper");
+#define OAMR_REG_SET(pin) ((uint32_t)portSetRegister(pin))
+#define OAMR_REG_CLEAR(pin) ((uint32_t)portClearRegister(pin))
+#define OAMR_REG_GDIR(pin) ((uint32_t)portModeRegister(pin))
+#define OAMR_REG_PAD(pin) ((uint32_t)portControlRegister(pin))
+#define OAMR_REG_MUX(pin) ((uint32_t)portConfigRegister(pin))
+#define OAMR_PIN_BIT(pin) ((uint32_t)digitalPinToBitMask(pin))
+#endif
+
+/* Rows from the safe-level table, then read back against it: [25] and enable
+ * require both the vectors and the rows. */
+__attribute__((noinline, used)) bool oamr_fault_rows_build(void)
+{
+    const oamr_safe_out_t *t = safe_outputs();
+    bool ok = true;
+    unsigned i;
+    for (i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t pin = t[i].pin;
+        oamr_kill_row_make(&oamr_fault_kill_table[i], t[i].level, OAMR_REG_SET(pin),
+                           OAMR_REG_CLEAR(pin), OAMR_PIN_BIT(pin), OAMR_REG_GDIR(pin),
+                           OAMR_REG_PAD(pin), OAMR_REG_MUX(pin));
+    }
+#ifndef OAMR_TEENSY_HOST_TEST
+    asm volatile("dsb" ::: "memory");
+#endif
+    for (i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t pin = t[i].pin;
+        ok = ok && OAMR_SAFE_VALID(t[i].level) &&
+             oamr_kill_row_matches(&oamr_fault_kill_table[i], t[i].level, OAMR_REG_SET(pin),
+                                   OAMR_REG_CLEAR(pin), OAMR_PIN_BIT(pin), OAMR_REG_GDIR(pin),
+                                   OAMR_REG_PAD(pin), OAMR_REG_MUX(pin));
+    }
+    return ok;
 }
 
 #ifndef OAMR_TEENSY_HOST_TEST
-#define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
-#define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
-#define OAMR_KILL_ROW(n) { (uint32_t)&OAMR_PIN(n, PORTCLEAR), (uint32_t)OAMR_PIN(n, BITMASK), \
-                           (uint32_t)&OAMR_PIN(n, DDRREG), (uint32_t)&OAMR_PIN(n, CONFIG) }
-
 extern "C" {
-uint32_t oamr_fault_kill_table[6][4];
 void Panic_Temp_isr(void);   /* tempmon.c */
 void unused_interrupt_vector(void); /* startup.c */
 typedef struct {
@@ -580,21 +685,26 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
         "1:\n"
         "ldr r2, [r0, #0]\n"
         "ldr r3, [r0, #4]\n"
-        "str r3, [r2]\n"           /* GPIOn_DR_CLEAR = bit */
+        "str r3, [r2]\n"           /* DR_SET or DR_CLEAR = bit: configured level */
         "ldr r2, [r0, #8]\n"
         "ldr r12, [r2]\n"
+        "bic r12, r12, r3\n"
+        "ldr r3, [r0, #12]\n"
         "orr r12, r12, r3\n"
-        "str r12, [r2]\n"          /* GPIOn_GDIR |= bit */
-        "adds r0, r0, #16\n"
+        "str r12, [r2]\n"          /* GDIR = (GDIR & ~bit) | out (0 for HIGH-Z) */
+        "adds r0, r0, #32\n"
         "subs r1, r1, #1\n"
         "bne 1b\n"
-        "subs r0, r0, #96\n"
+        "subs r0, r0, #192\n"
         "movs r1, #6\n"
         "movs r3, #0x15\n"
         "2:\n"
-        "ldr r2, [r0, #12]\n"
+        "ldr r2, [r0, #16]\n"
+        "ldr r12, [r0, #20]\n"
+        "str r12, [r2]\n"          /* SW_PAD_CTL = DSE 7, no pull, no keeper */
+        "ldr r2, [r0, #24]\n"
         "str r3, [r2]\n"           /* SW_MUX_CTL_PAD = ALT5 | SION */
-        "adds r0, r0, #16\n"
+        "adds r0, r0, #32\n"
         "subs r1, r1, #1\n"
         "bne 2b\n"
         "dsb\n"
@@ -615,39 +725,35 @@ static bool fault_kill_install(void)
     /* Opaque to the optimiser: the install really reads the linked manifest
      * (so it is not folded away and CI checks what the code uses). */
     asm volatile("" : "+r"(m));
-    const uint32_t rows[6][4] = {
-        OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
-        OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
-        OAMR_KILL_ROW(MOTOR1_PWM), OAMR_KILL_ROW(MOTOR2_PWM),
-    };
+    const bool rows_ok = oamr_fault_rows_build();
     bool safe;
-    (void)memcpy(oamr_fault_kill_table, rows, sizeof(rows));
-    asm volatile("dsb" ::: "memory");
     /* Interrupts are masked so no attach can interleave with the scan. */
     noInterrupts();
     (void)oamr_fault_wrap_vectors(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
     asm volatile("dsb\nisb" ::: "memory");
     safe = oamr_fault_vectors_safe(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
     interrupts();
-    return safe;
+    return safe && rows_ok;
 }
 #else
 void oamr_fault_entry(void) {}
 static bool fault_kill_install(void)
 {
+    const bool rows_ok = oamr_fault_rows_build();
     (void)oamr_fault_wrap_vectors(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
                                   test_panic_isr, oamr_fault_entry, oamr_fault_chain);
     return oamr_fault_vectors_safe(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
-                                   test_panic_isr, oamr_fault_entry, oamr_fault_chain);
+                                   test_panic_isr, oamr_fault_entry, oamr_fault_chain) &&
+           rows_ok;
 }
 #endif
 
 #if defined(OAMR_TEENSY_FAULT_TEST) && !defined(OAMR_TEENSY_HOST_TEST)
 /* Minimum pattern that still proves the pin kill (fix3.1). One output only:
- *  'T': left PWM (pin 1) at 10 % duty, all four direction pins LOW, then the
+ *  'T': left PWM (pin 1) at 10 % duty, all direction pins at their safe level, then the
  *       thermal panic IRQ 64 -> proves the PWM pad is taken from FlexPWM.
- *  'H': left REV (pin 21) HIGH, PWM 0, then a HardFault (udf under PRIMASK)
- *       -> proves a direction GPIO is driven low.
+ *  'H': left REV (pin 21) at the run level, PWM safe, then a HardFault (udf
+ *       under PRIMASK) -> proves a direction GPIO is returned to its safe level.
  * The other four rows of the kill table run the same loop with the linked
  * addresses CI decodes. LED pin 13 goes HIGH immediately before the fault as
  * an independent timing marker (the kill does not touch it; it stays HIGH
@@ -662,7 +768,7 @@ bool teensy_zd_fault_test(char kind)
     if (kind == 'T') {
         analogWrite(motor_pins[0].pwm, (1 << PWM_BITS) / 10);
     } else {
-        digitalWrite(motor_pins[0].rev, HIGH);
+        pin_run(motor_pins[0].rev);
     }
     delayMicroseconds(20000u);
     digitalWrite(LED_BUILTIN, HIGH); /* marker */
@@ -678,28 +784,18 @@ bool teensy_zd_fault_test(char kind)
 }
 #endif
 
-/* Earliest software neutral (item 7): from startup_middle_hook, before the
- * core's ~300 ms USB start-up delay and before any C++ constructor. Each of
- * the six motor pins gets its output latch cleared (DR_CLEAR, no pull change)
- * and then becomes a GPIO output driving LOW. PWM pads are not yet muxed to
- * FlexPWM at this point. From reset until here (ROM boot, clock and memory
- * set-up) the pads are inputs with the reset keeper: only external pull-downs
- * at the drive inputs define that interval. */
-void teensy_zd_board_early_neutral(void)
+/* Earliest software neutral (item 7, fix3.2 item 2): from
+ * startup_middle_hook, before the core's ~300 ms USB start-up delay and
+ * before any C++ constructor, each of the six motor pins goes to its
+ * configured safe level (latch first, then direction; no pull). PWM pads are
+ * not yet muxed to FlexPWM at this point. From reset until here (ROM boot,
+ * clock and memory set-up) the pads are inputs with the reset keeper: only
+ * the external interface defines that interval. */
+__attribute__((noinline)) void teensy_zd_board_early_neutral(void)
 {
-    uint8_t w;
-    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
-        const uint8_t pins[3] = {motor_pins[w].fwd, motor_pins[w].rev, motor_pins[w].pwm};
-        uint8_t i;
-        for (i = 0u; i < 3u; ++i) {
-#ifdef OAMR_TEENSY_HOST_TEST
-            digitalWrite(pins[i], LOW);
-#else
-            *portClearRegister(pins[i]) = digitalPinToBitMask(pins[i]);
-#endif
-            pinMode(pins[i], OUTPUT);
-        }
-    }
+    const oamr_safe_out_t *t = safe_outputs();
+    unsigned i;
+    for (i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) pin_to_level(t[i].pin, t[i].level);
 }
 
 #ifndef OAMR_TEENSY_HOST_TEST
@@ -713,15 +809,8 @@ void teensy_zd_board_safe_start(void)
 {
     uint8_t w;
     analogWriteResolution(PWM_BITS);
-    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
-        analogWrite(motor_pins[w].pwm, 0u);
-        digitalWrite(motor_pins[w].fwd, LOW);
-        digitalWrite(motor_pins[w].rev, LOW);
-        pinMode(motor_pins[w].pwm, OUTPUT);
-        pinMode(motor_pins[w].fwd, OUTPUT);
-        pinMode(motor_pins[w].rev, OUTPUT);
-        analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
-    }
+    neutral_raw();
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     neutral_raw();
     teensy_zd.fault_vectors_ok = fault_kill_install() ? 1u : 0u;
 }

@@ -116,6 +116,17 @@ static void trace_banner(void)
     Serial.print(" variant ");
     Serial.println(OAMR_TRACE_VARIANT);
     if (CrashReport) Serial.print(CrashReport);
+    /* fix3.2 item 2: the linked per-pin safe level (L low, H high, Z released). */
+    Serial.print("safe level pin:level");
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t l = oamr_motor_safe_outputs[i].level;
+        Serial.print(' ');
+        Serial.print((unsigned)oamr_motor_safe_outputs[i].pin);
+        Serial.print(':');
+        Serial.print(l == OAMR_SAFE_HIGH ? 'H' : (l == OAMR_SAFE_HIGHZ ? 'Z' : 'L'));
+    }
+    Serial.print(" run ");
+    Serial.println(OAMR_ZD_DIR_ACTIVE_LEVEL ? 'H' : 'L');
 #ifdef OAMR_TEENSY_FAULT_TEST
     Serial.println("F FAULT-INJECTION FIXTURE IMAGE: both motors unplugged AND both drive DC "
                    "inputs isolated. Agent stopped before boot. Type ARM F, then within 5 s "
@@ -185,7 +196,7 @@ static void fault_cmd_line(const char *line, uint8_t len)
             return;
         }
         Serial.print("F fault test ");
-        Serial.println(line[6] == 'T' ? "T: PWM1 10 %, thermal IRQ 64" : "H: REV21 high, HardFault");
+        Serial.println(line[6] == 'T' ? "T: PWM1 10 %, thermal IRQ 64" : "H: REV21 run level, HardFault");
         Serial.flush();
         delay(20);
         if (!teensy_zd_fault_test(line[6])) Serial.println("F refused: fault kill not on every vector");

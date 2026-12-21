@@ -119,21 +119,40 @@ Any foreground wait of 100 ms or more while enabled (Wire timeout path, USB writ
 IMU restart) therefore trips by design. The command and 2 s host watchdogs and the 21 ms
 control-tick cutoff are separate. Measured maxima: indices 41–44.
 
-### Boot and reset state
+### Safe level of the motor outputs, boot and reset state (fix3.2)
 
-`startup_middle_hook` drives the six motor pins LOW as GPIO outputs before the core's
-~300 ms USB delay and before C++ constructors; `setup()` then configures PWM. From reset
-until that hook (ROM boot, clocks), and during reflash or brown-out, the pads are inputs:
-**the drive inputs need external pull-downs** (FWD, REV and PWM/speed to the drive COM) for a
-defined inactive state.
+Each of the six motor outputs has a compile-time **safe level** — LOW, HIGH or HIGH-Z (GPIO
+input, no pull, no keeper) — in `teensy_zd_safe_level.h`. The one table is applied by
+`startup_middle_hook` (before the core's ~300 ms USB delay and before C++ constructors), by
+`setup()`, by every neutral path (PIT cutoff, the latched PIT every 1 ms, disable, refused or
+zero-duty writes; the PWM pad is detached from FlexPWM) and by the T1 fault kill rows. The
+build default is **all LOW, run level HIGH** (the fix3.1 behaviour); CI fails if the linked
+table differs from the expected levels, or if the boot hook and the kill-row builder do not
+read the same table. Trace images print the linked levels in the banner
+(`safe level pin:level 20:L 21:L 6:L 8:L 1:L 5:L run H`).
+
+> **Set the levels after the wiring check.** The ZBLD.C20-120L2R FWD/REV terminals are NPN
+> inputs: FWD or REV closed to COM = run (manual V1.02 §4.1.1–4.1.4). If a Teensy pin drives
+> such a terminal directly, LOW = RUN, the default asserts both directions, and the safe level
+> must be HIGH-Z (released) — or HIGH only through a defined interface — with run level LOW
+> (`-D OAMR_SAFE_LEFT_FWD=OAMR_SAFE_HIGHZ … -D OAMR_ZD_DIR_ACTIVE_LEVEL=0`). HIGH-Z also puts
+> the terminal's open-circuit voltage on the pad: above 3.3 V an interface is needed. The build
+> prints a warning while any direction output is safe-LOW.
+
+From reset until the hook (ROM boot, clocks), and during reflash or brown-out, the pads are
+inputs with the reset keeper and firmware cannot define the drive inputs. **Design and verify
+an inactive state on each side of the actual interface**: identify the conditioning between
+each Teensy pin and FWD/REV/VAR, prove both direction inputs inactive and the speed input at
+zero demand through power sequencing, reset, reflash, fault and loss of logic. Do not fit
+pull-downs from FWD or REV to COM: on these terminals that requests motion.
 
 ### Variant F (fault injection, fixture only)
 
 Built only by a manual workflow run (`fault_fixture_image=true`) into the separate artifact
 `FAULT-INJECTION-FIXTURE-ONLY-F`. Use only with both motors unplugged **and** both drive DC
 inputs isolated, agent stopped before boot. On the console: `ARM F`, then within 5 s
-`FAULT T` (left PWM pin 1 at 10 % with all directions LOW, then the thermal panic IRQ 64) or
-`FAULT H` (left REV pin 21 HIGH with PWM 0, then a HardFault). Refused unless the fault kill
+`FAULT T` (left PWM pin 1 at 10 % with all directions at their safe level, then the thermal
+panic IRQ 64) or `FAULT H` (left REV pin 21 at the run level with PWM safe, then a HardFault). Refused unless the fault kill
 is installed on every vector. LED pin 13 goes HIGH just before the fault as a timing marker.
 After the ~8 s crash wait the board resets and prints the CrashReport.
 
@@ -158,7 +177,8 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 ## Powered sequence
 
 1. Retain the recoverable known-good overlay image and its recorded hash.
-2. Confirm the exact new image hash, actual pin wiring, active-high direction polarity,
+2. Confirm the exact new image hash, actual pin wiring, the linked safe levels and run level
+   against the interface (banner / CI summary),
    3.3 V encoder signals and independent power-removal method.
 3. Wheels supported off the ground; operator and observer present; low command limit agreed.
 4. Boot: both PWM pins and all FWD/REV pins must be inactive.
