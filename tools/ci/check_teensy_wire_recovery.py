@@ -168,14 +168,27 @@ def main():
             fail("%s uses motor pin(s) %s" % (n, sorted(motor & set(used))))
     print("OK: no I2C SDA/SCL pin is a motor pin %s" % sorted(motor))
 
-    if FORCE not in calls(disasm(objdump, elf, sym, WAIT), WAIT):
-        fail("TwoWire::wait_idle() does not call TwoWire::force_clock()")
-    f = disasm(objdump, elf, sym, FORCE)
-    fc, fs = calls(f, FORCE), stores(f)
-    print("force_clock calls %s, non-stack stores %s" % (sorted(fc), fs))
-    if fc != {REC} or fs:
-        fail("linked TwoWire::force_clock() is not the patched forwarder (PJRC's own GPIO "
-             "recovery would do unmasked GDIR read/modify/writes on the motor pins' port)")
+    for fn in (WAIT, FORCE, REC, GDIR):
+        if fn in sym and sym[fn][1]:
+            print("--- %s" % fn)
+            for mn, ops in disasm(objdump, elf, sym, fn):
+                print("    %s %s" % (mn, ops))
+    w = disasm(objdump, elf, sym, WAIT)
+    wc = calls(w, WAIT)
+    print("wait_idle calls %s" % sorted(wc))
+    if not wc & {FORCE, REC} or not wc <= {FORCE, REC}:
+        fail("TwoWire::wait_idle() calls %s: expected only the (patched) force_clock()" % sorted(wc))
+    if any(off in (4, 0x84, 0x88) for _, _, _, off in stores(w)):
+        fail("TwoWire::wait_idle() stores at a GPIO GDIR/DR_SET/DR_CLEAR offset: %s" % stores(w))
+    if FORCE in wc or (FORCE in sym and sym[FORCE][1]):
+        f = disasm(objdump, elf, sym, FORCE)
+        fc, fs = calls(f, FORCE), stores(f)
+        print("force_clock calls %s, non-stack stores %s" % (sorted(fc), fs))
+        if fc != {REC} or fs:
+            fail("linked TwoWire::force_clock() is not the patched forwarder (PJRC's own GPIO "
+                 "recovery would do unmasked GDIR read/modify/writes on the motor pins' port)")
+    else:
+        print("force_clock() is inlined into wait_idle(), which calls %s directly" % REC)
     r = disasm(objdump, elf, sym, REC)
     rc, rs = calls(r, REC), stores(r)
     print("%s calls %s" % (REC, sorted(rc)))
