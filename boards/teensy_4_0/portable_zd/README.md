@@ -78,7 +78,7 @@ counters are since boot and lose unit precision above 2^24. Use deltas, not abso
 | 21 | short or failed `I2Cdev::readBytes` (wrapped reads only) |
 | 22 | prepared cycles without an IMU sample (any reason, incl. backoff) |
 | 23 | longest `imu.getData()` call, µs (normally nonzero) |
-| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop stalled) |
+| 24 / 40 | cutoff causes that latched / causes seen while already latched (bit 0 command, 1 host, 2 control tick, 3 link, 4 setup, 5 trace, 6 PIT gap, 7 clock, 8 sketch loop silent ≥ 100 ms) |
 | 25 | fault kill installed on every fatal vector at boot (1) |
 | 26 / 27 | transport writes / reads cut by the 20 ms frame deadline (**counts, not timings**) |
 | 28 | short I2C reads during the last gyro calibration attempt |
@@ -111,10 +111,13 @@ while no agent has been seen: `E L(14/15) edgesA … edgesB … levelAB … raw 
 The 50 Hz control tick runs in its own interrupt (`IRQ_SOFTWARE`, priority 160), paced by
 the 1 ms safety PIT (priority 64) on the free-running GPT1 clock. USB, XRCE, Wire and
 telemetry run in the sketch loop and **cannot delay it**; every board entry point the sketch
-calls masks only the control IRQ while it touches controller state. A sketch loop stalled
-for more than 250 ms while outputs are enabled disarms the drive (cause bit 8); the 500 ms
-command and 2 s host watchdogs and the 21 ms control-tick cutoff are unchanged. Measured
-maxima: indices 41–44.
+calls masks only the control IRQ while it touches controller state. After the first
+deliberate enable, the 1 ms safety PIT checks the last sketch-loop pass on every callback:
+**100 ms without a pass latches neutral** (cause bit 8, fix3.2) at the first serviced
+callback at or after the deadline; a late pass cannot clear it, only a deliberate re-enable.
+Any foreground wait of 100 ms or more while enabled (Wire timeout path, USB write wait,
+IMU restart) therefore trips by design. The command and 2 s host watchdogs and the 21 ms
+control-tick cutoff are separate. Measured maxima: indices 41–44.
 
 ### Boot and reset state
 

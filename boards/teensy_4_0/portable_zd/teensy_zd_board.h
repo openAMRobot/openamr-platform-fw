@@ -28,6 +28,8 @@ typedef struct {
     volatile uint32_t fg_alive_us; /* low 32 bits of board time at the last loop pass */
     volatile uint8_t fg_seen;
     uint32_t fg_max_gap_us;        /* longest interval between two loop passes */
+    volatile uint32_t safety_fg_us; /* low 32 bits of board time at the last loop pass (PIT deadline) */
+    volatile uint8_t safety_fg_armed; /* foreground deadline checked by the PIT (first enable on) */
     uint32_t publish_errors;
     uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
@@ -106,8 +108,9 @@ void teensy_zd_board_tick(void);
 /* Nesting depth of the control-IRQ mask held by board entry points (0 when
  * no entry point is active). */
 uint32_t teensy_zd_ctl_lock_depth(void);
-/* Called once per sketch loop pass. If armed and the loop stalls longer than
- * 250 ms, the control tick disables (cause bit 8). */
+/* Called once per sketch loop pass. After the first deliberate enable, the
+ * 1 ms safety PIT latches neutral (cause bit 8) when no pass was seen for
+ * 100 ms; a later pass cannot clear it. */
 void teensy_zd_foreground_alive(void);
 
 bool teensy_zd_cmd_vel(const double twist[6]);
