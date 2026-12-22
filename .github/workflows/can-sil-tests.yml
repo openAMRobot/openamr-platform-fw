@@ -1,0 +1,58 @@
+name: CAN SIL tests
+
+# The CTL-017 and ZLAC8015D emulator tests in tools/can_sil on a vcan interface. Runs on pull
+# requests, on pushes (so a fork shows a run on its own branch too) and by hand. If vcan cannot be
+# loaded the job FAILS with a BLOCKED line: a skipped bus test is not a pass.
+
+on:
+  pull_request:
+    paths:
+      - "tools/can_sil/**"
+      - ".github/workflows/can-sil-tests.yml"
+  push:
+    paths:
+      - "tools/can_sil/**"
+      - ".github/workflows/can-sil-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  can-sil:
+    name: can_sil emulator tests on vcan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install python-can==4.6.1 pytest==9.1.1
+
+      - name: Load vcan and bring up vcan0 (BLOCKED if unavailable)
+        run: |
+          if ! sudo modprobe vcan 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          fi
+          if ! sudo modprobe vcan || ! sudo modprobe can_raw; then
+            echo "BLOCKED: the vcan or can_raw kernel module is not available on this runner ($(uname -r))"
+            echo "::error::BLOCKED: vcan unavailable. No CAN SIL test ran. This is not a pass."
+            exit 1
+          fi
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set up vcan0
+          ip -br link show type vcan
+
+      - name: Emulator tests on vcan0
+        working-directory: tools/can_sil
+        env:
+          CAN_SIL_IFACE: vcan0
+        run: >-
+          python -m pytest -v -rs -p no:cacheprovider
+          tests/test_ctl017.py tests/test_ctl017_od.py tests/test_ctl017_od_drift.py
+          tests/test_zlac8015d.py
