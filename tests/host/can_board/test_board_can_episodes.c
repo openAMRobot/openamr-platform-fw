@@ -198,14 +198,19 @@ static void first_episode_escalation(void)
     pass();
 }
 
-/* The audit's probe: five routine frames and the first escalation fill the FIFO, nothing completes; the drive shows switch on disabled; a fresh enable; Y32 opens again. */
+/* The audit's probe: five routine frames and the first escalation fill the FIFO, nothing completes; the drive shows switch on disabled; a fresh enable; Y32 opens again. The adopted disable
+ * keeps its own acceptance time (finding F2, 22 Dec follow-up check). */
 static void test_a_new_episode_finds_room_for_its_disable_with_the_old_stop_frames_still_queued(void)
 {
+    uint64_t accepted_us;
+
     start_supervisor_enabled();
     fill_with_routine_frames();
     first_episode_escalation();
     CHECK(sup.state == OAMR_MOTION_DISABLING && sup.disable_request != 0u);
     CHECK(refused_full() == 0u);
+    accepted_us = sup.disable_cw_us;
+    CHECK(accepted_us != 0u);
     fake_vt += 20u * MS;
     statusword_arrives(0x0050u); /* the drive reports switch on disabled although nothing has gone out */
     pass();
@@ -223,6 +228,7 @@ static void test_a_new_episode_finds_room_for_its_disable_with_the_old_stop_fram
     CHECK(sup.state == OAMR_MOTION_DISABLING);
     CHECK(refused_full() == 0u); /* a stop frame was refused FULL */
     CHECK(!sup.disable_pending && sup.disable_request != 0u);
+    CHECK(sup.disable_cw_us == accepted_us && sup.stop_cw_us == accepted_us && sup.first_frame_us == accepted_us);
 }
 
 static void test_a_new_episode_finds_room_for_its_quick_stop_with_the_old_stop_frames_still_queued(void)
@@ -283,6 +289,72 @@ static void drive_follows_the_wire(void)
             statusword_arrives(drive_state);
         }
     }
+}
+
+static unsigned wire_controlwords(uint16_t *cw, unsigned max)
+{
+    unsigned i;
+    unsigned n = 0u;
+
+    for (i = 0u; i < fake_wire_count(FAKE_FDCAN1) && n < max; ++i) {
+        const uint8_t *d = fake_wire_data(FAKE_FDCAN1, i);
+
+        if (fake_wire_id(FAKE_FDCAN1, i) == 0x600u + OAMR_ZLAC_NODE_ID && d[0] == 0x2Bu && d[1] == 0x40u && d[2] == 0x60u) {
+            cw[n++] = (uint16_t)((uint16_t)d[4] | ((uint16_t)d[5] << 8));
+        }
+    }
+    return n;
+}
+
+/* The 22 Dec follow-up check, "room in the FIFO": the same sequence without the routine frames, so that the shutdown of the fresh enable fits behind the queued disable. No command of the enable
+ * sequence reaches the bus after the stop of the new episode: the drive ends switch on disabled. */
+static void test_no_enable_command_drains_after_the_stop_of_the_new_episode(void)
+{
+    uint16_t cw[16];
+    unsigned n;
+    unsigned i;
+    uint32_t cancels;
+
+    start_supervisor_enabled();
+    drive_state = 0x0037u;
+    wire_seen = 0u;
+    first_episode_escalation();
+    CHECK(sup.state == OAMR_MOTION_DISABLING && sup.disable_request != 0u);
+    fake_vt += 20u * MS;
+    statusword_arrives(0x0050u);
+    pass();
+    CHECK(sup.state == OAMR_MOTION_DISABLED);
+    in.y32 = OAMR_Y32_STATE_CLOSED;
+    shown_sw = 0x0050u;
+    in.enable_edge = true;
+    fake_vt += 20u * MS;
+    pass();
+    in.enable_edge = false;
+    CHECK(sup.state == OAMR_MOTION_ENABLING && sup.last_cw == 0x0006u); /* the shutdown is queued behind the old disable */
+    cancels = board_can_tx_record[BOARD_CAN_TX_REC_CANCEL_REQUESTS];
+    in.y32 = OAMR_Y32_STATE_OPEN;
+    fake_vt += 20u * MS;
+    pass();
+    CHECK(sup.state == OAMR_MOTION_DISABLING && !sup.disable_pending);
+    CHECK(board_can_tx_record[BOARD_CAN_TX_REC_CANCEL_REQUESTS] == cancels + 1u); /* the shutdown */
+    CHECK(refused_full() == 0u);
+    for (i = 0u; i < 20u; ++i) { /* the bus works again */
+        while (fake_bus_start(FAKE_FDCAN1)) {
+            fake_bus_finish(FAKE_FDCAN1);
+        }
+        drive_follows_the_wire();
+        fake_vt += 5u * MS;
+        pass();
+    }
+    n = wire_controlwords(cw, 16u);
+    CHECK(n == 3u);
+    CHECK(n >= 3u && cw[0] == 0x0002u && cw[1] == 0x0000u && cw[2] == 0x0000u);
+    for (i = 0u; i < n; ++i) {
+        CHECK(cw[i] != 0x0006u);
+    }
+    CHECK(drive_state == 0x0050u);
+    CHECK(sup.state == OAMR_MOTION_DISABLED);
+    CHECK(sup.disable_tx_us >= sup.disable_cw_us && sup.disable_cw_us >= sup.stop_us);
 }
 
 static void run_random_episodes(uint32_t seed, unsigned steps, unsigned *episodes, unsigned *quick_stops, unsigned *enabled_passes)
@@ -386,6 +458,7 @@ int main(void)
 {
     RUN(test_a_new_episode_finds_room_for_its_disable_with_the_old_stop_frames_still_queued);
     RUN(test_a_new_episode_finds_room_for_its_quick_stop_with_the_old_stop_frames_still_queued);
+    RUN(test_no_enable_command_drains_after_the_stop_of_the_new_episode);
     RUN(test_random_episode_changes_escalations_and_retries_never_refuse_a_stop_frame);
     return TEST_END();
 }
