@@ -7,7 +7,8 @@ own licence header and a statement of the OpenAMRobot changes.
 
 The two `linorobot2` sections below are taken from the same file on the Option B branches
 (PR #87, blob `15d4e57`). The PJRC Wire section was added for the Teensy portable image
-(fix3.4, 21 Dec 2026).
+(fix3.4, 21 Dec 2026), the PJRC Encoder section and the portable sketch entry with the
+port to PR #95 (22 Dec 2026).
 
 ## linorobot2_hardware_stm32
 
@@ -43,6 +44,10 @@ The two `linorobot2` sections below are taken from the same file on the Option B
   `firmware/drive/zd_pwm_encoder/src/zd_wheel_ctrl.c` (PID with back-calculation
   anti-windup, velocity feedforward, small-window velocity estimator, dither, encoder
   ripple table, from the overlay's `lib/pid/pid.cpp` and `src/firmware.ino`).
+- `boards/teensy_4_0/portable_zd/firmware.ino`: derived from the linorobot2 `firmware.ino`
+  (Copyright (c) 2021 Juan Miguel Jimeno, Apache-2.0 header kept). Substantially modified by
+  OpenAMRobot in 2026 to use the portable C drive controller and the Teensy board adapter
+  (`teensy_zd_board.cpp`), as stated in its header. Compiled into the Teensy portable image.
 
 ## PJRC Wire library (Teensy 4, `WireIMXRT`)
 
@@ -53,8 +58,7 @@ The two `linorobot2` sections below are taken from the same file on the Option B
   are in the file headers).
 - Not stored in this repository. `boards/teensy_4_0/portable_zd/build.sh` copies the
   framework's Wire library unchanged into the build tree; `patch_wire_recovery.py` then
-  modifies one file, `WireIMXRT.cpp`, which is compiled into the Teensy portable images
-  (base, A, B, F).
+  modifies one file, `WireIMXRT.cpp`, which is compiled into the Teensy portable image.
 - Copyright (c) 2014-2017, Paul Stoffregen, paul@pjrc.com. `WireIMXRT.cpp` has no licence
   banner of its own; its terms are those of the companion `WireIMXRT.h`, reproduced here
   verbatim:
@@ -99,3 +103,44 @@ The two `linorobot2` sections below are taken from the same file on the Option B
 - Distribution: a Teensy portable HEX or ELF contains this modified PJRC code. Distribute
   it together with this notice (it can accompany an existing HEX without changing its
   hash).
+
+## PJRC Encoder library
+
+- Upstream: PJRC Encoder library, http://www.pjrc.com/teensy/td_libs_Encoder.html, as
+  vendored in linorobot2_hardware `firmware/lib/encoder/encoder.h` (see `NOTICE.md`).
+- File: `boards/teensy_4_0/linorobot2_overlay/lib/encoder/encoder.h`. Both Teensy builds
+  copy it into the build tree (`firmware-teensy-gate-a.yml` for the deployed overlay,
+  `boards/teensy_4_0/portable_zd/build.sh` for the portable image), so both images contain
+  its code.
+- Copyright (c) 2011,2013 PJRC.COM, LLC - Paul Stoffregen <paul@pjrc.com>. MIT terms,
+  reproduced here verbatim from the file header:
+
+  ```text
+  Encoder Library, for measuring quadrature encoded signals
+  http://www.pjrc.com/teensy/td_libs_Encoder.html
+  Copyright (c) 2011,2013 PJRC.COM, LLC - Paul Stoffregen <paul@pjrc.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+  ```
+
+- **Modification by OpenAMRobot (2026):** `getRPM()` uses the period method for low-speed
+  resolution (the window closes only on a new edge; 150 ms without an edge reads as 0 rpm),
+  as stated in the file header. The portable image reads only the count (`read()`).
+- Distribution: a Teensy HEX or ELF contains this code. Distribute it together with this
+  notice.
