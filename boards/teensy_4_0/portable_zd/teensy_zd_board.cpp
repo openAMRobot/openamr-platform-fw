@@ -806,8 +806,17 @@ __attribute__((noinline, used)) void oamr_wire_gdir_output(uint8_t pin)
 void teensy_zd_wire_restarted(void)
 {
     CtlLock lock;
+    uint8_t w;
     noInterrupts();
-    if (safety_latched() || !teensy_zd.app.backend.out.enabled) neutral_raw();
+    if (safety_latched() || !teensy_zd.app.backend.out.enabled) {
+        neutral_raw();
+    } else {
+        /* fix3.4: enabled, a wheel the board last left neutral is put back at
+         * its safe level; a wheel being driven is not touched. */
+        for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+            if (wheel_running[w] == (uint8_t)OAMR_ZD_DIR_NONE) wheel_to_safe(w);
+        }
+    }
     interrupts();
 }
 
