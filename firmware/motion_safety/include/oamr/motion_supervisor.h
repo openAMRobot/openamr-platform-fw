@@ -231,7 +231,9 @@ typedef struct {
     uint32_t first_request;       /* the identity of the request of the first stop controlword of the episode (the one stop_cw_us belongs to), 0 = none */
     uint32_t disable_milestone_request; /* the request that disable_cw_us and disable_tx_us belong to (set where disable_cw_us is set); first_request is the same for stop_cw_us and stop_tx_us. A pair of the record is the enqueue and the transmission of ONE request */
     uint32_t qs_request;          /* the identity of the last quick-stop controlword that the controller accepted, in any episode (kept across episodes: a queued one is not queued again) */
+    uint64_t qs_request_us;       /* its acceptance: the enqueue of the record when a later episode adopts it (then earlier than that episode's stop_us) */
     uint32_t disable_request;     /* the identity of the last disable-voltage controlword that the controller accepted, in any episode */
+    uint64_t disable_request_us;
     uint32_t stop_retries_coalesced; /* retries of a stop controlword that were not queued because the previous request of it was still queued */
     uint64_t (*accept_clock)(void *ctx); /* optional, oamr_motion_set_accept_clock */
     bool first_cw_set;

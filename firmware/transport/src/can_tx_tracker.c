@@ -43,7 +43,7 @@ oamr_can_tx_class_t oamr_can_tx_classify_canopen(uint32_t id, uint8_t dlc, const
         if (cw == 0x0000u || cw == 0x0002u) {
             return OAMR_CAN_TX_CLASS_CONTROL; /* an expedited download of two bytes to 6040h:00 that is a STOP: disable voltage or quick stop */
         }
-        return OAMR_CAN_TX_CLASS_OTHER; /* the enable sequence (06h, 07h, 0Fh) and the fault reset (80h) are not stop commands: they get no stop priority */
+        return OAMR_CAN_TX_CLASS_COMMAND; /* the enable sequence (06h, 07h, 0Fh) and the fault reset (80h) are not stop commands: they get no stop priority */
     }
     return OAMR_CAN_TX_CLASS_OTHER;
 }
@@ -87,6 +87,8 @@ static void complete_element(oamr_can_tx_t *t, uint32_t i, bool occurred_flag, b
     } else if (cancelled_flag) {
         if (e->cls == OAMR_CAN_TX_CLASS_TARGET) {
             t->targets_cancelled++;
+        } else if (e->cls == OAMR_CAN_TX_CLASS_COMMAND) {
+            t->commands_cancelled++;
         }
     } else {
         t->unknown_completions++; /* neither flag: no claim is made about the bus time */
@@ -127,7 +129,7 @@ void oamr_can_tx_poll(oamr_can_tx_t *t, uint64_t now_us)
     }
 }
 
-uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
+static uint32_t cancel_pending(oamr_can_tx_t *t, oamr_can_tx_class_t cls, uint64_t now_us)
 {
     uint32_t mask = 0u;
     uint32_t pending;
@@ -137,7 +139,7 @@ uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
     if (t == NULL) {
         return 0u;
     }
-    oamr_can_tx_poll(t, now_us); /* what has finished is not a target to cancel */
+    oamr_can_tx_poll(t, now_us); /* what has finished is not a frame to cancel */
     if (t->tracked == 0u) {
         return 0u;
     }
@@ -145,7 +147,7 @@ uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
     for (i = 0u; i < OAMR_CAN_TX_MAX_ELEMENTS; ++i) {
         const uint32_t bit = UINT32_C(1) << i;
 
-        if ((t->tracked & bit) != 0u && (pending & bit) != 0u && t->element[i].cls == OAMR_CAN_TX_CLASS_TARGET && !t->element[i].cancel_requested) {
+        if ((t->tracked & bit) != 0u && (pending & bit) != 0u && t->element[i].cls == cls && !t->element[i].cancel_requested) {
             mask |= bit;
             t->element[i].cancel_requested = true;
             n++;
@@ -156,6 +158,11 @@ uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
         t->cancel_requests += n;
     }
     return n;
+}
+
+uint32_t oamr_can_tx_cancel_targets(oamr_can_tx_t *t, uint64_t now_us)
+{
+    return cancel_pending(t, OAMR_CAN_TX_CLASS_TARGET, now_us);
 }
 
 oamr_can_tx_result_t oamr_can_tx_send(oamr_can_tx_t *t, const void *frame, uint32_t id, oamr_can_tx_class_t cls, uint64_t now_us)
@@ -195,7 +202,7 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
     if (seq != NULL) {
         *seq = 0u;
     }
-    if (t == NULL || frame == NULL || cls == OAMR_CAN_TX_CLASS_NONE || (unsigned)cls > (unsigned)OAMR_CAN_TX_CLASS_STOP_ZERO) {
+    if (t == NULL || frame == NULL || cls == OAMR_CAN_TX_CLASS_NONE || (unsigned)cls > (unsigned)OAMR_CAN_TX_CLASS_COMMAND) {
         if (t != NULL) {
             t->errors++;
         }
@@ -203,8 +210,13 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
     }
     oamr_can_tx_poll(t, now_us);
     if (is_stop_class(cls) || cls == OAMR_CAN_TX_CLASS_ZERO) {
-        if (oamr_can_tx_cancel_targets(t, now_us) != 0u) { /* the targets that are still queued are obsolete the moment a stop, or a zero, is queued behind them */
-            oamr_can_tx_poll(t, now_us);                   /* account the cancelled elements before their buffer indexes are reused */
+        uint32_t n = oamr_can_tx_cancel_targets(t, now_us); /* the targets that are still queued are obsolete the moment a stop, or a zero, is queued behind them */
+
+        if (cls == OAMR_CAN_TX_CLASS_CONTROL) {
+            n += cancel_pending(t, OAMR_CAN_TX_CLASS_COMMAND, now_us); /* and so is every queued command: none may drain after the stop controlword (22 Dec follow-up check, F2) */
+        }
+        if (n != 0u) {
+            oamr_can_tx_poll(t, now_us); /* account the cancelled elements before their buffer indexes are reused */
         }
     }
     if (cls == OAMR_CAN_TX_CLASS_ZERO || cls == OAMR_CAN_TX_CLASS_STOP_ZERO) {
@@ -221,7 +233,7 @@ oamr_can_tx_result_t oamr_can_tx_send_ex(oamr_can_tx_t *t, const void *frame, ui
     free_level = t->hw.free_level(t->ctx);
     if (cls == OAMR_CAN_TX_CLASS_TARGET) {
         need = t->reserve_target + 1u;
-    } else if (cls == OAMR_CAN_TX_CLASS_OTHER || cls == OAMR_CAN_TX_CLASS_ZERO) {
+    } else if (cls == OAMR_CAN_TX_CLASS_OTHER || cls == OAMR_CAN_TX_CLASS_COMMAND || cls == OAMR_CAN_TX_CLASS_ZERO) {
         need = t->reserve_other + 1u;
     }
     if (free_level < need) {

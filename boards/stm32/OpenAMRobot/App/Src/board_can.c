@@ -120,6 +120,8 @@ static void tx_sync_record(void)
   r[BOARD_CAN_TX_REC_SENT_STOP_ZERO] = can1_tx.sent[OAMR_CAN_TX_CLASS_STOP_ZERO];
   r[BOARD_CAN_TX_REC_COALESCED] = can1_tx.coalesced;
   r[BOARD_CAN_TX_REC_RETIRED_BEFORE_REUSE] = can1_tx.retired_before_reuse;
+  r[BOARD_CAN_TX_REC_SENT_COMMAND] = can1_tx.sent[OAMR_CAN_TX_CLASS_COMMAND];
+  r[BOARD_CAN_TX_REC_COMMANDS_CANCELLED] = can1_tx.commands_cancelled;
   r[BOARD_CAN_TX_REC_REFUSED_RESERVED] = can1_tx.refused_reserved;
   r[BOARD_CAN_TX_REC_REFUSED_FULL] = can1_tx.refused_full;
   r[BOARD_CAN_TX_REC_ERRORS] = can1_tx.errors;

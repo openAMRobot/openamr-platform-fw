@@ -534,13 +534,13 @@ static void test_only_stop_commands_get_stop_priority(void)
     f = cw_frame(0x02u);
     CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_CONTROL); /* quick stop */
     f = cw_frame(0x06u);
-    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* shutdown */
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_COMMAND); /* shutdown */
     f = cw_frame(0x07u);
-    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* switch on */
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_COMMAND); /* switch on */
     f = cw_frame(0x0Fu);
-    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* enable operation */
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_COMMAND); /* enable operation */
     f = cw_frame(0x80u);
-    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_OTHER);   /* fault reset */
+    CHECK(oamr_can_tx_classify_canopen(f.id, 8u, f.data, NODE) == OAMR_CAN_TX_CLASS_COMMAND); /* fault reset */
     setup(2u, 1u);
     CHECK(send(sdo_read(1u), 100u) == OAMR_CAN_TX_SENT);
     CHECK(send(sdo_read(2u), 105u) == OAMR_CAN_TX_SENT);
@@ -548,6 +548,27 @@ static void test_only_stop_commands_get_stop_priority(void)
     CHECK(send(cw_frame(0x0Fu), 120u) == OAMR_CAN_TX_REFUSED_RESERVED); /* the enable sequence waits for room like any other frame */
     CHECK(send(cw_frame(0x80u), 130u) == OAMR_CAN_TX_REFUSED_RESERVED);
     CHECK(send(cw_frame(0x00u), 140u) == OAMR_CAN_TX_SENT);             /* a stop does not */
+}
+
+/* 22 Dec follow-up check, F2: a command queued before a stop controlword is cancelled; it never drains after the stop. Routine frames are left alone. */
+static void test_a_stop_controlword_cancels_the_commands_queued_before_it(void)
+{
+    setup(1u, 1u);
+    CHECK(send(cw_frame(0x00u), 100u) == OAMR_CAN_TX_SENT); /* the stop of the last episode, still queued */
+    CHECK(send(cw_frame(0x06u), 110u) == OAMR_CAN_TX_SENT); /* a shutdown behind it */
+    CHECK(send(sdo_read(1u), 115u) == OAMR_CAN_TX_SENT);
+    CHECK(tx.cancel_requests == 0u);
+    CHECK(send(cw_frame(0x00u), 130u) == OAMR_CAN_TX_SENT); /* the stop of the new episode */
+    CHECK(tx.cancel_requests == 1u && tx.commands_cancelled == 1u);
+    while (bus_start()) {
+        bus_finish();
+    }
+    oamr_can_tx_poll(&tx, 5000u);
+    CHECK(hw.n_wire == 3u);
+    CHECK(hw.wire[0].id == 0x601u && hw.wire[0].data[0] == 0x2Bu && hw.wire[0].data[4] == 0x00u);
+    CHECK(hw.wire[1].id == 0x601u && hw.wire[1].data[0] == 0x40u); /* the SDO read */
+    CHECK(hw.wire[2].id == 0x601u && hw.wire[2].data[0] == 0x2Bu && hw.wire[2].data[4] == 0x00u);
+    CHECK(tx.sent[OAMR_CAN_TX_CLASS_COMMAND] == 1u && tx.cancel_lost_race == 0u);
 }
 
 static void test_a_stop_zero_is_served_only_by_a_waiting_stop_zero(void)
@@ -680,6 +701,7 @@ int main(void)
     RUN(test_routine_zeros_are_coalesced_and_never_take_the_last_element);
     RUN(test_a_stop_controlword_has_an_element_whatever_the_routine_traffic_is);
     RUN(test_only_stop_commands_get_stop_priority);
+    RUN(test_a_stop_controlword_cancels_the_commands_queued_before_it);
     RUN(test_a_stop_zero_is_served_only_by_a_waiting_stop_zero);
     RUN(test_the_completion_of_a_frame_is_accounted_when_the_controller_reuses_its_buffer);
     RUN(test_a_request_has_an_identity_and_a_later_frame_is_never_credited_to_it);

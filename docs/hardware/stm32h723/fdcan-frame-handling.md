@@ -36,10 +36,10 @@ A frame that is already on the wire cannot be recalled.
 
 **What the firmware does now** (`firmware/transport/src/can_tx_tracker.c` on the registers of FDCAN1, `App/Src/board_can.c`):
 - every frame has a **class**: TARGET (a non-zero velocity RPDO 0x300 + node), ZERO (the ROUTINE all-zero velocity RPDO of a disabled drive), STOP_ZERO (the zero RPDO that the supervisor sends as part of a stop: the caller says so,
-  the classifier cannot tell it from the routine one), CONTROL (a **stop** controlword: the SDO download of 6040h with 0x0000, disable voltage, or 0x0002, quick stop) or OTHER (SDO reads and writes, NMT, and the enable-sequence
-  and fault-reset controlwords 0x06, 0x07, 0x0F, 0x80, which are not stop commands);
+  the classifier cannot tell it from the routine one), CONTROL (a **stop** controlword: the SDO download of 6040h with 0x0000, disable voltage, or 0x0002, quick stop), COMMAND (every other controlword: the enable sequence
+  0x06, 0x07, 0x0F and the fault reset 0x80, which are not stop commands) or OTHER (SDO reads and writes, NMT);
 - **room is reserved for actual stop commands** (round 3, 19 Dec: until then every 6040h write and every zero RPDO, the routine cyclic zeros included, had stop priority, and the host test filled all four elements with zeros; round 5 changed the numbers, see section 3): a TARGET is
-  accepted only while **more than `OAMR_CAN1_TX_RESERVE_TARGET`** elements are free (at most 2 targets outstanding), an OTHER frame and a routine ZERO only while **more than `OAMR_CAN1_TX_RESERVE_OTHER`** are free; **only CONTROL and STOP_ZERO may take the elements that are left**
+  accepted only while **more than `OAMR_CAN1_TX_RESERVE_TARGET`** elements are free (at most 2 targets outstanding), an OTHER or COMMAND frame and a routine ZERO only while **more than `OAMR_CAN1_TX_RESERVE_OTHER`** are free; **only CONTROL and STOP_ZERO may take the elements that are left**
   (`oamr_drive_config.h`). A routine zero that finds a zero frame waiting is **coalesced** into it (`coalesced`, no element used, it gets that frame's identity), a STOP_ZERO only into a
   waiting STOP_ZERO, so that cyclic zeros can never fill the FIFO. A refusal is counted (`refused_reserved`, `refused_full`), never hidden;
 - every accepted request has an **identity** (a sequence number); the transmission is credited to **that request** (`oamr_can_tx_outcome`), never to a later frame of the same class, and a request whose element the controller reuses
@@ -48,6 +48,9 @@ A frame that is already on the wire cannot be recalled.
 - **cancel obsolete targets**: before a CONTROL or ZERO frame is queued, and every pass in which the supervisor has withdrawn the permit, the cancellation (`TXBCR` through `HAL_FDCAN_AbortTxRequest`) of every pending TARGET is requested.
   A cancel on an element that is not yet on the wire finishes (`targets_cancelled`); a cancel that **loses to the bus** (the frame was already in transmission) is seen as a transmission and counted (`cancel_lost_race`): that is the
   transmit-versus-cancel race, handled, not assumed away;
+- **no command drains after a stop controlword** (22 Dec follow-up check, F2): before a CONTROL frame is queued, every pending COMMAND is cancelled too (`commands_cancelled`, `sent_command`). The supervisor adopts a stop
+  controlword that is still queued from the last episode only while it is the last controlword the controller took; after a command (the shutdown of a fresh enable) the new episode queues its own stop, and the adopted
+  request keeps its own acceptance time in the record;
 - four times are kept apart for a stop: the **decision** (`stop_us`), the **request** (`first_frame_us`, `stop_cw_us`: the enqueue), the **bus** (`stop_bus_us`: the main-loop poll that saw the controller report THAT request transmitted; the resolution is one main-loop pass
   and it is a poll, not a hardware timestamp) and the **confirmation by the drive** (`confirm_us`: the receipt time of a statusword that came after the transmission and shows the state the command causes, see below). They are in `board_motion_record` (version 2, words 20/21, 22/23, 70/71, 64/65, 66/67 and the final disable at 72 to 77)
   and the transmit counters in `board_can_tx_record` (symbol; layout `board_can_tx_rec_index_t`).

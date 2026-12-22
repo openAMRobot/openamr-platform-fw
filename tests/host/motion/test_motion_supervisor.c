@@ -1163,17 +1163,6 @@ static void pass_without_status(unsigned dt_ms, bool edge) {
     oamr_motion_tick(&m, &in);
 }
 
-static unsigned queued_requests_of(uint16_t cw) {
-    unsigned id;
-    unsigned n = 0u;
-    for (id = 1u; id <= sim.next_req && id < 128u; ++id) {
-        if (sim.req_cw[id] == cw && sim.req_tx[id] == 0u && !sim.req_lost[id]) {
-            n++;
-        }
-    }
-    return n;
-}
-
 /* A milestone of the record pairs an enqueue with the transmission of THE SAME request, or says "unknown" (0): the transmission must be that of a request that was enqueued at or before the
  * enqueue of the milestone and reported at or after it, and no request that came later may be the one. */
 static bool pair_is_one_request(uint64_t cw_us, uint64_t tx_us) {
@@ -1192,8 +1181,43 @@ static bool pair_is_one_request(uint64_t cw_us, uint64_t tx_us) {
     return false;
 }
 
-/* Finding B3, across episodes: the stop controlword of an earlier episode is still queued (the bus is stuck), the new episode needs the same controlword: it is that frame, not another one behind it. */
-static void test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_queued_from_the_last_one(void) {
+static bool is_stop_cw(uint16_t cw) {
+    return cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE;
+}
+
+/* Two queued requests of the same stop controlword with no other controlword between them: the second is a duplicate. */
+static bool queued_stop_duplicate(void) {
+    uint32_t i;
+    uint32_t j;
+    for (i = 1u; i <= sim.next_req && i < 128u; ++i) {
+        if (!is_stop_cw(sim.req_cw[i]) || sim.req_tx[i] != 0u || sim.req_lost[i]) {
+            continue;
+        }
+        for (j = i + 1u; j <= sim.next_req && j < 128u && is_stop_cw(sim.req_cw[j]); ++j) {
+            if (sim.req_cw[j] == sim.req_cw[i] && sim.req_tx[j] == 0u && !sim.req_lost[j]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* The enqueue and the transmission of a milestone are those of its own request. */
+static bool milestone_is_its_request(uint32_t id, uint64_t cw_us, uint64_t tx_us) {
+    if (id == 0u || id >= 128u) {
+        return true;
+    }
+    return cw_us == sim.req_enq[id] && (tx_us == 0u || tx_us == sim.req_tx[id]);
+}
+
+/* Once the stop controlword of the episode is accepted, the last controlword that the controller took is a stop controlword: nothing that drains after it can start the drive again. */
+static bool last_command_is_a_stop(void) {
+    const bool stop_accepted = (m.state == OAMR_MOTION_DISABLING && !m.disable_pending) || (m.state == OAMR_MOTION_STOPPING && !m.qs_pending);
+    return !stop_accepted || is_stop_cw(sim.req_cw[sim.next_req]);
+}
+
+/* The stop of the last episode is still queued (the bus is stuck) and the drive shows switch on disabled: a fresh enable, Y32 opens again. */
+static uint32_t old_disable_queued_then_enabling(bool shutdown_accepted) {
     uint32_t first_request;
     setup();
     enable_to_enabled();
@@ -1207,14 +1231,40 @@ static void test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_q
     pass(5u, false);
     CHECK(m.state == OAMR_MOTION_DISABLED);
     in.y32 = OAMR_Y32_STATE_CLOSED;
-    pass(5u, true); /* a fresh enable */
+    sim.accept_cw = shutdown_accepted; /* a full FIFO refuses the shutdown */
+    pass(40u, true); /* a fresh enable */
+    sim.accept_cw = true;
     CHECK(m.state == OAMR_MOTION_ENABLING);
+    CHECK(count_cw(OAMR_CW_SHUTDOWN) == (shutdown_accepted ? 2u : 1u));
     in.y32 = OAMR_Y32_STATE_OPEN; /* the new episode */
     pass(5u, false);
     CHECK(m.state == OAMR_MOTION_DISABLING);
-    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u);   /* no second copy behind the first */
-    CHECK(queued_requests_of(OAMR_CW_DISABLE_VOLTAGE) <= 1u);
-    CHECK(m.disable_request == first_request);        /* the disable that goes out is the queued one */
+    return first_request;
+}
+
+/* Finding B3, across episodes: the stop controlword of an earlier episode is still queued and nothing was queued after it; the new episode needs the same controlword: it is that frame, not
+ * another one behind it, and the record keeps the enqueue of that frame (finding F2, 22 Dec follow-up check). */
+static void test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_queued_from_the_last_one(void) {
+    const uint32_t first_request = old_disable_queued_then_enabling(false);
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 1u); /* no second copy behind the first */
+    CHECK(!queued_stop_duplicate());
+    CHECK(m.disable_request == first_request); /* the disable that goes out is the queued one */
+    CHECK(m.disable_milestone_request == first_request && m.first_request == first_request);
+    CHECK(m.disable_cw_us == sim.req_enq[first_request] && m.stop_cw_us == sim.req_enq[first_request]);
+    CHECK(m.first_frame_us == sim.req_enq[first_request]);
+    CHECK(m.disable_cw_us < m.stop_us); /* enqueued in the last episode, before this decision */
+}
+
+/* The 22 Dec follow-up check, "room in the FIFO": the shutdown of the fresh enable was queued behind the old disable. The old disable cannot stand in for the new one: a new disable is queued
+ * behind the shutdown, and it is the last command. */
+static void test_a_stop_controlword_queued_before_a_later_command_is_not_the_new_episodes_stop(void) {
+    const uint32_t first_request = old_disable_queued_then_enabling(true);
+    CHECK(count_cw(OAMR_CW_DISABLE_VOLTAGE) == 2u);
+    CHECK(m.disable_request != first_request && m.disable_request == sim.last_req);
+    CHECK(sim.req_cw[sim.next_req] == OAMR_CW_DISABLE_VOLTAGE && sim.req_cw[sim.next_req - 1u] == OAMR_CW_SHUTDOWN);
+    CHECK(last_command_is_a_stop());
+    CHECK(milestone_is_its_request(m.disable_milestone_request, m.disable_cw_us, m.disable_tx_us));
+    CHECK(m.disable_cw_us >= m.stop_us);
 }
 
 /* Finding F2 (20 Dec): the disable milestone pairs the enqueue and the transmission of the SAME request after a retry. The audit's case: the disable was accepted without a valid prior status
@@ -1290,8 +1340,10 @@ static void test_random_episodes_keep_every_milestone_pair_one_request_and_one_q
             }
             CHECK(pair_is_one_request(m.stop_cw_us, m.stop_tx_us));
             CHECK(pair_is_one_request(m.disable_cw_us, m.disable_tx_us));
-            CHECK(queued_requests_of(OAMR_CW_QUICK_STOP) <= 1u);
-            CHECK(queued_requests_of(OAMR_CW_DISABLE_VOLTAGE) <= 1u);
+            CHECK(milestone_is_its_request(m.first_request, m.stop_cw_us, m.stop_tx_us));
+            CHECK(milestone_is_its_request(m.disable_milestone_request, m.disable_cw_us, m.disable_tx_us));
+            CHECK(!queued_stop_duplicate());
+            CHECK(last_command_is_a_stop());
             if (m.confirm_block != OAMR_CONFIRM_NONE) {
                 blocked++;
             }
@@ -1356,6 +1408,7 @@ int main(void) {
     RUN(test_the_transmission_of_a_stop_frame_is_recorded_when_the_confirmation_is_blocked);
     RUN(test_the_transmission_of_a_superseded_stop_frame_is_still_recorded);
     RUN(test_a_new_episode_does_not_queue_a_stop_controlword_that_is_still_queued_from_the_last_one);
+    RUN(test_a_stop_controlword_queued_before_a_later_command_is_not_the_new_episodes_stop);
     RUN(test_the_disable_milestone_after_a_retry_is_the_enqueue_and_the_transmission_of_one_request);
     RUN(test_random_episodes_keep_every_milestone_pair_one_request_and_one_queued_request_per_controlword);
     return TEST_END();
