@@ -760,7 +760,10 @@ void teensy_zd_board_safe_start(void)
  * patches force_clock() to call oamr_wire_force_clock(), which writes only the
  * SDA/SCL mux, DR_SET/DR_CLEAR and their own GDIR bit, the GDIR write with
  * interrupts masked, so no motor bit written by an interrupt can be lost.
- * CI checks the patched, linked code (tools/ci/check_teensy_wire_recovery.py). */
+ * CI checks the patched, linked code (tools/ci/check_teensy_wire_recovery.py).
+ * The recovery sequence below is closely adapted from PJRC's force_clock()
+ * (Wire 1.60, Copyright (c) 2014-2017 Paul Stoffregen, MIT-style terms with
+ * the PJRC funding notice): see THIRD_PARTY_NOTICES.md. */
 static bool is_motor_pin(uint8_t pin)
 {
     const oamr_safe_out_t *t = safe_outputs();
