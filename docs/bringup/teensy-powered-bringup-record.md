@@ -1,5 +1,10 @@
 # Teensy portable firmware — powered bring-up record
 
+> **Historical (15 Dec 2026, image `8006fa1`, 500 ms watchdog).** Superseded by the
+> 22 Dec 2026 port of the #100 production fixes (200 ms command watchdog, stall
+> supervisor, acknowledged enable). Results on the old image do not count for the new
+> one; a new record with the new image hash is required before any powered session.
+
 **Do not use this template as evidence before the session. Fill every result from observation.**
 Host tests and compilation do not authorise or prove powered motion.
 

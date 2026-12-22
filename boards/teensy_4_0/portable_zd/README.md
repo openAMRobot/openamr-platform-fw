@@ -22,6 +22,9 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 
 - Real outputs exist in this build, but are **disabled at boot and on every known disconnect**.
 - `/debug/enable` `true` is the deliberate operator enable request. It does not issue motion.
+  After any cutoff it is accepted only **200 ms or more after a `false`** that acknowledged
+  the latch (one attempt per acknowledgement); a repeated `true` while armed is ignored, and
+  a link loss drops an unused acknowledgement.
 - Two accepted counter observations and a live host are required before outputs can enable.
 - A **new** `/cmd_vel` after enabling is required; a command alone never arms the controller.
 - Stage 1 bench motion limits (approved by Evans, 14 Dec 2026): **0.30 m/s** linear,
@@ -32,7 +35,12 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 - The normal controller runs at 50 Hz. A 1 ms hardware PIT ISR cuts physical outputs on
   control-loop, command or host expiry even while micro-ROS blocks the main loop.
   Timer allocation failure leaves the board uninitialised and outputs disabled.
-- No fresh command for **200 ms** forces neutral/zero duty (CMD-VEL-TIMEOUT, fix3.2; was 500 ms).
+- No fresh command for **200 ms** latches neutral (CMD-VEL-TIMEOUT; was 500 ms before the
+  22 Dec port). The previous command's age is checked when its replacement arrives, so the
+  cut is at ≥ 200 ms whatever the PIT phase; recovery needs a deliberate re-enable.
+- No encoder progress for **200 ms** from the first drive of a request puts both outputs
+  neutral (stall supervisor, cause bit 9; net progress only, counts first seen after the
+  window cannot renew it).
 - More than **2 s** without host activity requires deliberate re-enable.
 - Agent reconnection, fresh commands or a recovery by themselves never resume motion.
 - FWD/REV changes pass through neutral and zero duty; no direct FWD↔REV transition.
@@ -53,6 +61,34 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 | `/debug/pwm` | `geometry_msgs/Vector3` | Signed controller PWM; z = software enabled |
 
 The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 0 remain.
+
+## Safety structure
+
+- **Timing.** Safety time is GPT1, free-running at 24 MHz. The 50 Hz control tick runs in
+  its own interrupt (`IRQ_SOFTWARE`, priority 160), paced by the 1 ms safety PIT (priority
+  64); USB, XRCE, Wire and telemetry run in the sketch loop and cannot delay it. Every
+  micro-ROS call is bounded by the next 20 ms frame.
+- **Foreground.** Once enabled, a sketch loop silent for **100 ms** latches neutral (cause
+  bit 8), whether the PIT or the resumed loop sees it first.
+- **Cutoff causes** (`safety_cutoff_mask`): 0 command, 1 host, 2 control tick, 3 link,
+  4 setup, 6 PIT gap, 7 clock, 8 sketch loop, 9 stall. A latched ISR keeps evaluating; a
+  rearm rechecks real time, host age and an overdue ISR under one mask.
+- **Faults.** Every fatal vector (faults, NMI, unattached IRQs, the thermal panic IRQ 64)
+  runs the stack-free motor kill first, then the core's crash handler. Enable is refused if
+  any slot is unwrapped.
+- **Safe levels.** Each of the six motor outputs has a compile-time safe level (LOW, HIGH or
+  HIGH-Z, `teensy_zd_safe_level.h`), used by the boot hook (`startup_middle_hook`, before
+  the USB delay), every neutral path and the fault kill. Default all LOW. ZBLD.C20 FWD/REV
+  are NPN inputs: set the levels after the wiring check, and design an inactive state on
+  each side of the interface for reset and reflash.
+- **Wire.** The build patches PJRC `WireIMXRT.cpp` (pinned SHA-256) so bus recovery cannot
+  write a motor pin; a restart reasserts the safe levels. Licence and attribution of the
+  patched PJRC file and the other third-party code in the image: `THIRD_PARTY_NOTICES.md`.
+- **IMU.** A sample is published only after a clean read, an accepted gyro calibration and
+  per-axis stale/range checks; recovery is bounded.
+
+CI (`firmware-teensy-portable-zd.yml`) builds this image and checks the linked ELF for each
+of these properties; the artifact carries HEX, ELF, notices, licences and `SHA256SUMS`.
 
 ## Build on Ubuntu 24.04
 
@@ -83,8 +119,8 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 6. Connect the agent; confirm that commands alone cannot move either wheel.
 7. Send `/debug/enable true`, then a fresh low forward command; verify left and right signs.
 8. Exercise low forward, reverse, turn and zero command; log targets, measured RPM and PWM.
-9. Stop command traffic for 200 ms and confirm neutral; stop the agent and confirm immediate
-   disable. Reconnect and verify no resume without another deliberate enable.
+9. Stop command traffic for 200 ms and confirm a latched neutral; stop the agent and confirm
+   immediate disable. Reconnect and verify no resume without `false`, 200 ms, `true`.
 10. Only after a signed no-load pass, proceed to loaded bench and then on-robot low-speed
     driving, recording each physical fault, correction and rerun.
 
