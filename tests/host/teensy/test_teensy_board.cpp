@@ -1332,6 +1332,21 @@ static void first_enable_keeps_a_concurrent_cutoff(void)
     setup(); teensy_zd_host_link(true);
     CHECK(enable_then_drive()); /* without a cutoff the first enable works */
 }
+/* fix3.5 item 3: an acknowledgement belongs to one agent session. */
+static void unused_acknowledgement_does_not_survive_a_disconnect(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd_set_enabled(false);
+    teensy_zd_host_link(false);
+    for (int i = 0; i < 10; ++i) tick();
+    teensy_zd_host_link(true);
+    for (int i = 0; i < 10; ++i) tick();
+    CHECK(!enable_then_drive()); CHECK(all_neutral());
+    CHECK(teensy_zd.safety_isr_latched != 0u || teensy_zd.safety_main_latched != 0u);
+    /* A false after the reconnect is a fresh acknowledgement. */
+    acknowledge();
+    CHECK(enable_then_drive());
+}
 /* ---- fix3.4 item 4 (Astra fix3.3 section 2): an enabled idle wheel ---- */
 static void scramble_wheel(unsigned w)
 {
@@ -1449,6 +1464,7 @@ int main(void)
     RUN(queued_enable_after_pit_first_expiry_is_refused);
     RUN(acknowledged_enable_boundary_and_recovery);
     RUN(first_enable_keeps_a_concurrent_cutoff);
+    RUN(unused_acknowledgement_does_not_survive_a_disconnect);
     RUN(wire_recovery_reasserts_an_enabled_idle_wheel);
     return TEST_END();
 #endif

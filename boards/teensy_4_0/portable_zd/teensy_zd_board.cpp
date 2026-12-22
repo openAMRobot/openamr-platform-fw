@@ -1233,6 +1233,7 @@ void teensy_zd_host_link(bool up)
     safety_reconcile(now_us);
     if (!up) {
         safety_disable(now_us, CUTOFF_LINK);
+        teensy_zd.enable_ack_valid = 0u; /* fix3.5 item 3: not carried into the next session */
         return;
     }
     oamr_zd_output_provider_host_link(&teensy_zd.provider, true, now_us);

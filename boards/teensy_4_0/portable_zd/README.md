@@ -36,7 +36,8 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 - More than **2 s** without host activity requires deliberate re-enable.
 - **Re-enable after any cutoff (fix3.4):** `/debug/enable false`, wait **≥ 200 ms**, then
   `/debug/enable true` and a fresh `/cmd_vel`. A `true` without such a `false` (for example
-  one queued before the trip) is refused, and each `false` allows one attempt. A `true`
+  one queued before the trip) is refused, and each `false` allows one attempt. A `false`
+  sent before an agent disconnect does not count after the reconnect (fix3.5). A `true`
   while already enabled is ignored: it does not restart any deadline.
 - **No-feedback supervisor (fix3.4):** from the first non-zero output of a motion request,
   each wheel must show **2 counts** of progress in the commanded direction within
