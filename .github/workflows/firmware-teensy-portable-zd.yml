@@ -255,6 +255,7 @@ jobs:
           { echo "commit $GITHUB_SHA"; pio --version; pio pkg list -d "$RUNNER_TEMP/build/linorobot2_hardware/firmware" || true; "$size" out/firmware.elf; } \
             | tee out/info.txt
           sha256sum out/firmware.hex | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 tools/ci/artifact_manifest.py out | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
