@@ -14,7 +14,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_SUFFIXES = {".c", ".h"}
+SOURCE_SUFFIXES = {".c", ".h", ".cpp"}
 WARNING_RE = re.compile(r"(?:^|[\s:])warning(?:\s+[A-Za-z]+\d+)?\s*:", re.IGNORECASE)
 CTEST_RESULT_RE = re.compile(r"^\d+% tests passed,.*$", re.MULTILINE)
 PROTECTED_SOURCE_DIRS = tuple(
@@ -58,7 +58,7 @@ def is_portable_firmware_source(path: Path) -> bool:
 
 
 def static_sources() -> list[Path]:
-    """Collect host-test and portable firmware C sources and headers."""
+    """Collect host-test and portable firmware C/C++ sources and headers."""
     sources: list[Path] = []
     host_root = ROOT / "tests" / "host"
     if host_root.is_dir():
@@ -165,6 +165,13 @@ def append_summary(heading: str, results: list[tuple[str, bool, str]]) -> None:
             summary.write("\n".join(lines) + "\n")
 
 
+def is_cpp_source(path: Path) -> bool:
+    """A .cpp file, or a header that lives next to one (Arduino/Teensy host stubs)."""
+    if path.suffix == ".cpp":
+        return True
+    return path.suffix == ".h" and any(path.parent.glob("*.cpp"))
+
+
 def run_static_analysis() -> int:
     cppcheck = require_tool("cppcheck")
     sources = static_sources()
@@ -173,18 +180,28 @@ def run_static_analysis() -> int:
         append_summary("Static analysis", [("cppcheck", True, detail)])
         return 0
 
-    command = [
-        cppcheck,
-        "--enable=warning,performance,portability",
-        "--error-exitcode=1",
-        "--std=c11",
-        *(str(path) for path in sources),
-    ]
-    return_code, _ = run_command(command)
-    passed = return_code == 0
-    detail = f"{len(sources)} files checked; cppcheck exited {return_code}"
-    append_summary("Static analysis", [("cppcheck", passed, detail)])
-    return 0 if passed else 1
+    cpp_sources = [path for path in sources if is_cpp_source(path)]
+    c_sources = [path for path in sources if not is_cpp_source(path)]
+    results: list[tuple[str, bool, str]] = []
+    for label, language, std, group in (
+        ("cppcheck C", "c", "c11", c_sources),
+        ("cppcheck C++", "c++", "c++17", cpp_sources),
+    ):
+        if not group:
+            continue
+        command = [
+            cppcheck,
+            "--enable=warning,performance,portability",
+            "--error-exitcode=1",
+            f"--language={language}",
+            f"--std={std}",
+            *(str(path) for path in group),
+        ]
+        return_code, _ = run_command(command)
+        detail = f"{len(group)} files checked; cppcheck exited {return_code}"
+        results.append((label, return_code == 0, detail))
+    append_summary("Static analysis", results)
+    return 0 if all(passed for _, passed, _ in results) else 1
 
 
 def ctest_detail(output: str, return_code: int) -> str:
