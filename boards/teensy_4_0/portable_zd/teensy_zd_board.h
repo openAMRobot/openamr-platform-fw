@@ -15,6 +15,11 @@ typedef struct {
     oamr_zd_output_provider_t provider;
     uint32_t boot_disabled;
     uint32_t fault_vectors_ok; /* every fatal vector carries the motor kill (T1) */
+    /* Control tick in its own IRQ (T3): pacing and foreground liveness. */
+    volatile uint8_t ctl_running;
+    volatile uint64_t ctl_req_us;
+    volatile uint32_t fg_alive_us; /* low 32 bits of board time at the last loop pass */
+    volatile uint8_t fg_seen;
     uint32_t publish_errors;
     uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
@@ -43,6 +48,10 @@ extern teensy_zd_board_t teensy_zd;
 /* Every I2Cdev::readBytes of the image (linked wrapper, T7). */
 extern oamr_i2c_stats_t teensy_zd_i2c;
 
+/* Called from the core's startup_middle_hook (before the USB delay and the
+ * C++ constructors): the six motor pins become GPIO outputs driven LOW. */
+void teensy_zd_board_early_neutral(void);
+
 /* First call in setup(), before any other initialisation: configures the
  * six motor pins inactive and installs the fault-context motor kill. Also
  * called by teensy_zd_board_setup(); repeating it is harmless. */
@@ -52,9 +61,17 @@ void teensy_zd_board_safe_start(void);
  * Constructs the real PWM/GPIO adapter and confirms both wheels disabled. */
 void teensy_zd_board_setup(void);
 
-/* Normal 50 Hz control call from the main loop. An independent 1 ms PIT ISR
- * cuts physical outputs if this loop, a command or the host misses its deadline. */
+/* The 50 Hz control tick. On the target it runs only in the control IRQ
+ * (IRQ_SOFTWARE, paced by the safety PIT); the sketch must not call it. Host
+ * tests call it directly in place of that IRQ. The 1 ms PIT cuts physical
+ * outputs if this tick, a command or the host misses its deadline. */
 void teensy_zd_board_tick(void);
+/* Nesting depth of the control-IRQ mask held by board entry points (0 when
+ * no entry point is active). */
+uint32_t teensy_zd_ctl_lock_depth(void);
+/* Called once per sketch loop pass. If armed and the loop stalls longer than
+ * 250 ms, the control tick disables (cause bit 8). */
+void teensy_zd_foreground_alive(void);
 
 bool teensy_zd_cmd_vel(const double twist[6]);
 void teensy_zd_tune(const double twist[6]);

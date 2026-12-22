@@ -75,7 +75,22 @@ static geometry_msgs__msg__Vector3 debug_pwm_msg;
 static std_msgs__msg__Float32MultiArray enc_cal_msg;
 static std_msgs__msg__Bool enable_msg;
 static float enc_cal_recv[2 * OAMR_ZD_CAL_BINS];
-static IMU imu;
+/* The pinned driver's calibrateGyro() adds onto the previous offset; this
+ * subclass restarts it from zero for each attempt and exposes the result. */
+class OamrImu : public IMU {
+public:
+    void recalibrate(double bias[3])
+    {
+        gyro_cal_.x = 0.0;
+        gyro_cal_.y = 0.0;
+        gyro_cal_.z = 0.0;
+        calibrateGyro();
+        bias[0] = gyro_cal_.x;
+        bias[1] = gyro_cal_.y;
+        bias[2] = gyro_cal_.z;
+    }
+};
+static OamrImu imu;
 static MAG mag;
 static uint32_t next_control_us;
 static bool publish_due;
@@ -84,7 +99,7 @@ static uint32_t entities_ready;
 static oamr_tlm_queue_t tlm;
 static uint32_t last_ping_ms;
 static uint32_t ping_misses;
-static uint32_t imu_backoff_until_ms;
+static oamr_imu_backoff_t imu_backoff;
 static oamr_imu_health_t imu_health;
 static oamr_io_bound_t io_bound;
 
@@ -267,25 +282,26 @@ static void prepareTelemetry(void)
     struct timespec odom_stamp;
     bool odom_fresh;
     bool imu_ok = false;
-    oamr_zd_app_debug(&teensy_zd.app, &debug);
+    teensy_zd_debug(&debug);
     odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
     odom_stamp = sampleTime(odom_age_us);
 
     /* T7: publish an IMU sample only if every I2C read behind it returned
-     * its full length. T3: one read slower than its budget (Wire timeouts
-     * are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
-    if ((int32_t)(millis() - imu_backoff_until_ms) >= 0) {
+     * its full length. T3: the read runs in the foreground, which can no
+     * longer delay the control tick; one read slower than 2 ms (Wire
+     * timeouts are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
+    if (!oamr_imu_backoff_blocks(&imu_backoff, millis())) {
         const uint32_t mark = oamr_i2c_mark(&teensy_zd_i2c);
         const uint32_t t0 = micros();
         bool read_ok;
         imu_msg = imu.getData();
         read_ok = oamr_i2c_clean_since(&teensy_zd_i2c, mark);
         if (micros() - t0 > OAMR_COST_SENSOR_READ_US) {
-            imu_backoff_until_ms = millis() + 1000u;
+            oamr_imu_backoff_start(&imu_backoff, millis());
             read_ok = false;
         }
         {
-            /* Item 7: a frozen sensor (identical words) is withheld too. */
+            /* Item 7: per-axis stale, range, warm-up and calibration checks. */
             const double v[6] = {
                 imu_msg.angular_velocity.x, imu_msg.angular_velocity.y,
                 imu_msg.angular_velocity.z, imu_msg.linear_acceleration.x,
@@ -294,6 +310,8 @@ static void prepareTelemetry(void)
             imu_ok = oamr_imu_health_sample(&imu_health, v, read_ok);
         }
     }
+    /* REP 145: this message carries no orientation estimate. */
+    imu_msg.orientation_covariance[0] = -1.0;
     if (oamr_imu_recovery_due(&imu_health, millis()) &&
         oamr_budget_allows(micros(), next_control_us, OAMR_COST_IMU_RECOVERY_US)) {
         /* Bounded recovery: bus and sensor restart, calibration kept. */
@@ -479,15 +497,30 @@ void setup(void)
 #endif
     initWifis();
     initOta();
-    if (!imu.init()) {
+    /* Sensor start without the driver's own (accumulating) calibration, then
+     * up to three pairs of clean 40-sample calibrations: accepted only with no
+     * short I2C read, |bias| <= 0.15 rad/s and both results within 0.01 rad/s
+     * (teensy_zd_imu_health.h). Otherwise no IMU sample is ever published. */
+    const bool imu_up = imu.startSensor();
+    bool cal_ok = false;
+    for (uint32_t attempt = 0; imu_up && !cal_ok && attempt < 3u; ++attempt) {
+        double b1[3];
+        double b2[3];
+        const uint32_t cal_mark = oamr_i2c_mark(&teensy_zd_i2c);
+        imu.recalibrate(b1);
+        imu.recalibrate(b2);
+        cal_ok = oamr_imu_cal_accept(b1, b2, teensy_zd_i2c.short_reads - cal_mark);
+    }
+    oamr_imu_health_init(&imu_health, cal_ok);
+    if (!imu_up) {
         Serial.println("IMU init failed");
         syslog(LOG_INFO, "%s IMU init failed %lu", __FUNCTION__, millis());
-        while (true) { flashLED(3); runWifis(); runOta(); teensy_zd_board_tick(); }
+        while (true) { flashLED(3); runWifis(); runOta(); }
     }
     if (!mag.init()) {
         Serial.println("MAG init failed");
         syslog(LOG_INFO, "%s MAG init failed %lu", __FUNCTION__, millis());
-        while (true) { flashLED(4); runWifis(); runOta(); teensy_zd_board_tick(); }
+        while (true) { flashLED(4); runWifis(); runOta(); }
     }
     initLidar();
 #ifdef MICRO_ROS_TRANSPORT_ARDUINO_WIFI
@@ -509,19 +542,18 @@ void setup(void)
 
 void loop(void)
 {
-    /* Always-on scheduler: motor watchdog/disable still runs when the agent is
-     * absent or an RCL operation is waiting. */
-    uint32_t now_us = micros();
-    uint32_t late_us = (uint32_t)(now_us - next_control_us);
-    if ((int32_t)late_us >= 0) {
-        if (late_us > OAMR_ZD_LAB_CONTROL_PERIOD_US) {
-            /* A delayed motor tick must not carry a stale command through a
-             * blocked transport/IMU/telemetry operation. */
-            teensy_zd_set_enabled(false);
-            ++teensy_zd.provider.refused;
+    /* The control tick runs in its own interrupt (teensy_zd_board.cpp, T3);
+     * nothing here can delay it. next_control_us is only the 20 ms frame that
+     * paces telemetry and bounds each connected pass's transport I/O. A loop
+     * stalled > 250 ms disarms the drive (cause bit 8). */
+    teensy_zd_foreground_alive();
+    {
+        static uint32_t frame_start_us;
+        const uint32_t pass_us = micros();
+        if ((uint32_t)(pass_us - frame_start_us) >= OAMR_ZD_LAB_CONTROL_PERIOD_US) {
+            frame_start_us = pass_us;
+            next_control_us = pass_us + OAMR_ZD_LAB_CONTROL_PERIOD_US;
         }
-        next_control_us = now_us + OAMR_ZD_LAB_CONTROL_PERIOD_US;
-        teensy_zd_board_tick();
     }
     if (state == AGENT_CONNECTED && (uint32_t)(millis() - last_publish_ms) >= 20u) {
         last_publish_ms = millis();
@@ -540,9 +572,10 @@ void loop(void)
         else teensy_zd_host_link(true);
         break;
     case AGENT_CONNECTED:
-        /* Each blocking step runs only if its bound ends before the next
-         * control tick; otherwise it waits for a later pass (T3). Every
-         * transport call also stops at the shared deadline. */
+        /* Each blocking step runs only if its estimate ends before the next
+         * 20 ms telemetry frame; otherwise it waits for a later pass. Every
+         * transport call also stops at the frame deadline. The control tick
+         * itself runs in its own IRQ and does not wait for any of this (T3). */
         oamr_io_bound_to_tick(&io_bound, next_control_us);
 #ifndef USE_STAY_CONNECTED
         if ((uint32_t)(millis() - last_ping_ms) > 200u &&
@@ -589,10 +622,7 @@ void loop(void)
 void rclErrorLoop(void)
 {
     teensy_zd_host_link(false);
-    while (true) {
-        teensy_zd_board_tick();
-        flashLED(2);
-    }
+    while (true) flashLED(2); /* the control IRQ keeps sampling; outputs disarmed */
 }
 
 void flashLED(int n_times)

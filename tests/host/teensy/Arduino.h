@@ -18,6 +18,10 @@ void analogWriteFrequency(uint8_t pin, uint32_t hz);
 void analogWrite(uint8_t pin, int value);
 void digitalWrite(uint8_t pin, int value);
 void pinMode(uint8_t pin, int mode);
+/* Control-tick IRQ double (T3): pends from the safety PIT, NVIC mask state. */
+extern unsigned test_ctl_pends;
+extern bool test_ctl_masked;
+extern unsigned char test_ctl_priority;
 /* RAM vector table double, as the core leaves it before setup() (T1). */
 #define OAMR_TEST_VECTORS 176u
 extern void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);

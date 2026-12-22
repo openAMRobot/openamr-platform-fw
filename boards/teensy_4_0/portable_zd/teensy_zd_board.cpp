@@ -56,7 +56,12 @@ enum {
     /* bit 5 is CUTOFF_TRACE on the debug branch (setup-trace images) */
     CUTOFF_GAP = 1u << 6,   /* a PIT expiry was not serviced (coalesced callbacks) */
     CUTOFF_CLOCK = 1u << 7, /* the free-running safety counter did not advance */
+    CUTOFF_FOREGROUND = 1u << 8, /* sketch loop (ROS, commands) stalled > 250 ms */
 };
+/* The control tick no longer waits for the foreground, so a stalled sketch
+ * loop (USB, XRCE, Wire) would otherwise keep the last command until the
+ * 500 ms command watchdog. Longer than the worst Wire timeout path (~116 ms). */
+static const uint32_t FOREGROUND_STALL_US = 250000u;
 
 /* Safety time comes from GPT1, free-running at 24 MHz from the crystal
  * (independent of CPU clock, PIT and systick; 32-bit wrap every ~179 s).
@@ -97,6 +102,64 @@ static bool hw_counter_start(void)
 extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
                                     uint32_t compare, uint32_t period, uint64_t now_us);
 extern "C" bool teensy_output_disable(void *ctx, uint64_t now_us);
+
+/* ---- Control tick interrupt (T3) ----
+ * teensy_zd_board_tick() runs in IRQ_SOFTWARE (no other user in this image;
+ * CI checks), pended by the 1 ms safety PIT every 20 ms of GPT time. Priority
+ * order, highest first: safety PIT 64 < USB/GPIO 128 < control 160 <
+ * foreground. Every board entry point the sketch calls holds CtlLock, which
+ * masks only the control IRQ in the NVIC (nest-safe; noInterrupts() is not),
+ * so the portable controller state has exactly one owner at a time. The
+ * safety PIT can still preempt anything. */
+static const uint32_t CONTROL_PERIOD_US = OAMR_ZD_LAB_CONTROL_PERIOD_US;
+static const uint8_t SAFETY_PRIORITY = 64u;
+static const uint8_t CONTROL_PRIORITY = 160u;
+#ifdef OAMR_TEENSY_HOST_TEST
+static void ctl_irq_pend(void) { ++test_ctl_pends; }
+static void ctl_irq_mask(void) { test_ctl_masked = true; }
+static void ctl_irq_unmask(void) { test_ctl_masked = false; }
+static void ctl_irq_start(void) { test_ctl_priority = CONTROL_PRIORITY; }
+#else
+static void ctl_isr(void) { teensy_zd_board_tick(); }
+static void ctl_irq_pend(void) { NVIC_SET_PENDING(IRQ_SOFTWARE); }
+static void ctl_irq_mask(void)
+{
+    NVIC_DISABLE_IRQ(IRQ_SOFTWARE);
+    asm volatile("dsb\nisb" ::: "memory");
+}
+static void ctl_irq_unmask(void) { NVIC_ENABLE_IRQ(IRQ_SOFTWARE); }
+static void ctl_irq_start(void)
+{
+    attachInterruptVector(IRQ_SOFTWARE, ctl_isr);
+    NVIC_SET_PRIORITY(IRQ_SOFTWARE, CONTROL_PRIORITY);
+    NVIC_ENABLE_IRQ(IRQ_SOFTWARE);
+}
+#endif
+static uint64_t board_now_us(void);
+static uint32_t ctl_lock_depth;
+class CtlLock {
+public:
+    CtlLock() { if (ctl_lock_depth++ == 0u) ctl_irq_mask(); }
+    ~CtlLock() { if (--ctl_lock_depth == 0u && teensy_zd.ctl_running != 0u) ctl_irq_unmask(); }
+    CtlLock(const CtlLock &) = delete;
+    CtlLock &operator=(const CtlLock &) = delete;
+};
+uint32_t teensy_zd_ctl_lock_depth(void) { return ctl_lock_depth; }
+
+void teensy_zd_foreground_alive(void)
+{
+    teensy_zd.fg_alive_us = (uint32_t)board_now_us(); /* one aligned 32-bit store: ISR-safe */
+    teensy_zd.fg_seen = 1u;
+}
+
+static void ctl_start(uint64_t now_us)
+{
+    noInterrupts();
+    teensy_zd.ctl_req_us = now_us;
+    teensy_zd.ctl_running = 1u;
+    interrupts();
+    ctl_irq_start();
+}
 
 static bool safety_latched(void)
 {
@@ -157,6 +220,13 @@ static void safety_cutoff_isr(void)
     if (elapsed > teensy_zd.safety_max_gap_us) teensy_zd.safety_max_gap_us = (uint32_t)elapsed;
     if (raw == 0u) mask |= CUTOFF_CLOCK;
     if (elapsed >= SERVICE_GAP_US) mask |= CUTOFF_GAP;
+    /* Pace the control tick (T3): it runs in its own lower-priority IRQ, so
+     * no foreground I/O (USB, XRCE, Wire) can delay it. */
+    if (teensy_zd.ctl_running != 0u && now - teensy_zd.ctl_req_us >= CONTROL_PERIOD_US) {
+        teensy_zd.ctl_req_us += CONTROL_PERIOD_US;
+        if (now - teensy_zd.ctl_req_us >= CONTROL_PERIOD_US) teensy_zd.ctl_req_us = now;
+        ctl_irq_pend();
+    }
     command = teensy_zd.safety_cmd_us;
     host = teensy_zd.safety_host_us;
     tick = teensy_zd.safety_tick_us;
@@ -256,6 +326,7 @@ static bool safety_timer_start(void)
     teensy_zd.safety_hw_last = hw_counter_read();
     teensy_zd.safety_hw_rem = 0u;
     interrupts();
+    safety_timer.priority(SAFETY_PRIORITY);
     return safety_timer.begin(safety_cutoff_isr, SAFETY_PERIOD_US);
 }
 
@@ -473,6 +544,37 @@ static bool fault_kill_install(void)
 #endif
 
 
+/* Earliest software neutral (item 7): from startup_middle_hook, before the
+ * core's ~300 ms USB start-up delay and before any C++ constructor. Each of
+ * the six motor pins gets its output latch cleared (DR_CLEAR, no pull change)
+ * and then becomes a GPIO output driving LOW. PWM pads are not yet muxed to
+ * FlexPWM at this point. From reset until here (ROM boot, clock and memory
+ * set-up) the pads are inputs with the reset keeper: only external pull-downs
+ * at the drive inputs define that interval. */
+void teensy_zd_board_early_neutral(void)
+{
+    uint8_t w;
+    for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
+        const uint8_t pins[3] = {motor_pins[w].fwd, motor_pins[w].rev, motor_pins[w].pwm};
+        uint8_t i;
+        for (i = 0u; i < 3u; ++i) {
+#ifdef OAMR_TEENSY_HOST_TEST
+            digitalWrite(pins[i], LOW);
+#else
+            *portClearRegister(pins[i]) = digitalPinToBitMask(pins[i]);
+#endif
+            pinMode(pins[i], OUTPUT);
+        }
+    }
+}
+
+#ifndef OAMR_TEENSY_HOST_TEST
+extern "C" void startup_middle_hook(void)
+{
+    teensy_zd_board_early_neutral();
+}
+#endif
+
 void teensy_zd_board_safe_start(void)
 {
     uint8_t w;
@@ -521,6 +623,7 @@ void teensy_zd_board_setup(void)
     if (status != OAMR_STATUS_OK || teensy_zd.fault_vectors_ok == 0u) {
         safety_disable(now_us, CUTOFF_SETUP);
     }
+    ctl_start(board_now_us()); /* only now: the app is initialised */
 }
 
 void teensy_zd_board_tick(void)
@@ -537,6 +640,12 @@ void teensy_zd_board_tick(void)
         safety_reconcile(board_now_us());
         return;
     }
+    if (teensy_zd.fg_seen != 0u && teensy_zd.app.backend.out.enabled &&
+        (uint32_t)((uint32_t)now_us - teensy_zd.fg_alive_us) > FOREGROUND_STALL_US) {
+        safety_disable(now_us, CUTOFF_FOREGROUND);
+        (void)oamr_zd_app_tick(&teensy_zd.app, now_us); /* passive sampling */
+        return;
+    }
     noInterrupts();
     teensy_zd.safety_tick_us = now_us;
     interrupts();
@@ -549,6 +658,7 @@ void teensy_zd_board_tick(void)
 
 bool teensy_zd_cmd_vel(const double twist[6])
 {
+    CtlLock lock;
     uint64_t now_us;
     oamr_zd_cmd_result_t result;
     if (twist == NULL) return false;
@@ -568,6 +678,7 @@ bool teensy_zd_cmd_vel(const double twist[6])
 
 void teensy_zd_tune(const double twist[6])
 {
+    CtlLock lock;
     if (twist != NULL) {
         (void)oamr_zd_app_tune(&teensy_zd.app, twist[0], twist[1], twist[2], twist[3],
                                twist[4], twist[5]);
@@ -576,11 +687,13 @@ void teensy_zd_tune(const double twist[6])
 
 void teensy_zd_enc_cal(const float *data, uint32_t count)
 {
+    CtlLock lock;
     (void)oamr_zd_app_enc_cal(&teensy_zd.app, data, count);
 }
 
 void teensy_zd_set_enabled(bool enable)
 {
+    CtlLock lock;
     uint64_t now_us = board_now_us();
     uint32_t before;
     bool ok;
@@ -626,6 +739,7 @@ void teensy_zd_set_enabled(bool enable)
 
 void teensy_zd_host_link(bool up)
 {
+    CtlLock lock;
     uint64_t now_us = board_now_us();
     safety_reconcile(now_us);
     if (!up) {
@@ -642,6 +756,7 @@ void teensy_zd_host_link(bool up)
 
 void teensy_zd_host_activity(void)
 {
+    CtlLock lock;
     uint64_t now_us = board_now_us();
     safety_reconcile(now_us);
     if (safety_latched()) return;
@@ -655,6 +770,7 @@ void teensy_zd_host_activity(void)
 
 bool teensy_zd_outputs_enabled(void)
 {
+    CtlLock lock;
     bool enabled;
     noInterrupts();
     enabled = teensy_zd.app.backend.out.enabled && !safety_latched();
@@ -664,21 +780,25 @@ bool teensy_zd_outputs_enabled(void)
 
 uint32_t teensy_zd_inhibit(void)
 {
+    CtlLock lock;
     return oamr_drive_control_status(&teensy_zd.app.ctl)->inhibit;
 }
 
 void teensy_zd_debug(oamr_zd_debug_t *debug)
 {
+    CtlLock lock;
     oamr_zd_app_debug(&teensy_zd.app, debug);
 }
 
 void teensy_zd_odom(oamr_zd_odom_t *odom)
 {
+    CtlLock lock;
     oamr_zd_app_odom(&teensy_zd.app, odom);
 }
 
 bool teensy_zd_odom_take(oamr_zd_odom_t *odom, uint64_t *age_us)
 {
+    CtlLock lock;
     uint64_t now_us;
     bool fresh;
     if (odom == NULL || age_us == NULL) return false;
