@@ -378,6 +378,48 @@ static void stall_progress_wrong_sign_and_burst(void)
     CHECK(app.backend.quad[1].jumps == 0u);
 }
 
+/* Evidence first sampled after the window expired cannot renew it: the
+ * boundary sample still counts, a later one trips (Astra fix3.5 check). */
+static bool late_progress_trips(uint64_t sampled_after_us)
+{
+    uint64_t t0;
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    tick_at(t0 + 100000u, 0.05);
+    pos[0] += 2.0; /* both wheels: two counts robot-forward */
+    pos[1] += 2.0;
+    tick_at(t0 + sampled_after_us, 0.05);
+    if (app.backend.st.stall_latched) {
+        CHECK(app.backend.st.suspect[0] == OAMR_ZD_SUSPECT_STALL);
+        CHECK(app.backend.st.suspect[1] == OAMR_ZD_SUSPECT_STALL);
+        CHECK(!app.backend.out.enabled && pins(0)->compare == 0u && pins(1)->compare == 0u);
+    }
+    return app.backend.st.stall_latched;
+}
+
+static void late_feedback_cannot_renew_an_expired_window(void)
+{
+    uint64_t t0;
+    CHECK(!late_progress_trips(199999u));
+    CHECK(!late_progress_trips(200000u));
+    CHECK(late_progress_trips(200001u));
+    CHECK(late_progress_trips(200500u));
+    CHECK(late_progress_trips(219999u));
+    /* A disable ends the window: the request after re-enable starts afresh. */
+    CHECK(setup_with(true, false) == OAMR_STATUS_OK);
+    frozen[0] = frozen[1] = true;
+    t0 = first_drive(0.05);
+    tick_at(t0 + 100000u, 0.05);
+    oamr_zd_backend_enable_outputs(&app.backend, false, now);
+    now += 500000u;
+    oamr_zd_backend_enable_outputs(&app.backend, true, now);
+    pos[0] += 2.0;
+    pos[1] += 2.0;
+    tick_at(now + 20000u, 0.05);
+    CHECK(!app.backend.st.stall_latched && app.backend.out.enabled);
+}
+
 /* At or below the deadband a target is zero demand: never driven. */
 static void stall_deadband_is_zero_demand(void)
 {
@@ -448,6 +490,7 @@ int main(void)
     RUN(stall_window_boundary_to_the_microsecond);
     RUN(stall_latch_holds_until_rearm);
     RUN(stall_progress_wrong_sign_and_burst);
+    RUN(late_feedback_cannot_renew_an_expired_window);
     RUN(stall_deadband_is_zero_demand);
     RUN(stall_config_validated);
     return TEST_END();

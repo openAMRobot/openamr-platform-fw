@@ -218,6 +218,12 @@ static bool stall_expired(oamr_zd_pwm_encoder_backend_t *b, uint8_t w, int8_t si
     if (!b->stall_timing[w]) {
         return false;
     }
+    /* Evidence first sampled after the window has run out is too late to
+     * renew it; a sample at exactly the window still counts. */
+    if (now_us < b->stall_since_us[w] ||
+        (now_us - b->stall_since_us[w]) > b->cfg.stall_window_us) {
+        return true;
+    }
     moved = (int64_t)(int32_t)((uint32_t)b->quad[w].position - (uint32_t)b->stall_ref[w]);
     if (sign < 0) {
         moved = -moved;
@@ -227,8 +233,7 @@ static bool stall_expired(oamr_zd_pwm_encoder_backend_t *b, uint8_t w, int8_t si
         b->stall_ref[w] = b->quad[w].position;
         return false;
     }
-    return now_us < b->stall_since_us[w] ||
-           (now_us - b->stall_since_us[w]) >= b->cfg.stall_window_us;
+    return (now_us - b->stall_since_us[w]) >= b->cfg.stall_window_us;
 }
 
 static oamr_status_t zd_set(void *ctx, const oamr_wheel_speeds_t *wheels, uint64_t now_us)
@@ -405,6 +410,12 @@ void oamr_zd_backend_enable_outputs(oamr_zd_pwm_encoder_backend_t *backend, bool
             if (!enabled && backend->out.confirmed_valid[w] &&
                 backend->out.confirmed[w].compare == 0u) {
                 backend->driven[w] = false;
+            }
+            if (!backend->out.enabled) {
+                /* Disabled outputs end the stall window; the next drive
+                 * after an enable starts a fresh one. */
+                backend->stall_timing[w] = false;
+                backend->stall_dir[w] = 0;
             }
         }
     }

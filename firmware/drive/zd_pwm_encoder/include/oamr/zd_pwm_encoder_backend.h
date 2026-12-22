@@ -63,7 +63,8 @@ typedef struct {
      * progress in the commanded direction within stall_window_us, else both
      * outputs are disabled and STALL latches until rearm. The window is not
      * restarted by dither zeros, repeated commands, rocking or wrong-sign
-     * counts; a sample step above stall_burst_counts is not progress. A
+     * counts; a sample step above stall_burst_counts is not progress, and
+     * progress first sampled after the window has run out cannot renew it. A
      * target at or below stall_deadband_rpm is zero demand: never driven,
      * never supervised. Values and their basis: zd_lab_config.h. */
     uint64_t stall_window_us;
