@@ -33,6 +33,7 @@
 #include "teensy_zd_board.h"
 #include "teensy_zd_command.h"
 #include "teensy_zd_budget.h"
+#include "teensy_zd_imu_health.h"
 #include <uxr/client/profile/transport/custom/custom_transport.h>
 
 #ifndef NODE_NAME
@@ -83,6 +84,9 @@ static uint32_t entities_ready;
 static oamr_tlm_queue_t tlm;
 static uint32_t last_ping_ms;
 static uint32_t ping_misses;
+static uint32_t imu_backoff_until_ms;
+static oamr_imu_health_t imu_health;
+static oamr_io_bound_t io_bound;
 
 /* Telemetry in publication order; costs are worst-case bounds (T3). */
 enum { TLM_ODOM, TLM_IMU, TLM_MAG, TLM_LEFT, TLM_RIGHT, TLM_PWM, TLM_COUNT };
@@ -167,8 +171,37 @@ void enableCallback(const void *msgin)
  * Stream::readBytes(), whose timeout restarts for every byte, and a blocking
  * write that can wait 120 ms for a stalled host. Here a read returns what has
  * arrived, or nothing once the caller's timeout has elapsed since entry; a
- * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. Partial transfers
- * are handled by the XRCE framing layer. */
+ * write sends what fits within OAMR_UROS_WRITE_DEADLINE_US. In connected mode
+ * every call also stops at the shared deadline io_bound (next control tick
+ * minus the margin), so one XRCE operation of many calls cannot overrun the
+ * tick (teensy_zd_budget.h). Partial transfers are handled by the XRCE
+ * framing layer. */
+static int stream_room(void *ctx) { return ((Stream *)ctx)->availableForWrite(); }
+static size_t stream_write(void *ctx, const uint8_t *buf, size_t len)
+{
+    return ((Stream *)ctx)->write(buf, len);
+}
+static int stream_read_byte(void *ctx)
+{
+    Stream *stream = (Stream *)ctx;
+    return stream->available() > 0 ? stream->read() : -1;
+}
+static uint32_t stream_now_us(void *ctx)
+{
+    (void)ctx;
+    return micros();
+}
+static oamr_io_port_t stream_port(Stream *stream)
+{
+    oamr_io_port_t p;
+    p.ctx = stream;
+    p.room = stream_room;
+    p.write = stream_write;
+    p.read_byte = stream_read_byte;
+    p.now_us = stream_now_us;
+    return p;
+}
+
 static bool oamr_transport_open(struct uxrCustomTransport *transport)
 {
     (void)transport;
@@ -184,41 +217,16 @@ static bool oamr_transport_close(struct uxrCustomTransport *transport)
 static size_t oamr_transport_write(struct uxrCustomTransport *transport, const uint8_t *buf,
                                    size_t len, uint8_t *errcode)
 {
-    Stream *stream = (Stream *)transport->args;
-    const uint32_t start_us = micros();
-    size_t sent = 0;
-    (void)errcode;
-    while (sent < len) {
-        int room = stream->availableForWrite();
-        if (room > 0) {
-            size_t chunk = len - sent;
-            if (chunk > (size_t)room) chunk = (size_t)room;
-            size_t n = stream->write(buf + sent, chunk);
-            sent += n;
-            if (n != 0u) continue;
-        }
-        if ((uint32_t)(micros() - start_us) >= OAMR_UROS_WRITE_DEADLINE_US) break;
-    }
-    return sent;
+    const oamr_io_port_t port = stream_port((Stream *)transport->args);
+    return oamr_io_write(&port, &io_bound, buf, len, OAMR_UROS_WRITE_DEADLINE_US, errcode);
 }
 
 static size_t oamr_transport_read(struct uxrCustomTransport *transport, uint8_t *buf, size_t len,
                                   int timeout, uint8_t *errcode)
 {
-    Stream *stream = (Stream *)transport->args;
-    const uint32_t start_us = micros();
-    const uint32_t limit_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
-    size_t got = 0;
-    (void)errcode;
-    for (;;) {
-        while (got < len && stream->available() > 0) {
-            int c = stream->read();
-            if (c < 0) break;
-            buf[got++] = (uint8_t)c;
-        }
-        if (got != 0u || (uint32_t)(micros() - start_us) >= limit_us) break;
-    }
-    return got;
+    const oamr_io_port_t port = stream_port((Stream *)transport->args);
+    const uint32_t wait_us = timeout > 0 ? (uint32_t)timeout * 1000u : 0u;
+    return oamr_io_read(&port, &io_bound, buf, len, wait_us, errcode);
 }
 #endif
 
@@ -258,11 +266,39 @@ static void prepareTelemetry(void)
     struct timespec stamp = getTime();
     struct timespec odom_stamp;
     bool odom_fresh;
+    bool imu_ok = false;
     oamr_zd_app_debug(&teensy_zd.app, &debug);
     odom_fresh = teensy_zd_odom_take(&odom, &odom_age_us);
     odom_stamp = sampleTime(odom_age_us);
 
-    imu_msg = imu.getData();
+    /* T7: publish an IMU sample only if every I2C read behind it returned
+     * its full length. T3: one read slower than its budget (Wire timeouts
+     * are > 50 ms on a bus fault) suspends IMU reads for 1 s. */
+    if ((int32_t)(millis() - imu_backoff_until_ms) >= 0) {
+        const uint32_t mark = oamr_i2c_mark(&teensy_zd_i2c);
+        const uint32_t t0 = micros();
+        bool read_ok;
+        imu_msg = imu.getData();
+        read_ok = oamr_i2c_clean_since(&teensy_zd_i2c, mark);
+        if (micros() - t0 > OAMR_COST_SENSOR_READ_US) {
+            imu_backoff_until_ms = millis() + 1000u;
+            read_ok = false;
+        }
+        {
+            /* Item 7: a frozen sensor (identical words) is withheld too. */
+            const double v[6] = {
+                imu_msg.angular_velocity.x, imu_msg.angular_velocity.y,
+                imu_msg.angular_velocity.z, imu_msg.linear_acceleration.x,
+                imu_msg.linear_acceleration.y, imu_msg.linear_acceleration.z,
+            };
+            imu_ok = oamr_imu_health_sample(&imu_health, v, read_ok);
+        }
+    }
+    if (oamr_imu_recovery_due(&imu_health, millis()) &&
+        oamr_budget_allows(micros(), next_control_us, OAMR_COST_IMU_RECOVERY_US)) {
+        /* Bounded recovery: bus and sensor restart, calibration kept. */
+        oamr_imu_recovery_done(&imu_health, millis(), imu.startSensor());
+    }
     mag_msg = mag.getData();
     imu_msg.header.stamp.sec = stamp.tv_sec;
     imu_msg.header.stamp.nanosec = stamp.tv_nsec;
@@ -296,10 +332,11 @@ static void prepareTelemetry(void)
     debug_pwm_msg.z = teensy_zd_outputs_enabled() ? 1.0 : 0.0;
     {
         /* Only a new valid sample is published; a cached pose is never restamped. */
-        uint32_t mask = (1u << TLM_IMU) | (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
+        uint32_t mask = (1u << TLM_LEFT) | (1u << TLM_RIGHT) | (1u << TLM_PWM);
 #ifndef USE_FAKE_MAG
         mask |= 1u << TLM_MAG;
 #endif
+        if (imu_ok) mask |= 1u << TLM_IMU;
         if (odom_fresh) mask |= 1u << TLM_ODOM;
         oamr_tlm_load(&tlm, mask);
     }
@@ -504,7 +541,9 @@ void loop(void)
         break;
     case AGENT_CONNECTED:
         /* Each blocking step runs only if its bound ends before the next
-         * control tick; otherwise it waits for a later pass (T3). */
+         * control tick; otherwise it waits for a later pass (T3). Every
+         * transport call also stops at the shared deadline. */
+        oamr_io_bound_to_tick(&io_bound, next_control_us);
 #ifndef USE_STAY_CONNECTED
         if ((uint32_t)(millis() - last_ping_ms) > 200u &&
             oamr_budget_allows(micros(), next_control_us, OAMR_COST_PING_US)) {
@@ -529,6 +568,7 @@ void loop(void)
                 telemetryStep();
             }
         }
+        oamr_io_unbound(&io_bound);
         break;
     case AGENT_DISCONNECTED:
         syslog(LOG_INFO, "%s agent disconnected %lu", __FUNCTION__, millis());

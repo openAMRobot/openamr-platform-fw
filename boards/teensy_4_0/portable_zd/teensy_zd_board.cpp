@@ -311,6 +311,23 @@ extern "C" bool teensy_counter_read(void *ctx, uint8_t wheel, uint32_t *raw)
     return true;
 }
 
+oamr_i2c_stats_t teensy_zd_i2c;
+#ifndef OAMR_TEENSY_HOST_TEST
+/* -Wl,--wrap=_ZN6I2Cdev9readBytesEhhhPhtPv (build.sh): the MPU9250 driver's
+ * reads come here first (T7). */
+extern "C" int8_t __real__ZN6I2Cdev9readBytesEhhhPhtPv(uint8_t dev, uint8_t reg, uint8_t len,
+                                                       uint8_t *data, uint16_t timeout,
+                                                       void *wire);
+extern "C" int8_t __wrap__ZN6I2Cdev9readBytesEhhhPhtPv(uint8_t dev, uint8_t reg, uint8_t len,
+                                                       uint8_t *data, uint16_t timeout,
+                                                       void *wire)
+{
+    return oamr_i2c_note(&teensy_zd_i2c,
+                         __real__ZN6I2Cdev9readBytesEhhhPhtPv(dev, reg, len, data, timeout, wire),
+                         len);
+}
+#endif
+
 static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_config_t *drive)
 {
     (void)drive;

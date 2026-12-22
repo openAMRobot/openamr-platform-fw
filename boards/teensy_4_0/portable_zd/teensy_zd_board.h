@@ -3,6 +3,7 @@
 #define TEENSY_ZD_BOARD_H
 
 #include "oamr/zd_session.h"
+#include "teensy_zd_i2c_guard.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,8 @@ typedef struct {
 } teensy_zd_board_t;
 
 extern teensy_zd_board_t teensy_zd;
+/* Every I2Cdev::readBytes of the image (linked wrapper, T7). */
+extern oamr_i2c_stats_t teensy_zd_i2c;
 
 /* First call in setup(), before any other initialisation: configures the
  * six motor pins inactive and installs the fault-context motor kill. Also
