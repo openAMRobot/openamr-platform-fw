@@ -11,9 +11,13 @@
 extern uint32_t test_micros;
 extern int test_interrupt_depth;
 extern uint32_t test_hw_count; /* free-running 24 MHz safety counter double */
+extern void (*test_unmask_hook)(void); /* runs where a pending IRQ would be taken */
 inline uint32_t micros(void) { return test_micros; }
 inline void noInterrupts(void) { ++test_interrupt_depth; }
-inline void interrupts(void) { --test_interrupt_depth; }
+inline void interrupts(void)
+{
+    if (--test_interrupt_depth == 0 && test_unmask_hook != nullptr) test_unmask_hook();
+}
 void analogWriteResolution(uint32_t bits);
 void analogWriteFrequency(uint8_t pin, uint32_t hz);
 void analogWrite(uint8_t pin, int value);
