@@ -136,9 +136,11 @@ foreach(v A B)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
-# fix3.2 item 2: the base adapter with every motor output at safe level HIGH
-# (direction run level LOW) and at HIGH-Z; the default build is all LOW.
-foreach(v HIGH HIGHZ)
+# fix3.2 item 2: the base adapter with every motor output at safe level LOW
+# (direction run level HIGH, active-high interface), HIGH and HIGH-Z (run
+# level LOW). The default build is the direct ZBLD wiring: FWD/REV HIGH-Z
+# off and LOW (open drain) run, PWM safe LOW.
+foreach(v LOW HIGH HIGHZ)
     set(t test_teensy_board_safe_${v})
     add_executable(${t}
         ../teensy/test_teensy_board.cpp
@@ -150,8 +152,8 @@ foreach(v HIGH HIGHZ)
     foreach(o LEFT_PWM LEFT_FWD LEFT_REV RIGHT_PWM RIGHT_FWD RIGHT_REV)
         target_compile_definitions(${t} PRIVATE OAMR_SAFE_${o}=OAMR_SAFE_${v})
     endforeach()
-    if(v STREQUAL "HIGH")
-        target_compile_definitions(${t} PRIVATE OAMR_ZD_DIR_ACTIVE_LEVEL=0)
+    if(v STREQUAL "LOW")
+        target_compile_definitions(${t} PRIVATE OAMR_ZD_DIR_ACTIVE_LEVEL=1)
     endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow -Wpedantic

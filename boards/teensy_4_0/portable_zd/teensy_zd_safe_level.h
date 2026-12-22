@@ -14,29 +14,28 @@
  *   HIGH   GPIO output driving HIGH
  *   HIGHZ  GPIO input, no pull-up, no pull-down, no keeper (released)
  *
- * ************************************************************************
- * WARNING: SET THESE AFTER THE WIRING CHECK, BEFORE ANY POWERED TEST.
+ * Direction outputs, default: DIRECT wiring to the ZBLD.C20 FWD (DI1) and
+ * REV (DI2) inputs, Teensy GND tied to drive COM. Each DI is pulled to +5 V
+ * by 10 kOhm inside the drive; DI to COM = RUN; FWD and REV together are
+ * forbidden (manual V1.02, section 4.1.2). So:
+ *   off = HIGHZ: GPIO input, pull and keeper off; the drive's 10 kOhm sets
+ *         the level (as after reset and in the bootloader);
+ *   run = LOW, open drain: latch LOW first, then GPIO output with ODE, pull
+ *         and keeper off (pinMode OUTPUT_OPENDRAIN). The pin is never
+ *         driven HIGH.
+ * Teensy 4.0 pads are not 5 V tolerant: while off, about 0.15 mA flows per
+ * pin from the drive's 10 kOhm into the pad clamp diode (accepted for the
+ * bench). Power order: Teensy on before the drives, drives off first.
  *
- * The ZBLD.C20-120L2R FWD (DI1) and REV (DI2) terminals are NPN inputs:
- * closing FWD or REV to COM requests motion (manual V1.02, sections
- * 4.1.1-4.1.4). If a Teensy pin drives such a terminal directly (Teensy GND
- * tied to drive COM), LOW = RUN, and the default LOW below asserts BOTH
- * directions in every "safe" state. In that case the direction safe level
- * must be HIGHZ (released), or HIGH only through a defined interface, and
- * the run level OAMR_ZD_DIR_ACTIVE_LEVEL is LOW. HIGHZ also exposes the pad
- * to the terminal's open-circuit voltage: measure it first; above 3.3 V the
- * pin needs an interface (open-collector/opto), not a direct wire.
+ * An active-high interface between the Teensy and the drive (LOW at its
+ * input = terminal released, the fix3.1 L298-style levels) can still be
+ * built with -D OAMR_SAFE_<output>=OAMR_SAFE_LOW -D OAMR_ZD_DIR_ACTIVE_LEVEL=1;
+ * never with direct wiring, where LOW = RUN. The build warns for it.
  *
- * The defaults (all LOW, run = HIGH) are the fix3.1 behaviour. They are
- * correct only for an active-high interface between the Teensy and the
- * drive (LOW at its input = terminal released). The build prints a warning
- * while any direction output is LOW. Override with -D, e.g.
- *   -D OAMR_SAFE_LEFT_FWD=OAMR_SAFE_HIGHZ -D OAMR_ZD_DIR_ACTIVE_LEVEL=0
- * ************************************************************************
- *
- * PWM: the duty path is not inverted (analogWrite duty = high time). A PWM
- * safe level other than LOW is only meaningful for an interface that treats
- * a steady HIGH or open input as zero speed.
+ * PWM (pins 1 and 5, not wired in Stage 1): the duty path is not inverted
+ * (analogWrite duty = high time). A PWM safe level other than LOW is only
+ * meaningful for an interface that treats a steady HIGH or open input as
+ * zero speed.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -49,24 +48,25 @@
 #define OAMR_SAFE_LEFT_PWM OAMR_SAFE_LOW
 #endif
 #ifndef OAMR_SAFE_LEFT_FWD
-#define OAMR_SAFE_LEFT_FWD OAMR_SAFE_LOW
+#define OAMR_SAFE_LEFT_FWD OAMR_SAFE_HIGHZ
 #endif
 #ifndef OAMR_SAFE_LEFT_REV
-#define OAMR_SAFE_LEFT_REV OAMR_SAFE_LOW
+#define OAMR_SAFE_LEFT_REV OAMR_SAFE_HIGHZ
 #endif
 #ifndef OAMR_SAFE_RIGHT_PWM
 #define OAMR_SAFE_RIGHT_PWM OAMR_SAFE_LOW
 #endif
 #ifndef OAMR_SAFE_RIGHT_FWD
-#define OAMR_SAFE_RIGHT_FWD OAMR_SAFE_LOW
+#define OAMR_SAFE_RIGHT_FWD OAMR_SAFE_HIGHZ
 #endif
 #ifndef OAMR_SAFE_RIGHT_REV
-#define OAMR_SAFE_RIGHT_REV OAMR_SAFE_LOW
+#define OAMR_SAFE_RIGHT_REV OAMR_SAFE_HIGHZ
 #endif
-/* Level a direction output is driven to when that direction runs (1 HIGH,
- * 0 LOW). Must differ from a direction output's driven safe level. */
+/* Level a direction output is driven to when that direction runs: 0 LOW
+ * (open drain), 1 HIGH (push-pull, active-high interface only). Must differ
+ * from a direction output's driven safe level. */
 #ifndef OAMR_ZD_DIR_ACTIVE_LEVEL
-#define OAMR_ZD_DIR_ACTIVE_LEVEL 1
+#define OAMR_ZD_DIR_ACTIVE_LEVEL 0
 #endif
 
 #define OAMR_SAFE_VALID(l) ((l) == OAMR_SAFE_LOW || (l) == OAMR_SAFE_HIGH || (l) == OAMR_SAFE_HIGHZ)
@@ -83,6 +83,12 @@
 #if OAMR_SAFE_IS_RUN(OAMR_SAFE_LEFT_FWD) || OAMR_SAFE_IS_RUN(OAMR_SAFE_LEFT_REV) || \
     OAMR_SAFE_IS_RUN(OAMR_SAFE_RIGHT_FWD) || OAMR_SAFE_IS_RUN(OAMR_SAFE_RIGHT_REV)
 #error "a direction output's safe level equals OAMR_ZD_DIR_ACTIVE_LEVEL (safe would be run)"
+#endif
+/* A released (HIGH-Z) direction output is an open-drain line: it runs LOW. */
+#if OAMR_ZD_DIR_ACTIVE_LEVEL != 0 &&                                                 \
+    (OAMR_SAFE_LEFT_FWD == OAMR_SAFE_HIGHZ || OAMR_SAFE_LEFT_REV == OAMR_SAFE_HIGHZ ||   \
+     OAMR_SAFE_RIGHT_FWD == OAMR_SAFE_HIGHZ || OAMR_SAFE_RIGHT_REV == OAMR_SAFE_HIGHZ)
+#error "a HIGH-Z direction output runs LOW (open drain): OAMR_ZD_DIR_ACTIVE_LEVEL must be 0"
 #endif
 
 /* Order shared by the boot hook, the neutral paths and the fault kill rows:

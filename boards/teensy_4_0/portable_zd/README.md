@@ -149,18 +149,20 @@ zero-duty writes; the PWM pad is detached from FlexPWM) and by the T1 fault kill
 fix3.3 a write in the direction a wheel is already running only updates the duty (no neutral
 notch, no GPIO/FlexPWM remux); a reversal or a start from neutral still passes through the
 safe level. The
-build default is **all LOW, run level HIGH** (the fix3.1 behaviour); CI fails if the linked
-table differs from the expected levels, or if the boot hook and the kill-row builder do not
-read the same table. Trace images print the linked levels in the banner
-(`safe level pin:level 20:L 21:L 6:L 8:L 1:L 5:L run H`).
+build default is the **direct ZBLD.C20 wiring**: FWD/REV (20/21 left, 6/8 right) **off =
+HIGH-Z, run = LOW, open drain** (latch LOW, pad DSE 7 | ODE, no pull or keeper; never driven
+HIGH); PWM 1/5 (not wired in Stage 1) safe LOW. A reversal releases the running pin before
+the other one is pulled LOW, so FWD and REV are never both on. CI fails if the linked table
+differs from the expected levels (`2,2,2,2,0,0`), or if the boot hook and the kill-row
+builder do not read the same table. Trace images print the linked levels in the banner
+(`safe level pin:level 20:Z 21:Z 6:Z 8:Z 1:L 5:L run L`).
 
-> **Set the levels after the wiring check.** The ZBLD.C20-120L2R FWD/REV terminals are NPN
-> inputs: FWD or REV closed to COM = run (manual V1.02 §4.1.1–4.1.4). If a Teensy pin drives
-> such a terminal directly, LOW = RUN, the default asserts both directions, and the safe level
-> must be HIGH-Z (released) — or HIGH only through a defined interface — with run level LOW
-> (`-D OAMR_SAFE_LEFT_FWD=OAMR_SAFE_HIGHZ … -D OAMR_ZD_DIR_ACTIVE_LEVEL=0`). HIGH-Z also puts
-> the terminal's open-circuit voltage on the pad: above 3.3 V an interface is needed. The build
-> prints a warning while any direction output is safe-LOW.
+> **Direct wiring.** Each ZBLD.C20 DI is pulled to +5 V by 10 kΩ inside the drive; DI to
+> COM = RUN; FWD and REV together are forbidden (manual V1.02 §4.1.2). Teensy 4.0 pads are
+> not 5 V tolerant: while off, about 0.15 mA per pin flows from the drive's 10 kΩ into the
+> pad clamp diode (accepted for the bench). Power the Teensy before the drives and switch
+> the drives off first. The fix3.1 active-high levels (safe LOW, run HIGH) remain only for
+> an interface, by `-D`; the build warns for them.
 
 From reset until the hook (ROM boot, clocks), and during reflash or brown-out, the pads are
 inputs with the reset keeper and firmware cannot define the drive inputs. **Design and verify
@@ -212,8 +214,8 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 ## Powered sequence
 
 1. Retain the recoverable known-good overlay image and its recorded hash.
-2. Confirm the exact new image hash, actual pin wiring, the linked safe levels and run level
-   against the interface (banner / CI summary),
+2. Confirm the exact new image hash, actual pin wiring, direct FWD/REV wiring (off = HIGH-Z,
+   run = LOW),
    3.3 V encoder signals and independent power-removal method.
 3. Wheels supported off the ground; operator and observer present; low command limit agreed.
 4. Boot: both PWM pins and all FWD/REV pins must be inactive.

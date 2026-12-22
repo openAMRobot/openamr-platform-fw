@@ -45,6 +45,45 @@ static bool is_dir_pin(uint8_t pin)
 {
     return pin == MOTOR1_IN_A || pin == MOTOR1_IN_B || pin == MOTOR2_IN_A || pin == MOTOR2_IN_B;
 }
+/* A direction input is on when the pin pulls it to COM (LOW, direct ZBLD
+ * wiring), or drives it HIGH in an active-high interface build. */
+static bool dir_pin_on(uint8_t p)
+{
+    if (OAMR_ZD_DIR_ACTIVE_LEVEL) return pin_mode[p] == OUTPUT && gpio[p] == HIGH;
+    return (pin_mode[p] == OUTPUT || pin_mode[p] == OUTPUT_OPENDRAIN) && gpio[p] == LOW;
+}
+/* ...and the adapter runs it that way: open drain LOW, or push-pull HIGH. */
+static bool dir_pin_runs(uint8_t p)
+{
+    return dir_pin_on(p) && pin_mode[p] == (OAMR_ZD_DIR_ACTIVE_LEVEL ? OUTPUT : OUTPUT_OPENDRAIN);
+}
+/* Direction pin watch, after every pinMode/digitalWrite double: FWD and REV
+ * of one drive on together, or a HIGH-Z (direct-wired) direction pin made a
+ * push-pull output (it could then drive HIGH). Never reset; both must stay 0
+ * over the whole suite. The on/off transitions are logged in order. */
+static unsigned dir_overlaps, dir_push_pull;
+static bool dir_was_on[32];
+struct dir_edge_t {
+    uint8_t pin;
+    bool on;
+};
+static dir_edge_t dir_log[1024];
+static unsigned dir_edges;
+static void watch_dir_pins(void)
+{
+    static const uint8_t pairs[2][2] = {{MOTOR1_IN_A, MOTOR1_IN_B}, {MOTOR2_IN_A, MOTOR2_IN_B}};
+    for (unsigned w = 0u; w < 2u; ++w) {
+        if (dir_pin_on(pairs[w][0]) && dir_pin_on(pairs[w][1])) ++dir_overlaps;
+    }
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const uint8_t p = safe_cfg[i].pin;
+        if (safe_cfg[i].level == OAMR_SAFE_HIGHZ && pin_mode[p] == OUTPUT) ++dir_push_pull;
+        if (dir_pin_on(p) != dir_was_on[p]) {
+            dir_was_on[p] = !dir_was_on[p];
+            if (dir_edges < 1024u) dir_log[dir_edges++] = {p, dir_was_on[p]};
+        }
+    }
+}
 /* fix3.3 item 2: Arduino-level writes to any of the six motor outputs. */
 static unsigned motor_pin_ops, motor_gpio_ops; /* all writes / pinMode and digitalWrite only */
 static void note_motor_pin(uint8_t pin, bool gpio_op = true)
@@ -88,8 +127,9 @@ void digitalWrite(uint8_t pin, int value)
     gpio[pin] = value;
     if (pin < 32u && pin_mode[pin] == INPUT) pulled[pin] = true;
     if (record_mask && test_ctl_masked) masked_at_write = true;
+    if (is_dir_pin(pin)) watch_dir_pins();
     if (value == OAMR_ZD_DIR_ACTIVE_LEVEL && is_dir_pin(pin) && inject_on_forward) {
-        /* Model preemption at the HIGH write: loop deadline expires here,
+        /* Model preemption at the run-level write: loop deadline expires here,
          * while command and host sessions remain otherwise valid. */
         teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
         ++gpio_injections;
@@ -102,6 +142,7 @@ void pinMode(uint8_t pin, int mode)
     if (record_mask && test_ctl_masked) masked_at_write = true;
     /* The pad leaves FlexPWM: no duty reaches the pin any more. */
     if (pin < 32u) { pin_mode[pin] = mode; pwm_muxed[pin] = false; pulled[pin] = false; pwm[pin] = 0; }
+    if (is_dir_pin(pin)) watch_dir_pins();
 }
 /* fix3.2 item 2: the configured safe level, as the pin double sees it. */
 static bool pin_at_safe_level(uint8_t pin, uint8_t level)
@@ -133,7 +174,6 @@ static uint32_t pit_phase_us; /* fix3.3: time since the last serviced PIT callba
 static bool plant_frozen[2];
 static uint32_t plant_last_us;
 static double plant_frac[2];
-static bool dir_pin_on(uint8_t p) { return pin_mode[p] == OUTPUT && gpio[p] == OAMR_ZD_DIR_ACTIVE_LEVEL; }
 static int wheel_drive(unsigned w)
 {
     const uint8_t pwm_pin = w ? MOTOR2_PWM : MOTOR1_PWM;
@@ -229,8 +269,7 @@ static void drive(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled()); CHECK(pwm[1] != 0 || pwm[5] != 0);
     /* The running direction pin is driven to the run level. */
-    CHECK((pin_mode[20] == OUTPUT && gpio[20] == OAMR_ZD_DIR_ACTIVE_LEVEL) ||
-          (pin_mode[21] == OUTPUT && gpio[21] == OAMR_ZD_DIR_ACTIVE_LEVEL));
+    CHECK(dir_pin_runs(20) || dir_pin_runs(21));
 }
 static void boot_and_configuration(void)
 {
@@ -538,7 +577,7 @@ static void fault_kill_rows_follow_the_safe_level_table(void)
                                     test_pin_reg(pin, 2u), test_pin_bit(pin),
                                     test_pin_reg(pin, 3u), test_pin_reg(pin, 4u),
                                     test_pin_reg(pin, 5u)));
-        dr[pin] = OAMR_ZD_DIR_ACTIVE_LEVEL ? test_pin_bit(pin) : 0u;
+        dr[pin] = test_pin_bit(pin);    /* latch HIGH */
         gdir[pin] = test_pin_bit(pin);  /* driven */
         pad[pin] = 0x1000u | 0xB0u;     /* PKE (bit 12) set: a keeper/pull */
         mux[pin] = 1u;                  /* FlexPWM ALT1 */
@@ -559,7 +598,7 @@ static void fault_kill_rows_follow_the_safe_level_table(void)
         const uint32_t bit = test_pin_bit(pin);
         CHECK(mux[pin] == OAMR_KILL_MUX_GPIO && (pad[pin] & 0x1000u) == 0u);
         if (safe_cfg[i].level == OAMR_SAFE_HIGHZ) {
-            CHECK((gdir[pin] & bit) == 0u);
+            CHECK((gdir[pin] & bit) == 0u && (dr[pin] & bit) == 0u); /* input, latch LOW */
         } else {
             CHECK((gdir[pin] & bit) != 0u);
             CHECK(((dr[pin] & bit) != 0u) == (safe_cfg[i].level == OAMR_SAFE_HIGH));
@@ -981,19 +1020,19 @@ static void unchanged_direction_only_updates_the_duty(void)
         CHECK(pwm[1] == (int)duty);
     }
     CHECK(motor_gpio_ops == 0u && pwm[1] == 300 && pwm_muxed[1]);
-    CHECK(pin_mode[lfwd] == OUTPUT && gpio[lfwd] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    CHECK(dir_pin_runs(lfwd));
     /* Reversal: through the safe level, then the other direction. */
     CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 300u, 1024u, teensy_zd.safety_now_us));
     CHECK(motor_gpio_ops != 0u && pwm[1] == 300);
     CHECK(pin_at_safe_level(lfwd, safe_cfg[0].level));
-    CHECK(pin_mode[lrev] == OUTPUT && gpio[lrev] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    CHECK(dir_pin_runs(lrev));
     /* Zero duty: neutral; the next start writes the direction again. */
     CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 0u, 1024u, teensy_zd.safety_now_us));
     CHECK(pwm[1] == 0 && pin_at_safe_level(1u, safe_cfg[4].level));
     CHECK(pin_at_safe_level(lrev, safe_cfg[1].level));
     motor_gpio_ops = 0u;
     CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 200u, 1024u, teensy_zd.safety_now_us));
-    CHECK(motor_gpio_ops != 0u && pwm[1] == 200 && gpio[lrev] == OAMR_ZD_DIR_ACTIVE_LEVEL);
+    CHECK(motor_gpio_ops != 0u && pwm[1] == 200 && dir_pin_runs(lrev));
     /* A cutoff resets it: the same direction afterwards is refused, neutral. */
     advance(21u);
     CHECK(!teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_REV, 200u, 1024u, teensy_zd.safety_now_us));
@@ -1379,6 +1418,62 @@ static void wire_recovery_reasserts_an_enabled_idle_wheel(void)
     CHECK(pin_mode[MOTOR1_IN_A] == lmode && gpio[MOTOR1_IN_A] == lgpio);
     CHECK(teensy_zd_outputs_enabled());
 }
+/* Direct ZBLD wiring (manual V1.02 4.1.2: FWD and REV together forbidden):
+ * every reversal releases the running direction pin before the other one
+ * is pulled LOW, on both wheels, by the output entry point and by the
+ * controller; the PWM duty follows. */
+static bool released_before_run(uint8_t old_pin, uint8_t new_pin, unsigned from)
+{
+    unsigned off = 1024u, on = 1024u;
+    for (unsigned i = from; i < dir_edges; ++i) {
+        if (dir_log[i].pin == old_pin && !dir_log[i].on && off == 1024u) off = i;
+        if (dir_log[i].pin == new_pin && dir_log[i].on && on == 1024u) on = i;
+    }
+    return off < on && on < 1024u;
+}
+static void reversal_breaks_before_make(void)
+{
+    const unsigned overlaps = dir_overlaps, push_pull = dir_push_pull;
+    drive();
+    for (uint8_t w = 0u; w < 2u; ++w) {
+        const uint8_t fwd = w ? MOTOR2_IN_A : MOTOR1_IN_A, rev = w ? MOTOR2_IN_B : MOTOR1_IN_B;
+        const uint8_t pwm_pin = w ? MOTOR2_PWM : MOTOR1_PWM;
+        CHECK(teensy_output_apply(NULL, w, OAMR_ZD_DIR_FWD, 300u, 1024u, teensy_zd.safety_now_us));
+        for (unsigned k = 0u; k < 6u; ++k) {
+            const bool to_rev = (k % 2u) == 0u;
+            const uint8_t from_pin = to_rev ? fwd : rev, to_pin = to_rev ? rev : fwd;
+            dir_edges = 0u;
+            CHECK(teensy_output_apply(NULL, w, to_rev ? OAMR_ZD_DIR_REV : OAMR_ZD_DIR_FWD, 300u,
+                                      1024u, teensy_zd.safety_now_us));
+            CHECK(released_before_run(from_pin, to_pin, 0u));
+            CHECK(dir_pin_runs(to_pin) && !dir_pin_on(from_pin));
+            CHECK(pin_at_safe_level(from_pin, safe_cfg[from_pin == fwd ? 2u * w : 2u * w + 1u].level));
+            CHECK(pwm[pwm_pin] == 300 && pwm_muxed[pwm_pin]);
+        }
+    }
+    /* Through the controller: forward, then reverse (the low-speed dither
+     * pulses the pin), then stop. Left forward is FWD (MOTOR1 not inverted). */
+    dir_edges = 0u;
+    bool ran_fwd = false, ran_rev = false;
+    for (int i = 0; i < 25; ++i) {
+        command(0.05); tick(); teensy_zd_host_activity();
+        ran_fwd = ran_fwd || dir_pin_runs(MOTOR1_IN_A);
+    }
+    unsigned last_fwd_on = 0u;
+    for (unsigned i = 0u; i < dir_edges; ++i) {
+        if (dir_log[i].pin == MOTOR1_IN_A && dir_log[i].on) last_fwd_on = i;
+    }
+    for (int i = 0; i < 25; ++i) {
+        command(-0.05); tick(); teensy_zd_host_activity();
+        ran_rev = ran_rev || dir_pin_runs(MOTOR1_IN_B);
+    }
+    CHECK(teensy_zd_outputs_enabled() && ran_fwd && ran_rev && dir_edges < 1024u);
+    CHECK(released_before_run(MOTOR1_IN_A, MOTOR1_IN_B, last_fwd_on));
+    for (int i = 0; i < 10; ++i) { command(0.0); tick(); teensy_zd_host_activity(); }
+    CHECK(!dir_pin_on(MOTOR1_IN_A) && !dir_pin_on(MOTOR1_IN_B));
+    CHECK(!dir_pin_on(MOTOR2_IN_A) && !dir_pin_on(MOTOR2_IN_B));
+    CHECK(dir_overlaps == overlaps && dir_push_pull == push_pull);
+}
 #else
 /* T9: trace images (A, and B with the late PIT) never enable or actuate. */
 static void trace_build_never_actuates(void)
@@ -1411,6 +1506,13 @@ static void trace_build_never_actuates(void)
     CHECK(debug_counts(0) == c0 + 28);
 }
 #endif
+/* Over every test of this build: FWD and REV of one drive were never on
+ * together, and a HIGH-Z direction pin was never a push-pull output. */
+static void direction_pins_never_overlapped_or_pushed(void)
+{
+    CHECK(dir_overlaps == 0u);
+    CHECK(dir_push_pull == 0u);
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
@@ -1427,6 +1529,7 @@ int main(void)
     RUN(wire_recovery_reapplies_the_safe_levels);
 #ifdef OAMR_TEENSY_SETUP_TRACE
     RUN(trace_build_never_actuates);
+    RUN(direction_pins_never_overlapped_or_pushed);
     return TEST_END();
 #else
     RUN(coalesced_callbacks_expire_on_first_callback);
@@ -1466,6 +1569,8 @@ int main(void)
     RUN(first_enable_keeps_a_concurrent_cutoff);
     RUN(unused_acknowledgement_does_not_survive_a_disconnect);
     RUN(wire_recovery_reasserts_an_enabled_idle_wheel);
+    RUN(reversal_breaks_before_make);
+    RUN(direction_pins_never_overlapped_or_pushed);
     return TEST_END();
 #endif
 }

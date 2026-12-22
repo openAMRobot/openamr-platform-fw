@@ -197,14 +197,11 @@ jobs:
           set -euo pipefail
           b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
           bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
-          # Every CI image keeps the fix3.1 default (all six LOW) until Evans sets the
-          # levels after the wiring check; a changed default must change this line too.
-          levels="0,0,0,0,0,0"
+          # Direct ZBLD.C20 wiring: FWD/REV 20/21/6/8 HIGH-Z off (run LOW, open drain),
+          # PWM 1/5 LOW. A changed default must change this line too.
+          levels="2,2,2,2,0,0"
           python3 tools/ci/check_teensy_safe_levels.py "$bin/arm-none-eabi-nm" "$bin/arm-none-eabi-objdump" \
             "$b/firmware.elf" "$levels" | tee -a "$GITHUB_STEP_SUMMARY"
-          if grep -q 'SAFE LEVEL: a FWD/REV output is safe-LOW' out/build-${{ matrix.variant }}.log; then
-            echo "::warning::${{ matrix.variant }}: FWD/REV safe level is LOW. ZBLD.C20 FWD/REV are NPN inputs (to COM = RUN, manual V1.02 4.1.1-4.1.4); if the Teensy pins drive them directly, LOW = RUN and the safe level must be HIGH-Z. Set it after the wiring check (teensy_zd_safe_level.h)."
-          fi
 
       - name: Guard - Wire bus recovery cannot write a motor pin (fix3.3 item 2)
         run: |
