@@ -18,4 +18,9 @@ void analogWriteFrequency(uint8_t pin, uint32_t hz);
 void analogWrite(uint8_t pin, int value);
 void digitalWrite(uint8_t pin, int value);
 void pinMode(uint8_t pin, int mode);
+/* RAM vector table double, as the core leaves it before setup() (T1). */
+#define OAMR_TEST_VECTORS 176u
+extern void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);
+void test_crash_handler(void);
+void test_panic_isr(void);
 #endif

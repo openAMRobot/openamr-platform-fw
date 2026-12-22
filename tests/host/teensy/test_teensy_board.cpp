@@ -241,6 +241,50 @@ static void safe_start_neutralises_pins(void)
     teensy_zd_board_safe_start();
     CHECK(all_neutral());
 }
+/* T1: the RAM vector table as the Teensy 1.60 core leaves it before setup():
+ * every slot at the crash handler except PendSV/SysTick, and the enabled
+ * thermal panic IRQ (vector 80) at an ISR that only tail-calls it. */
+void (*volatile test_vectors[OAMR_TEST_VECTORS])(void);
+void test_crash_handler(void) {}
+void test_panic_isr(void) {}
+static void test_pendsv(void) {}
+static void test_systick(void) {}
+static void core_vectors(void)
+{
+    for (unsigned v = 0u; v < OAMR_TEST_VECTORS; ++v) test_vectors[v] = test_crash_handler;
+    test_vectors[14] = test_pendsv;
+    test_vectors[15] = test_systick;
+    test_vectors[16u + 64u] = test_panic_isr;
+}
+static void no_vector_enters_the_crash_handler_without_the_kill(void)
+{
+    core_vectors();
+    teensy_zd_board_safe_start();
+    unsigned fatal = 0u;
+    for (unsigned v = 2u; v < OAMR_TEST_VECTORS; ++v) {
+        if (test_vectors[v] == test_crash_handler || test_vectors[v] == test_panic_isr) ++fatal;
+    }
+    CHECK(fatal == 0u);
+    CHECK(test_vectors[16u + 64u] != test_panic_isr); /* thermal panic, IRQ 64 */
+    CHECK(test_vectors[2] != test_crash_handler);     /* NMI */
+    CHECK(test_vectors[3] != test_crash_handler);     /* HardFault */
+    CHECK(test_vectors[14] == test_pendsv && test_vectors[15] == test_systick);
+}
+extern "C" void (*oamr_fault_chain[176])(void);
+extern "C" void oamr_fault_entry(void);
+static void fault_chain_keeps_the_original_handler(void)
+{
+    core_vectors();
+    setup(); /* safe_start in setup() and again in the board setup */
+    CHECK(test_vectors[3] == oamr_fault_entry && oamr_fault_chain[3] == test_crash_handler);
+    CHECK(test_vectors[80] == oamr_fault_entry && oamr_fault_chain[80] == test_panic_isr);
+    CHECK(oamr_fault_chain[175] == test_crash_handler);
+    CHECK(teensy_zd.fault_vectors_ok == 1u);
+    /* A handler attached later owns its slot; a second install keeps chains. */
+    test_vectors[16u + 50u] = test_systick;
+    teensy_zd_board_safe_start();
+    CHECK(test_vectors[16u + 50u] == test_systick && oamr_fault_chain[80] == test_panic_isr);
+}
 /* T5: elapsed time is the free-running counter, not one period per callback. */
 static void coalesced_callbacks_expire_on_first_callback(void)
 {
@@ -382,6 +426,8 @@ static void clean_rearm_still_works(void)
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
+    RUN(no_vector_enters_the_crash_handler_without_the_kill);
+    RUN(fault_chain_keeps_the_original_handler);
     RUN(coalesced_callbacks_expire_on_first_callback);
     RUN(one_missed_period_latches_service_gap); RUN(late_but_serviced_callback_is_not_a_gap);
     RUN(stopped_counter_latches); RUN(main_and_isr_share_the_counter);

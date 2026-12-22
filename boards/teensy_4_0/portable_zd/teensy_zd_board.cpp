@@ -2,6 +2,11 @@
 // Real Teensy 4.0 outputs with a hardware-timer cutoff. The ISR never calls
 // the portable controller: it owns only its volatile latch, clock and neutral GPIO.
 #include "teensy_zd_board.h"
+#ifndef OAMR_TEENSY_HOST_TEST
+/* Each chain entry reaches memory before its vector slot does. */
+#define OAMR_FAULT_BARRIER() asm volatile("dsb" ::: "memory")
+#endif
+#include "teensy_zd_fault.h"
 
 #include <Arduino.h>
 #include <IntervalTimer.h>
@@ -315,14 +320,19 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
-#ifndef OAMR_TEENSY_HOST_TEST
-/* Fault-context motor kill (T1). The Teensy 1.60 core points HardFault,
- * MemManage, BusFault and UsageFault (vectors 3..6 of _VectorsRam, the RAM
- * table SCB_VTOR uses) at unused_interrupt_vector, which masks interrupts and
- * waits ~8 s for USB before reset; the 1 ms safety PIT cannot run meanwhile.
- * oamr_fault_entry runs first, kills the six motor pins, then tail-jumps to the
- * saved core handler with SP and LR (EXC_RETURN) unchanged, so CrashReport
- * still records the original stacked frame.
+/* Fault-context motor kill (T1). The Teensy 1.60 core fills every slot of
+ * _VectorsRam (the RAM table SCB_VTOR uses) with unused_interrupt_vector,
+ * which masks interrupts and waits ~8 s for USB before reset; the 1 ms safety
+ * PIT cannot run meanwhile. tempmon_init() then attaches Panic_Temp_isr to
+ * the enabled thermal panic IRQ 64 (vector 80, priority 0), which only
+ * tail-calls the same handler. fault_kill_install() puts oamr_fault_entry in
+ * front of every such slot (teensy_zd_fault.h): HardFault, MemManage,
+ * BusFault, UsageFault, NMI, the thermal panic and every IRQ that has no
+ * handler. A handler attached later (PIT, GPIO, USB, Wire) replaces the
+ * wrapper only for its own, legitimate slot. oamr_fault_entry kills the six
+ * motor pins, then tail-jumps to the saved original for that exception number
+ * with SP and LR (EXC_RETURN) unchanged, so CrashReport still records the
+ * original IPSR and stacked frame.
  *
  * The kill runs inline in the naked entry, before anything else: no call, no
  * stack, no heap, Arduino, interrupt or FlexPWM register (CI disassembles it
@@ -335,18 +345,44 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
  * direction pins already are GPIO, so the first store drives them low; the
  * PWM pads are detached from FlexPWM and driven low whatever its counter
  * does. GPIO and IOMUXC are always clocked; the stores are to device memory
- * and are followed by a DSB. SP and LR (EXC_RETURN) are untouched, so the
- * chained core handler still finds the stacked frame and CrashReport works. */
+ * and are followed by a DSB. The ZBLD inputs have no brake line in this
+ * configuration (USE_SHORT_BRAKE off): the safe state is PWM low and both
+ * direction inputs low (coast). */
+#define OAMR_FAULT_VECTORS 176u /* NVIC_NUM_INTERRUPTS + 16 on the IMXRT1062 */
+
+extern "C" {
+oamr_vector_t oamr_fault_chain[OAMR_FAULT_VECTORS];
+void oamr_fault_entry(void);
+}
+
+#ifndef OAMR_TEENSY_HOST_TEST
 #define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
 #define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
 #define OAMR_KILL_ROW(n) { (uint32_t)&OAMR_PIN(n, PORTCLEAR), (uint32_t)OAMR_PIN(n, BITMASK), \
                            (uint32_t)&OAMR_PIN(n, DDRREG), (uint32_t)&OAMR_PIN(n, CONFIG) }
 
 extern "C" {
-void (*oamr_fault_chain[7])(void);
 uint32_t oamr_fault_kill_table[6][4];
-void oamr_fault_entry(void);
+void Panic_Temp_isr(void);   /* tempmon.c */
+void unused_interrupt_vector(void); /* startup.c */
+typedef struct {
+    volatile oamr_vector_t *table;
+    uint32_t count;
+    oamr_vector_t crash;
+    oamr_vector_t panic;
+    oamr_vector_t entry;
+    oamr_vector_t *chain;
+} oamr_fault_spec_t;
+/* What the installer wraps, as linked addresses: CI reads this from the ELF
+ * and compares it with the symbol table (thermal panic and table size). */
+extern const oamr_fault_spec_t oamr_fault_manifest;
+__attribute__((used)) const oamr_fault_spec_t oamr_fault_manifest = {
+    _VectorsRam, NVIC_NUM_INTERRUPTS + 16u, unused_interrupt_vector, Panic_Temp_isr,
+    oamr_fault_entry, oamr_fault_chain,
+};
 }
+static_assert(NVIC_NUM_INTERRUPTS + 16u == OAMR_FAULT_VECTORS, "chain covers every vector");
+static_assert(IRQ_TEMPERATURE_PANIC + 16u == OAMR_FAULT_THERMAL_VECTOR, "thermal panic vector");
 
 __attribute__((naked, used)) void oamr_fault_entry(void)
 {
@@ -376,34 +412,49 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
         "bne 2b\n"
         "dsb\n"
         "mrs r0, ipsr\n"
-        "and r0, r0, #0xff\n"
+        "ubfx r0, r0, #0, #9\n"    /* exception number, 9 bits */
+        "cmp r0, #176\n"           /* OAMR_FAULT_VECTORS; never larger on this core */
+        "it hs\n"
+        "movhs r0, #3\n"
         "movw r1, #:lower16:oamr_fault_chain\n"
         "movt r1, #:upper16:oamr_fault_chain\n"
         "ldr r0, [r1, r0, lsl #2]\n"
         "bx r0\n");
 }
 
-static void fault_kill_install(void)
+static bool fault_kill_install(void)
 {
+    const oamr_fault_spec_t *m = &oamr_fault_manifest;
+    /* Opaque to the optimiser: the install really reads the linked manifest
+     * (so it is not folded away and CI checks what the code uses). */
+    asm volatile("" : "+r"(m));
     const uint32_t rows[6][4] = {
         OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
         OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
         OAMR_KILL_ROW(MOTOR1_PWM), OAMR_KILL_ROW(MOTOR2_PWM),
     };
-    uint8_t v;
+    bool safe;
     (void)memcpy(oamr_fault_kill_table, rows, sizeof(rows));
     asm volatile("dsb" ::: "memory");
-    for (v = 3u; v <= 6u; ++v) {
-        if (_VectorsRam[v] == oamr_fault_entry) continue;
-        oamr_fault_chain[v] = _VectorsRam[v];
-        asm volatile("dsb" ::: "memory");
-        _VectorsRam[v] = oamr_fault_entry;
-    }
+    /* Interrupts are masked so no attach can interleave with the scan. */
+    noInterrupts();
+    (void)oamr_fault_wrap_vectors(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
     asm volatile("dsb\nisb" ::: "memory");
+    safe = oamr_fault_vectors_safe(m->table, m->count, m->crash, m->panic, m->entry, m->chain);
+    interrupts();
+    return safe;
 }
 #else
-static void fault_kill_install(void) {}
+void oamr_fault_entry(void) {}
+static bool fault_kill_install(void)
+{
+    (void)oamr_fault_wrap_vectors(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
+                                  test_panic_isr, oamr_fault_entry, oamr_fault_chain);
+    return oamr_fault_vectors_safe(test_vectors, OAMR_TEST_VECTORS, test_crash_handler,
+                                   test_panic_isr, oamr_fault_entry, oamr_fault_chain);
+}
 #endif
+
 
 void teensy_zd_board_safe_start(void)
 {
@@ -419,7 +470,7 @@ void teensy_zd_board_safe_start(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
-    fault_kill_install();
+    teensy_zd.fault_vectors_ok = fault_kill_install() ? 1u : 0u;
 }
 
 void teensy_zd_board_setup(void)
@@ -450,7 +501,9 @@ void teensy_zd_board_setup(void)
                                      (1u << PWM_BITS), &teensy_zd.hooks, now_us, teensy_config);
     oamr_zd_app_set_encoder_source(&teensy_zd.app, OAMR_ZD_ENC_SOURCE_REAL, true);
     teensy_zd.boot_disabled = 1u;
-    if (status != OAMR_STATUS_OK) safety_disable(now_us, CUTOFF_SETUP);
+    if (status != OAMR_STATUS_OK || teensy_zd.fault_vectors_ok == 0u) {
+        safety_disable(now_us, CUTOFF_SETUP);
+    }
 }
 
 void teensy_zd_board_tick(void)
@@ -519,6 +572,10 @@ void teensy_zd_set_enabled(bool enable)
         return;
     }
     safety_reconcile(now_us);
+    if (teensy_zd.fault_vectors_ok == 0u) {
+        safety_disable(now_us, CUTOFF_SETUP); /* fault kill not on every vector (T1) */
+        return;
+    }
     if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) {
         safety_disable(now_us, CUTOFF_LINK);
         return;

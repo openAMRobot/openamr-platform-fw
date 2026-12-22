@@ -13,6 +13,7 @@ typedef struct {
     oamr_drive_safety_hooks_t hooks;
     oamr_zd_output_provider_t provider;
     uint32_t boot_disabled;
+    uint32_t fault_vectors_ok; /* every fatal vector carries the motor kill (T1) */
     uint32_t publish_errors;
     uint64_t odom_taken_us; /* stamp of the last odometry sample handed out */
     /* Only these small scalars are shared with the 1 ms safety ISR. */
