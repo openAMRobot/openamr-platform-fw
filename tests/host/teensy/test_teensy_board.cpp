@@ -322,6 +322,20 @@ static void odometry_is_taken_once_per_fresh_sample(void)
     hand_turn(1); advance(41u);
     CHECK(!teensy_zd_odom_take(&o, &age));
 }
+/* T4 residual: a long latched pause after driving is not an encoder fault. */
+static void long_latched_pause_is_not_a_no_edge_fault(void)
+{
+    drive(); advance(21u);
+    CHECK(!teensy_zd_outputs_enabled());
+    advance(500u);
+    teensy_zd_board_tick();
+    CHECK(teensy_zd.app.backend.st.suspect[0] == 0u && teensy_zd.app.backend.st.suspect[1] == 0u);
+    tick();
+    CHECK(teensy_zd.app.backend.st.valid[0] && teensy_zd.app.backend.st.valid[1]);
+    oamr_zd_odom_t o; uint64_t age;
+    CHECK(teensy_zd_odom_take(&o, &age));
+    CHECK(all_neutral());
+}
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
 {
@@ -378,6 +392,7 @@ int main(void)
     RUN(command_timeout_exact_age_and_disconnect_recovery);
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
+    RUN(long_latched_pause_is_not_a_no_edge_fault);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);
