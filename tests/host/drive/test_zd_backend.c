@@ -114,8 +114,10 @@ static void boots_valid_and_disabled(void)
     CHECK(!app.backend.out.enabled);
     CHECK(app.log.by_event[OAMR_ZD_EVT_BOOT] == 1u);
     CHECK(app.drive_cfg.geometry.track_m == 0.46f);
-    CHECK(app.backend_cfg.command_timeout_us == 500000u);
-    CHECK(oamr_zd_backend_status(&app.backend)->command_timeout_us == 500000u);
+    /* CMD-VEL-TIMEOUT (decisions register, 20 Dec 2026): 200 ms. */
+    CHECK(OAMR_ZD_LAB_COMMAND_TIMEOUT_US == 200000u);
+    CHECK(app.backend_cfg.command_timeout_us == 200000u);
+    CHECK(oamr_zd_backend_status(&app.backend)->command_timeout_us == 200000u);
     /* Stage 1 bench limits approved 14 Dec 2026; ceiling and reject bounds unchanged. */
     CHECK(app.drive_cfg.limits.max_linear_mps == 0.30f);
     CHECK(app.drive_cfg.limits.max_angular_rps == 0.6f);
@@ -197,22 +199,22 @@ static void direction_reversal_passes_neutral(void)
 static void timeout_boundary_injected_clock(void)
 {
     uint64_t t0;
-    CHECK(!oamr_zd_command_fresh(500000u, 0u, 5u));
-    CHECK(oamr_zd_command_fresh(500000u, 1000u, 1000u));
-    CHECK(oamr_zd_command_fresh(500000u, 1000u, 500999u));
-    CHECK(!oamr_zd_command_fresh(500000u, 1000u, 501000u));
-    CHECK(!oamr_zd_command_fresh(500000u, 1000u, 999u)); /* clock back */
+    CHECK(!oamr_zd_command_fresh(200000u, 0u, 5u));
+    CHECK(oamr_zd_command_fresh(200000u, 1000u, 1000u));
+    CHECK(oamr_zd_command_fresh(200000u, 1000u, 200999u));
+    CHECK(!oamr_zd_command_fresh(200000u, 1000u, 201000u));
+    CHECK(!oamr_zd_command_fresh(200000u, 1000u, 999u)); /* clock back */
     setup(true);
     run(50u, true, 0.2, 0.0);
     t0 = now;
-    /* Last command at t0. 24 ticks later (480 ms): fresh, still driving. */
-    run(24u, false, 0.0, 0.0);
-    CHECK(now - t0 == 480000u);
+    /* Last command at t0. 9 ticks later (180 ms): fresh, still driving. */
+    run(9u, false, 0.0, 0.0);
+    CHECK(now - t0 == 180000u);
     CHECK(st()->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     CHECK(app.log.by_event[OAMR_ZD_EVT_CMD_STALE] == 0u);
-    /* Tick at exactly 500 ms: stale, zero targets, one STALE log entry. */
+    /* Tick at exactly 200 ms: stale, zero targets, one STALE log entry. */
     run(1u, false, 0.0, 0.0);
-    CHECK(now - t0 == 500000u);
+    CHECK(now - t0 == 200000u);
     CHECK((st()->inhibit & OAMR_DRIVE_INHIBIT_COMMAND) != 0u);
     CHECK(st()->state == OAMR_DRIVE_STATE_DISABLED);
     CHECK(app.log.by_event[OAMR_ZD_EVT_CMD_STALE] == 1u);

@@ -188,7 +188,7 @@ static void stale_and_reconnect_cmd_vel(void)
     }
     CHECK(oamr_drive_control_status(&app.ctl)->state == OAMR_DRIVE_STATE_TARGETS_PASSED);
     oamr_zd_app_host_activity(&app, now);
-    /* Link lost: no command. After 500 ms the command is stale, the outputs
+    /* Link lost: no command. After 200 ms the command is stale, the outputs
      * go to zero, one STALE entry is logged. */
     oamr_zd_app_host_link(&app, false, now);
     for (i = 0u; i < 25u; ++i) {

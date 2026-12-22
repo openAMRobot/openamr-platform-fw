@@ -32,7 +32,7 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
 - The normal controller runs at 50 Hz. A 1 ms hardware PIT ISR cuts physical outputs on
   control-loop, command or host expiry even while micro-ROS blocks the main loop.
   Timer allocation failure leaves the board uninitialised and outputs disabled.
-- No fresh command for **500 ms** forces neutral/zero duty.
+- No fresh command for **200 ms** forces neutral/zero duty (CMD-VEL-TIMEOUT, fix3.2; was 500 ms).
 - More than **2 s** without host activity requires deliberate re-enable.
 - Agent reconnection, fresh commands or a recovery by themselves never resume motion.
 - FWD/REV changes pass through neutral and zero duty; no direct FWD↔REV transition.
@@ -83,7 +83,7 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 6. Connect the agent; confirm that commands alone cannot move either wheel.
 7. Send `/debug/enable true`, then a fresh low forward command; verify left and right signs.
 8. Exercise low forward, reverse, turn and zero command; log targets, measured RPM and PWM.
-9. Stop command traffic for 500 ms and confirm neutral; stop the agent and confirm immediate
+9. Stop command traffic for 200 ms and confirm neutral; stop the agent and confirm immediate
    disable. Reconnect and verify no resume without another deliberate enable.
 10. Only after a signed no-load pass, proceed to loaded bench and then on-robot low-speed
     driving, recording each physical fault, correction and rerun.
