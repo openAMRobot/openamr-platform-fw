@@ -266,15 +266,17 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         /* The request of the same stop controlword that the controller accepted last is still queued (an earlier episode's, or this one's): that frame is the stop. Another copy behind it would
          * take an element that the stronger stop frame needs, and the elements kept for the stop are one per distinct stop frame (independent firmware audit, 20 Dec, B3). The evidence
          * follows that request. */
-        const uint32_t queued = request_queued(m, (cw == OAMR_CW_QUICK_STOP) ? m->qs_request : m->disable_request) ? ((cw == OAMR_CW_QUICK_STOP) ? m->qs_request : m->disable_request) : 0u;
+        const bool qs = (cw == OAMR_CW_QUICK_STOP);
+        const uint32_t queued = request_queued(m, qs ? m->qs_request : m->disable_request) ? (qs ? m->qs_request : m->disable_request) : 0u;
+        const uint64_t queued_us = qs ? m->qs_request_us : m->disable_request_us; /* the enqueue of that request, not this pass */
 
         if (queued != 0u) {
             m->last_cw = cw;
             m->stop_retries_coalesced += 1u;
             if (m->first_frame_us == 0u) {
-                m->first_frame_us = now_us;
+                m->first_frame_us = queued_us;
             }
-            arm_evidence(m, cw, now_us, queued);
+            arm_evidence(m, cw, queued_us, queued);
             return true;
         }
     }
@@ -289,8 +291,10 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         }
         if (cw == OAMR_CW_QUICK_STOP) {
             m->qs_request = request;
+            m->qs_request_us = accepted_us;
         } else if (cw == OAMR_CW_DISABLE_VOLTAGE) {
             m->disable_request = request;
+            m->disable_request_us = accepted_us;
         }
         if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
             arm_evidence(m, cw, accepted_us, request);
