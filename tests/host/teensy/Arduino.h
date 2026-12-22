@@ -9,6 +9,7 @@
 #define PWM_FREQUENCY 3000
 extern uint32_t test_micros;
 extern int test_interrupt_depth;
+extern uint32_t test_hw_count; /* free-running 24 MHz safety counter double */
 inline uint32_t micros(void) { return test_micros; }
 inline void noInterrupts(void) { ++test_interrupt_depth; }
 inline void interrupts(void) { --test_interrupt_depth; }
