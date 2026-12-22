@@ -74,7 +74,8 @@ void teensy_zd_board_tick(void);
 uint32_t teensy_zd_ctl_lock_depth(void);
 /* Called once per sketch loop pass. After the first deliberate enable, the
  * 1 ms safety PIT latches neutral (cause bit 8) when no pass was seen for
- * 100 ms; a later pass cannot clear it. */
+ * 100 ms; a later pass cannot clear it. The pass checks the previous stamp
+ * before replacing it, so a completed gap >= 100 ms latches too (fix3.3). */
 void teensy_zd_foreground_alive(void);
 
 bool teensy_zd_cmd_vel(const double twist[6]);

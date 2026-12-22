@@ -87,17 +87,46 @@ static void scramble_outputs(void)
         pulled[i] = true;
     }
 }
+static uint32_t pit_phase_us; /* fix3.3: time since the last serviced PIT callback */
+static uint32_t start_micros = 1000u;
 static void advance(unsigned ms)
 {
     for (unsigned i = 0; i < ms; ++i) {
-        test_micros += 1000u; test_hw_count += 24000u; test_timer_callback();
+        test_micros += 1000u; test_hw_count += 24000u; pit_phase_us = 0u; test_timer_callback();
     }
+}
+/* fix3.3 item 1: microsecond steps with the 1 ms PIT at its own phase. The
+ * control IRQ runs whenever the PIT pends it. With defer_last, a callback
+ * due exactly at the end is left to fire_deferred(), so the caller can put a
+ * loop pass first at the same instant. */
+static bool pit_deferred;
+static void fire_pit(void)
+{
+    const unsigned pends = test_ctl_pends;
+    pit_phase_us = 0u; test_timer_callback();
+    if (test_ctl_pends != pends) teensy_zd_board_tick();
+}
+static void advance_us(uint32_t us, bool defer_last = false)
+{
+    while (us > 0u) {
+        const uint32_t room = 1000u - pit_phase_us;
+        const uint32_t step = us < room ? us : room;
+        test_micros += step; test_hw_count += step * 24u; pit_phase_us += step; us -= step;
+        if (pit_phase_us == 1000u) {
+            if (us == 0u && defer_last) { pit_deferred = true; return; }
+            fire_pit();
+        }
+    }
+}
+static void fire_deferred(void)
+{
+    if (pit_deferred) { pit_deferred = false; fire_pit(); }
 }
 static void setup(bool timer = true)
 {
     std::memset(pwm, 0, sizeof(pwm)); std::memset(gpio, 0, sizeof(gpio));
     for (int i = 0; i < 32; ++i) { pin_mode[i] = -1; pwm_muxed[i] = false; pulled[i] = false; }
-    test_micros = 1000u; test_interrupt_depth = 0;
+    test_micros = start_micros; test_interrupt_depth = 0; pit_phase_us = 0u; pit_deferred = false;
     test_hw_count = 0xFFFFFFFFu - 30u * 24000u; /* every test crosses the 32-bit wrap */
     test_encoder_values[0] = test_encoder_values[1] = 0;
     test_timer_callback = nullptr; test_timer_available = timer; test_timer_starts = 0;
@@ -587,6 +616,91 @@ static void foreground_deadline_not_armed_before_enable(void)
     CHECK((teensy_zd.safety_cutoff_mask & (1u << 8)) == 0u);
     CHECK((teensy_zd.safety_seen_mask & (1u << 8)) == 0u);
 }
+/* fix3.3 item 1: any completed loop gap of 100.0 ms or more latches bit 8,
+ * at every PIT phase and whichever of PIT and loop pass comes first at the
+ * boundary; a shorter gap does not. Command, host and tick stay healthy. */
+static bool completed_gap_latches(uint32_t phase_us, uint32_t gap_us, bool pass_first,
+                                  bool *wrapped = nullptr)
+{
+    armed_with_fresh_loop_pass();
+    advance_us(phase_us);
+    teensy_zd_foreground_alive(); command(); teensy_zd_host_activity(); /* last pass */
+    const uint32_t last = (uint32_t)teensy_zd.safety_now_us;
+    advance_us(gap_us, pass_first);
+    teensy_zd_foreground_alive(); /* the loop resumes */
+    fire_deferred();
+    if (wrapped != nullptr) *wrapped = (uint32_t)teensy_zd.safety_now_us < last;
+    command(); teensy_zd_host_activity();
+    for (int i = 0; i < 3; ++i) { advance_us(1000u); teensy_zd_foreground_alive(); }
+    const bool latched = (teensy_zd.safety_cutoff_mask & (1u << 8)) != 0u;
+    CHECK(latched == !teensy_zd_outputs_enabled());
+    if (latched) {
+        CHECK(teensy_zd.safety_cutoff_mask == (1u << 8)); CHECK(all_neutral());
+    } else {
+        CHECK(teensy_zd.safety_cutoff_mask == 0u);
+    }
+    return latched;
+}
+static void any_completed_gap_from_100_ms_latches(void)
+{
+    const uint32_t gaps[] = {99000u, 99900u, 99999u, 100000u, 100001u, 100500u, 101000u};
+    const uint32_t phases[] = {0u, 1u, 250u, 500u, 750u, 999u};
+    for (uint32_t g : gaps) {
+        for (uint32_t p : phases) {
+            CHECK(completed_gap_latches(p, g, false) == (g >= 100000u));
+            CHECK(completed_gap_latches(p, g, true) == (g >= 100000u));
+        }
+    }
+    uint32_t seed = 0x95F1033u;
+    for (int i = 0; i < 200; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t p = (seed >> 8) % 1000u;
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t g = 99000u + (seed >> 8) % 2501u;
+        CHECK(completed_gap_latches(p, g, (seed & 0x10u) != 0u) == (g >= 100000u));
+    }
+}
+static void completed_gap_across_the_32_bit_microsecond_wrap(void)
+{
+    const uint32_t gaps[] = {99999u, 100000u, 100500u};
+    start_micros = 0xFFFFFFFFu - 250000u;
+    for (uint32_t g : gaps) {
+        bool wrapped = false;
+        CHECK(completed_gap_latches(250u, g, false, &wrapped) == (g >= 100000u));
+        CHECK(wrapped);
+    }
+    start_micros = 1000u;
+}
+/* The first call of the resumed pass may be a command or an enable request,
+ * before any PIT has seen the expiry: neither runs on the expired stamp. */
+static void stall_unobserved_by_the_pit(void)
+{
+    armed_with_fresh_loop_pass();
+    advance_us(250u); teensy_zd_foreground_alive(); command(); teensy_zd_host_activity();
+    advance_us(100250u); /* the last PIT saw 99.75 ms, the next one is 0.75 ms away */
+    CHECK(teensy_zd.safety_cutoff_mask == 0u);
+}
+static void command_after_an_unobserved_expiry_is_refused(void)
+{
+    stall_unobserved_by_the_pit();
+    command();
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 8));
+}
+static void enable_after_an_unobserved_expiry_is_refused(void)
+{
+    stall_unobserved_by_the_pit();
+    teensy_zd_set_enabled(true);
+    teensy_zd_foreground_alive();
+    CHECK((teensy_zd.safety_cutoff_mask & (1u << 8)) != 0u);
+    tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); command(); }
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    /* The next deliberate enable starts a fresh baseline. */
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
 {
@@ -654,6 +768,10 @@ int main(void)
     RUN(foreground_deadline_99_100_101_ms);
     RUN(completed_foreground_stall_stays_latched);
     RUN(foreground_deadline_not_armed_before_enable);
+    RUN(any_completed_gap_from_100_ms_latches);
+    RUN(completed_gap_across_the_32_bit_microsecond_wrap);
+    RUN(command_after_an_unobserved_expiry_is_refused);
+    RUN(enable_after_an_unobserved_expiry_is_refused);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);
