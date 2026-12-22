@@ -208,6 +208,12 @@ static void setup(bool timer = true)
 }
 /* 20 ms in which the control IRQ ran once and the sketch loop kept passing. */
 static void tick(void) { advance(20u); teensy_zd_board_tick(); teensy_zd_foreground_alive(); }
+/* fix3.4 item 2: after a latch, true needs a false at least 200 ms earlier. */
+static void acknowledge(void)
+{
+    teensy_zd_set_enabled(false);
+    for (int i = 0; i < 10; ++i) tick();
+}
 static void command(double linear = 0.05)
 {
     const double twist[6] = {linear, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -278,6 +284,7 @@ static void cutoff_latch_and_deliberate_recovery(void)
     teensy_zd_board_tick();
     CHECK(teensy_zd.safety_main_latched != 0u);
     CHECK(teensy_zd.app.host_loss_latched);
+    acknowledge();
     teensy_zd_set_enabled(true);
     tick(); /* seed after rearm */
     CHECK(!oamr_zd_output_provider_armed(&teensy_zd.provider));
@@ -301,6 +308,7 @@ static void command_timeout_exact_age_and_disconnect_recovery(void)
     CHECK(!teensy_zd_outputs_enabled());
     /* Reconcile, then deliberate enable and fresh feedback/command recovers. */
     teensy_zd_board_tick();
+    acknowledge();
     teensy_zd_set_enabled(true);
     tick();
     tick();
@@ -345,7 +353,7 @@ static void interrupted_write_cannot_restore_motion(void)
     CHECK(gpio_injections != 0u);
     CHECK(!teensy_zd_outputs_enabled()); CHECK(pwm[1] == 0 && pwm[5] == 0);
     CHECK(outputs_at_safe_level());
-    inject_on_forward = false; teensy_zd_set_enabled(true); tick(); tick(); command();
+    inject_on_forward = false; acknowledge(); teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
@@ -360,6 +368,7 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
 {
     drive(); advance(21u); teensy_zd_board_tick();
     CHECK(teensy_zd.safety_main_latched != 0u);
+    acknowledge();
     teensy_zd.safety_rearm_hook = inject_after_provider_rearm;
     teensy_zd_set_enabled(true);
     teensy_zd.safety_rearm_hook = NULL;
@@ -369,7 +378,7 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
     CHECK(!teensy_zd_outputs_enabled());
     command(); tick(); CHECK(!teensy_zd_outputs_enabled());
     /* A later deliberate enable can still start a fresh qualified session. */
-    teensy_zd_set_enabled(true); tick(); tick(); command();
+    acknowledge(); teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
@@ -671,7 +680,7 @@ static void encoders_sampled_while_latched(void)
     CHECK(teensy_zd.safety_main_latched != 0u); CHECK(!teensy_zd_outputs_enabled());
     CHECK(all_neutral()); CHECK(teensy_zd.app.backend.out.state == OAMR_ZD_OUT_READY);
     /* Deliberate recovery is unchanged after passive sampling. */
-    teensy_zd_set_enabled(true); tick(); tick(); command();
+    acknowledge(); teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
@@ -750,7 +759,7 @@ static void completed_foreground_stall_stays_latched(void)
         CHECK(teensy_zd.safety_cutoff_mask == (1u << 8)); /* before the command watchdog */
     }
     /* Deliberate re-enable starts a fresh foreground baseline. */
-    teensy_zd_set_enabled(true); tick(); tick(); command();
+    acknowledge(); teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
@@ -842,7 +851,7 @@ static void enable_after_an_unobserved_expiry_is_refused(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); command(); }
     CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
     /* The next deliberate enable starts a fresh baseline. */
-    teensy_zd_set_enabled(true); tick(); tick(); command();
+    acknowledge(); teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
@@ -934,7 +943,7 @@ static void deadline_passes_without_isr(void *ctx)
 }
 static void rearm_refused_after_gap_seen_while_latched(void)
 {
-    drive(); advance(21u); teensy_zd_board_tick();
+    drive(); advance(21u); teensy_zd_board_tick(); acknowledge();
     teensy_zd.safety_rearm_hook = gap_seen_by_latched_isr;
     teensy_zd_set_enabled(true);
     teensy_zd.safety_rearm_hook = NULL;
@@ -944,7 +953,7 @@ static void rearm_refused_after_gap_seen_while_latched(void)
 }
 static void rearm_refused_when_deadline_passed_unserviced(void)
 {
-    drive(); advance(21u); teensy_zd_board_tick();
+    drive(); advance(21u); teensy_zd_board_tick(); acknowledge();
     teensy_zd.safety_rearm_hook = deadline_passes_without_isr;
     teensy_zd_set_enabled(true);
     teensy_zd.safety_rearm_hook = NULL;
@@ -954,7 +963,7 @@ static void rearm_refused_when_deadline_passed_unserviced(void)
 }
 static void clean_rearm_still_works(void)
 {
-    drive(); advance(21u); teensy_zd_board_tick();
+    drive(); advance(21u); teensy_zd_board_tick(); acknowledge();
     teensy_zd_set_enabled(true);
     CHECK(teensy_zd.safety_isr_latched == 0u && teensy_zd.safety_main_latched == 0u);
     tick(); tick(); command();
@@ -1051,9 +1060,10 @@ static void encoder_returns_no_resume_until_deliberate_rearm(void)
     motion_t r = run_motion(0.05, 0.0, 1000u);
     check_stall_trip(r, true, true);
     plant_frozen[0] = plant_frozen[1] = false;
+    teensy_zd_set_enabled(true); /* a true queued before the trip */
     r = run_motion(0.05, 0.0, 2000u);
     CHECK(r.first_drive_ms < 0 && !teensy_zd_outputs_enabled()); CHECK(all_neutral());
-    teensy_zd_set_enabled(true); tick(); tick();
+    acknowledge(); teensy_zd_set_enabled(true); tick(); tick();
     const int32_t before = test_encoder_values[0];
     r = run_motion(0.05, 0.0, 5000u);
     CHECK(r.first_drive_ms >= 0 && r.off_ms < 0); CHECK(teensy_zd_outputs_enabled());
@@ -1127,6 +1137,63 @@ static void progress_threshold_rocking_wrong_sign_and_bursts(void)
     check_stall_trip(r, true, true);
     CHECK((suspect()[0] & SUSPECT_JUMP) == 0u && teensy_zd.app.backend.st.stall_bursts[0] == 1u);
 }
+/* ---- fix3.4 item 2: repeated and queued enables ---- */
+static void duplicate_enable_inside_the_gap_keeps_the_baseline(void)
+{
+    armed_with_fresh_loop_pass();
+    advance_us(250u); teensy_zd_foreground_alive(); command(); teensy_zd_host_activity();
+    const uint32_t stamp = teensy_zd.safety_fg_us;
+    const uint64_t cmd = teensy_zd.safety_cmd_us;
+    const unsigned enables = teensy_zd.provider.enables;
+    advance_us(10000u);
+    teensy_zd_set_enabled(true); /* already armed: ignored */
+    CHECK(teensy_zd.safety_fg_us == stamp && teensy_zd.safety_cmd_us == cmd);
+    CHECK(teensy_zd.provider.enables == enables); CHECK(teensy_zd_outputs_enabled());
+    advance_us(90500u); /* 100.5 ms after the last pass */
+    teensy_zd_foreground_alive();
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 8)); CHECK(!teensy_zd_outputs_enabled());
+    CHECK(all_neutral());
+}
+static void queued_enable_after_expiry(bool pit_first)
+{
+    armed_with_fresh_loop_pass();
+    advance_us(250u); teensy_zd_foreground_alive(); command(); teensy_zd_host_activity();
+    if (pit_first) {
+        stall(150u); /* control ticks continue, no loop pass */
+        CHECK(teensy_zd.safety_cutoff_mask == (1u << 8));
+    } else {
+        advance_us(100500u); /* the PIT before the pass saw 99.75 ms */
+    }
+    teensy_zd_foreground_alive(); /* pass start, then the executor delivers a queued true */
+    teensy_zd_set_enabled(true);
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 8));
+    for (int i = 0; i < 10; ++i) { tick(); command(); teensy_zd_host_activity(); }
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK(teensy_zd.safety_isr_latched != 0u || teensy_zd.safety_main_latched != 0u);
+}
+static void queued_enable_after_pass_first_expiry_is_refused(void) { queued_enable_after_expiry(false); }
+static void queued_enable_after_pit_first_expiry_is_refused(void) { queued_enable_after_expiry(true); }
+static bool enable_then_drive(void)
+{
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    return teensy_zd_outputs_enabled();
+}
+static void acknowledged_enable_boundary_and_recovery(void)
+{
+    queued_enable_after_expiry(false);
+    teensy_zd_set_enabled(false);
+    for (int i = 0; i < 9; ++i) tick();
+    advance_us(19999u); teensy_zd_foreground_alive(); /* 199.999 ms after the false */
+    CHECK(!enable_then_drive());
+    for (int i = 0; i < 15; ++i) tick(); /* the refused attempt used the acknowledgement */
+    CHECK(!enable_then_drive());
+    teensy_zd_set_enabled(false);
+    for (int i = 0; i < 9; ++i) tick();
+    advance_us(20000u); teensy_zd_foreground_alive(); /* exactly 200 ms */
+    CHECK(enable_then_drive());
+    CHECK(teensy_zd.enable_refused == 3u); /* the queued true and two above */
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
@@ -1168,5 +1235,9 @@ int main(void)
     RUN(encoder_returns_no_resume_until_deliberate_rearm);
     RUN(healthy_motion_and_idle_do_not_trip);
     RUN(progress_threshold_rocking_wrong_sign_and_bursts);
+    RUN(duplicate_enable_inside_the_gap_keeps_the_baseline);
+    RUN(queued_enable_after_pass_first_expiry_is_refused);
+    RUN(queued_enable_after_pit_first_expiry_is_refused);
+    RUN(acknowledged_enable_boundary_and_recovery);
     return TEST_END();
 }

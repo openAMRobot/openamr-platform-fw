@@ -176,8 +176,10 @@ void encCalCallback(const void *msgin)
 void enableCallback(const void *msgin)
 {
     const std_msgs__msg__Bool *m = (const std_msgs__msg__Bool *)msgin;
-    /* false is always accepted. true is a deliberate operator request; it
-     * does not itself issue a motor command or bypass feedback checks. */
+    /* false is always accepted and acknowledges the latches so far. true is a
+     * deliberate operator request; it does not itself issue a motor command
+     * or bypass feedback checks. After any latch it is accepted only 200 ms or
+     * more after such a false; while armed it is ignored (fix3.4). */
     teensy_zd_set_enabled(m != NULL && m->data);
 }
 
