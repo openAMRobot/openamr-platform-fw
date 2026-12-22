@@ -322,6 +322,49 @@ static void odometry_is_taken_once_per_fresh_sample(void)
     hand_turn(1); advance(41u);
     CHECK(!teensy_zd_odom_take(&o, &age));
 }
+/* T6: rearm under real timing only; no test-only state change in production. */
+static void gap_seen_by_latched_isr(void *ctx)
+{
+    (void)ctx;
+    test_hw_count += 3000u * 24u; /* one serviced callback after a 3 ms gap */
+    ++rearm_injections;
+    test_timer_callback();
+}
+static void deadline_passes_without_isr(void *ctx)
+{
+    (void)ctx;
+    test_hw_count += 25000u * 24u; /* 25 ms elapse; the ISR is not serviced */
+    ++rearm_injections;
+}
+static void rearm_refused_after_gap_seen_while_latched(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd.safety_rearm_hook = gap_seen_by_latched_isr;
+    teensy_zd_set_enabled(true);
+    teensy_zd.safety_rearm_hook = NULL;
+    CHECK(rearm_injections == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    command(); tick(); CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+}
+static void rearm_refused_when_deadline_passed_unserviced(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd.safety_rearm_hook = deadline_passes_without_isr;
+    teensy_zd_set_enabled(true);
+    teensy_zd.safety_rearm_hook = NULL;
+    CHECK(rearm_injections == 1u);
+    CHECK(teensy_zd.safety_isr_latched != 0u && teensy_zd.safety_main_latched != 0u);
+    CHECK(!teensy_zd_outputs_enabled());
+}
+static void clean_rearm_still_works(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    teensy_zd_set_enabled(true);
+    CHECK(teensy_zd.safety_isr_latched == 0u && teensy_zd.safety_main_latched == 0u);
+    tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
@@ -335,5 +378,8 @@ int main(void)
     RUN(command_timeout_exact_age_and_disconnect_recovery);
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
+    RUN(rearm_refused_after_gap_seen_while_latched);
+    RUN(rearm_refused_when_deadline_passed_unserviced);
+    RUN(clean_rearm_still_works);
     return TEST_END();
 }

@@ -152,10 +152,6 @@ static void safety_cutoff_isr(void)
     if (elapsed > teensy_zd.safety_max_gap_us) teensy_zd.safety_max_gap_us = (uint32_t)elapsed;
     if (raw == 0u) mask |= CUTOFF_CLOCK;
     if (elapsed >= SERVICE_GAP_US) mask |= CUTOFF_GAP;
-    if (teensy_zd.safety_isr_latched != 0u) {
-        neutral_raw(); /* remain neutral until deliberate main-loop enable */
-        return;
-    }
     command = teensy_zd.safety_cmd_us;
     host = teensy_zd.safety_host_us;
     tick = teensy_zd.safety_tick_us;
@@ -165,6 +161,16 @@ static void safety_cutoff_isr(void)
         mask |= CUTOFF_COMMAND;
     }
     if (now < host || now - host > 2000000u) mask |= CUTOFF_HOST;
+    if (teensy_zd.safety_isr_latched != 0u) {
+        neutral_raw(); /* remain neutral until deliberate main-loop enable */
+        /* Still evaluated while latched (T6): a rearm in progress compares
+         * this generation, and the causes stay visible for diagnostics. */
+        if (mask != 0u) {
+            teensy_zd.safety_seen_mask |= mask;
+            ++teensy_zd.safety_events;
+        }
+        return;
+    }
     if (mask == 0u) return;
 
     /* Do not modify app/backend/session objects in interrupt context. Main
@@ -172,20 +178,42 @@ static void safety_cutoff_isr(void)
     neutral_raw();
     teensy_zd.safety_cutoff_mask |= mask;
     ++teensy_zd.safety_cutoffs;
+    ++teensy_zd.safety_events;
     teensy_zd.safety_isr_latched = 1u;
+}
+
+/* The ISR's clock plus the counter time since its last callback, so main
+ * and the ISR stamp on the same free-running counter. Caller masks IRQs
+ * (noInterrupts()/interrupts() do not nest on target). */
+static uint64_t board_now_locked(void)
+{
+    return teensy_zd.safety_now_us +
+           ((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
+            teensy_zd.safety_hw_rem) / HW_TICKS_PER_US;
 }
 
 static uint64_t board_now_us(void)
 {
     uint64_t now;
     noInterrupts();
-    /* The ISR's clock plus the counter time since its last callback, so main
-     * and the ISR stamp on the same free-running counter. */
-    now = teensy_zd.safety_now_us +
-          ((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
-           teensy_zd.safety_hw_rem) / HW_TICKS_PER_US;
+    now = board_now_locked();
     interrupts();
     return now;
+}
+
+/* Rearm commit check under the caller's IRQ mask (T6): real elapsed time
+ * against the new baseline, and an ISR that is overdue counts as a gap even
+ * though it has not run yet. */
+static bool rearm_baseline_holds(void)
+{
+    const uint64_t now = board_now_locked();
+    const uint32_t since_isr_us =
+        (uint32_t)(((uint64_t)(uint32_t)(hw_counter_read() - teensy_zd.safety_hw_last) +
+                    teensy_zd.safety_hw_rem) / HW_TICKS_PER_US);
+    const uint64_t tick = teensy_zd.safety_tick_us;
+    const uint64_t host = teensy_zd.safety_host_us;
+    return teensy_zd.safety_running != 0u && now >= tick && now - tick < LOOP_CUTOFF_US &&
+           now >= host && now - host <= 2000000u && since_isr_us < SERVICE_GAP_US;
 }
 
 static void safety_reconcile(uint64_t now_us)
@@ -501,18 +529,18 @@ void teensy_zd_set_enabled(bool enable)
     teensy_zd.safety_cmd_us = 0u;
     teensy_zd.safety_host_us = now_us;
     teensy_zd.safety_tick_us = now_us;
-    before = teensy_zd.safety_cutoffs;
+    before = teensy_zd.safety_events;
     interrupts();
     ok = oamr_zd_output_provider_request_enable(&teensy_zd.provider, now_us);
 #ifdef OAMR_TEENSY_HOST_TEST
+    /* Test-only event delivery (clock/ISR); production makes every decision. */
     if (teensy_zd.safety_rearm_hook != NULL) {
         teensy_zd.safety_rearm_hook(teensy_zd.safety_rearm_hook_ctx);
-        if (teensy_zd.safety_isr_latched != 0u) ++teensy_zd.safety_cutoffs;
     }
 #endif
     noInterrupts();
-    if (ok && before == teensy_zd.safety_cutoffs && teensy_zd.app.initialised &&
-        teensy_zd.app.host_up) {
+    if (ok && before == teensy_zd.safety_events && rearm_baseline_holds() &&
+        teensy_zd.app.initialised && teensy_zd.app.host_up) {
         teensy_zd.safety_isr_latched = 0u;
         teensy_zd.safety_main_latched = 0u;
         interrupts();
