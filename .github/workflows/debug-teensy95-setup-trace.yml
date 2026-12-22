@@ -281,6 +281,8 @@ jobs:
           b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
           cp "$b/firmware.hex" out/firmware-${{ matrix.variant }}.hex
           cp "$b/firmware.elf" out/firmware-${{ matrix.variant }}.elf
+          # The images carry third-party code (PJRC Wire, Apache-2.0 zd_* files): ship the notices.
+          cp THIRD_PARTY_NOTICES.md LICENSE LICENSE-Apache-2.0 out/
           size=$(ls ~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin/arm-none-eabi-size)
           { echo "commit $GITHUB_SHA"; pio --version; pio pkg list -d "$RUNNER_TEMP/build/linorobot2_hardware/firmware" || true; "$size" out/firmware-${{ matrix.variant }}.elf; } \
             | tee out/info-${{ matrix.variant }}.txt
@@ -312,7 +314,7 @@ jobs:
       - name: SHA256SUMS
         run: |
           cd all
-          sha256sum firmware-*.hex firmware-*.elf > SHA256SUMS
+          sha256sum firmware-*.hex firmware-*.elf THIRD_PARTY_NOTICES.md LICENSE LICENSE-Apache-2.0 > SHA256SUMS
           cat SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
