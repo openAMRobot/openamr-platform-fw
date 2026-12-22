@@ -4,6 +4,7 @@
 
 #include "oamr/zd_session.h"
 #include "teensy_zd_i2c_guard.h"
+#include "teensy_zd_safe_level.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,11 +46,13 @@ typedef struct {
 } teensy_zd_board_t;
 
 extern teensy_zd_board_t teensy_zd;
+/* Per-pin safe level of the six motor outputs, as linked (fix3.2 item 2). */
+extern const oamr_safe_out_t oamr_motor_safe_outputs[OAMR_MOTOR_OUTPUTS];
 /* Every I2Cdev::readBytes of the image (linked wrapper, T7). */
 extern oamr_i2c_stats_t teensy_zd_i2c;
 
 /* Called from the core's startup_middle_hook (before the USB delay and the
- * C++ constructors): the six motor pins become GPIO outputs driven LOW. */
+ * C++ constructors): the six motor pins go to their configured safe level. */
 void teensy_zd_board_early_neutral(void);
 
 /* First call in setup(), before any other initialisation: configures the

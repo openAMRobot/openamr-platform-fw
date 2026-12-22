@@ -7,6 +7,8 @@
 #include "teensy_zd_board.h"
 #include "teensy_zd_command.h"
 #include "encoder.h"
+#include "lino_base_config.h"
+#include "teensy_zd_safe_level.h"
 #include "test_harness.h"
 uint32_t test_micros;
 int test_interrupt_depth;
@@ -21,6 +23,8 @@ unsigned test_ctl_pends;
 bool test_ctl_masked;
 unsigned char test_ctl_priority;
 static int pin_mode[32];
+static bool pwm_muxed[32]; /* pad owned by FlexPWM (analogWrite) until the next pinMode */
+static bool pulled[32];    /* digitalWrite on an input pin: the core enables a pull */
 static bool record_mask;
 static bool masked_at_write;
 static int pwm[32], gpio[32];
@@ -31,16 +35,24 @@ extern "C" bool teensy_output_apply(void *ctx, uint8_t wheel, oamr_zd_dir_t dir,
                                     uint32_t compare, uint32_t period, uint64_t now_us);
 void analogWriteResolution(uint32_t) {}
 void analogWriteFrequency(uint8_t, uint32_t) {}
+uint32_t test_pin_reg(uint8_t pin, uint32_t kind) { return (kind << 8) | pin; }
+static const oamr_safe_out_t safe_cfg[OAMR_MOTOR_OUTPUTS] = OAMR_SAFE_OUTPUTS_INIT;
+static bool is_dir_pin(uint8_t pin)
+{
+    return pin == MOTOR1_IN_A || pin == MOTOR1_IN_B || pin == MOTOR2_IN_A || pin == MOTOR2_IN_B;
+}
 void analogWrite(uint8_t pin, int value)
 {
     pwm[pin] = value;
+    pwm_muxed[pin] = true;
     /* PIT time advances only in advance(), never as a side effect of GPIO. */
 }
 void digitalWrite(uint8_t pin, int value)
 {
     gpio[pin] = value;
+    if (pin < 32u && pin_mode[pin] == INPUT) pulled[pin] = true;
     if (record_mask && test_ctl_masked) masked_at_write = true;
-    if (value == HIGH && inject_on_forward) {
+    if (value == OAMR_ZD_DIR_ACTIVE_LEVEL && is_dir_pin(pin) && inject_on_forward) {
         /* Model preemption at the HIGH write: loop deadline expires here,
          * while command and host sessions remain otherwise valid. */
         teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
@@ -48,7 +60,33 @@ void digitalWrite(uint8_t pin, int value)
         test_timer_callback();
     }
 }
-void pinMode(uint8_t pin, int mode) { if (pin < 32u) pin_mode[pin] = mode; }
+void pinMode(uint8_t pin, int mode)
+{
+    if (record_mask && test_ctl_masked) masked_at_write = true;
+    /* The pad leaves FlexPWM: no duty reaches the pin any more. */
+    if (pin < 32u) { pin_mode[pin] = mode; pwm_muxed[pin] = false; pulled[pin] = false; pwm[pin] = 0; }
+}
+/* fix3.2 item 2: the configured safe level, as the pin double sees it. */
+static bool pin_at_safe_level(uint8_t pin, uint8_t level)
+{
+    if (pwm_muxed[pin]) return false;
+    if (level == OAMR_SAFE_HIGHZ) return pin_mode[pin] == INPUT && !pulled[pin];
+    return pin_mode[pin] == OUTPUT && gpio[pin] == (level == OAMR_SAFE_HIGH ? HIGH : LOW);
+}
+static bool outputs_at_safe_level(void)
+{
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        if (!pin_at_safe_level(safe_cfg[i].pin, safe_cfg[i].level)) return false;
+    }
+    return true;
+}
+static void scramble_outputs(void)
+{
+    for (int i = 0; i < 32; ++i) {
+        pwm[i] = 512; gpio[i] = OAMR_ZD_DIR_ACTIVE_LEVEL; pin_mode[i] = -1; pwm_muxed[i] = true;
+        pulled[i] = true;
+    }
+}
 static void advance(unsigned ms)
 {
     for (unsigned i = 0; i < ms; ++i) {
@@ -58,6 +96,7 @@ static void advance(unsigned ms)
 static void setup(bool timer = true)
 {
     std::memset(pwm, 0, sizeof(pwm)); std::memset(gpio, 0, sizeof(gpio));
+    for (int i = 0; i < 32; ++i) { pin_mode[i] = -1; pwm_muxed[i] = false; pulled[i] = false; }
     test_micros = 1000u; test_interrupt_depth = 0;
     test_hw_count = 0xFFFFFFFFu - 30u * 24000u; /* every test crosses the 32-bit wrap */
     test_encoder_values[0] = test_encoder_values[1] = 0;
@@ -78,12 +117,14 @@ static void drive(void)
     tick(); CHECK(!teensy_zd_outputs_enabled()); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled()); CHECK(pwm[1] != 0 || pwm[5] != 0);
+    /* The running direction pin is driven to the run level. */
+    CHECK((pin_mode[20] == OUTPUT && gpio[20] == OAMR_ZD_DIR_ACTIVE_LEVEL) ||
+          (pin_mode[21] == OUTPUT && gpio[21] == OAMR_ZD_DIR_ACTIVE_LEVEL));
 }
 static void boot_and_configuration(void)
 {
     setup(); CHECK(test_timer_starts == 1u); CHECK(IntervalTimer::test_timer_period_us == 1000u);
-    CHECK(pwm[1] == 0 && pwm[5] == 0);
-    CHECK(gpio[20] == LOW && gpio[21] == LOW && gpio[6] == LOW && gpio[8] == LOW);
+    CHECK(pwm[1] == 0 && pwm[5] == 0); CHECK(outputs_at_safe_level());
     CHECK(teensy_zd.app.backend_cfg.quad[0].counter_bits == 32u);
     CHECK(teensy_zd.app.backend_cfg.quad[1].counter_bits == 32u);
     CHECK(!teensy_zd.app.backend_cfg.quad[0].invert && !teensy_zd.app.backend_cfg.quad[1].invert);
@@ -199,7 +240,7 @@ static void interrupted_write_cannot_restore_motion(void)
                               teensy_zd.safety_now_us);
     CHECK(gpio_injections != 0u);
     CHECK(!teensy_zd_outputs_enabled()); CHECK(pwm[1] == 0 && pwm[5] == 0);
-    CHECK(gpio[20] == LOW && gpio[21] == LOW && gpio[6] == LOW && gpio[8] == LOW);
+    CHECK(outputs_at_safe_level());
     inject_on_forward = false; teensy_zd_set_enabled(true); tick(); tick(); command();
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
@@ -230,8 +271,7 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
 }
 static bool all_neutral(void)
 {
-    return pwm[1] == 0 && pwm[5] == 0 && gpio[20] == LOW && gpio[21] == LOW &&
-           gpio[6] == LOW && gpio[8] == LOW;
+    return pwm[1] == 0 && pwm[5] == 0 && outputs_at_safe_level();
 }
 static int32_t debug_counts(uint8_t w)
 {
@@ -276,20 +316,84 @@ static void entry_points_mask_the_control_tick(void)
     (void)teensy_zd_outputs_enabled(); (void)teensy_zd_inhibit();
     CHECK(!test_ctl_masked && teensy_zd_ctl_lock_depth() == 0u);
 }
-static void early_neutral_drives_all_six_pins_low(void)
+static void early_neutral_applies_the_safe_level_to_all_six_pins(void)
 {
-    for (int i = 0; i < 32; ++i) { gpio[i] = HIGH; pin_mode[i] = 0; }
+    scramble_outputs();
     teensy_zd_board_early_neutral();
-    CHECK(gpio[1] == LOW && gpio[5] == LOW && gpio[20] == LOW && gpio[21] == LOW &&
-          gpio[6] == LOW && gpio[8] == LOW);
-    CHECK(pin_mode[1] == OUTPUT && pin_mode[5] == OUTPUT && pin_mode[20] == OUTPUT &&
-          pin_mode[21] == OUTPUT && pin_mode[6] == OUTPUT && pin_mode[8] == OUTPUT);
+    CHECK(outputs_at_safe_level());
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        CHECK(pin_at_safe_level(safe_cfg[i].pin, safe_cfg[i].level));
+    }
 }
 static void safe_start_neutralises_pins(void)
 {
-    for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
+    scramble_outputs();
     teensy_zd_board_safe_start();
     CHECK(all_neutral());
+}
+/* fix3.2 item 2: the fault kill rows carry the same per-pin level as the
+ * boot hook, and executing them (the algorithm of the naked handler) leaves
+ * every pin at its configured level from any prior state. */
+extern "C" oamr_kill_row_t oamr_fault_kill_table[OAMR_MOTOR_OUTPUTS];
+static void fault_kill_rows_follow_the_safe_level_table(void)
+{
+    uint32_t dr[32], gdir[32], pad[32], mux[32];
+    teensy_zd_board_safe_start();
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t pin = safe_cfg[i].pin;
+        const oamr_kill_row_t *r = &oamr_fault_kill_table[i];
+        CHECK(r->level == safe_cfg[i].level);
+        CHECK((r->mux_reg & 0xFFu) == pin && (r->mux_reg >> 8) == 5u);
+        CHECK(oamr_kill_row_matches(r, safe_cfg[i].level, test_pin_reg(pin, 1u),
+                                    test_pin_reg(pin, 2u), test_pin_bit(pin),
+                                    test_pin_reg(pin, 3u), test_pin_reg(pin, 4u),
+                                    test_pin_reg(pin, 5u)));
+        dr[pin] = OAMR_ZD_DIR_ACTIVE_LEVEL ? test_pin_bit(pin) : 0u;
+        gdir[pin] = test_pin_bit(pin);  /* driven */
+        pad[pin] = 0x1000u | 0xB0u;     /* PKE (bit 12) set: a keeper/pull */
+        mux[pin] = 1u;                  /* FlexPWM ALT1 */
+    }
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const oamr_kill_row_t *r = &oamr_fault_kill_table[i];
+        const uint8_t pin = (uint8_t)(r->latch_reg & 0xFFu);
+        if ((r->latch_reg >> 8) == 1u) dr[pin] |= r->bit; else dr[pin] &= ~r->bit;
+        gdir[r->gdir_reg & 0xFFu] = (gdir[r->gdir_reg & 0xFFu] & ~r->bit) | r->gdir_out;
+    }
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const oamr_kill_row_t *r = &oamr_fault_kill_table[i];
+        pad[r->pad_reg & 0xFFu] = r->pad_val;
+        mux[r->mux_reg & 0xFFu] = OAMR_KILL_MUX_GPIO;
+    }
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t pin = safe_cfg[i].pin;
+        const uint32_t bit = test_pin_bit(pin);
+        CHECK(mux[pin] == OAMR_KILL_MUX_GPIO && (pad[pin] & 0x1000u) == 0u);
+        if (safe_cfg[i].level == OAMR_SAFE_HIGHZ) {
+            CHECK((gdir[pin] & bit) == 0u);
+        } else {
+            CHECK((gdir[pin] & bit) != 0u);
+            CHECK(((dr[pin] & bit) != 0u) == (safe_cfg[i].level == OAMR_SAFE_HIGH));
+        }
+    }
+    CHECK(teensy_zd.fault_vectors_ok == 1u || !teensy_zd.app.initialised);
+}
+/* Each neutral path, one after the other, under the configured levels. */
+static void every_neutral_path_applies_the_safe_level(void)
+{
+    scramble_outputs(); teensy_zd_board_early_neutral(); CHECK(all_neutral());   /* boot hook */
+    scramble_outputs(); teensy_zd_board_safe_start(); CHECK(all_neutral());      /* setup() */
+    drive(); advance(21u); CHECK(all_neutral());                     /* PIT cutoff (tick deadline) */
+    scramble_outputs(); advance(1u); CHECK(all_neutral());           /* latched PIT, every 1 ms */
+    teensy_zd_board_tick(); CHECK(all_neutral());                    /* latched control tick */
+    CHECK(teensy_output_apply(NULL, 0u, OAMR_ZD_DIR_NONE, 0u, 1024u, teensy_zd.safety_now_us));
+    CHECK(all_neutral());                                            /* neutral write */
+    CHECK(!teensy_output_apply(NULL, 1u, OAMR_ZD_DIR_FWD, 512u, 1024u, teensy_zd.safety_now_us));
+    CHECK(all_neutral());                                            /* refused write */
+    drive(); teensy_zd_set_enabled(false); CHECK(all_neutral());     /* /debug/enable false */
+    drive(); teensy_zd_host_link(false); CHECK(all_neutral());       /* disconnect */
+    drive(); command(0.0);
+    for (int i = 0; i < 40; ++i) { tick(); command(0.0); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled()); CHECK(all_neutral());        /* zero duty while enabled */
 }
 /* T1: the RAM vector table as the Teensy 1.60 core leaves it before setup():
  * every slot at the crash handler except PendSV/SysTick, and the enabled
@@ -533,7 +637,9 @@ int main(void)
     RUN(fault_chain_keeps_the_original_handler);
     RUN(control_tick_is_paced_by_the_pit);
     RUN(entry_points_mask_the_control_tick);
-    RUN(early_neutral_drives_all_six_pins_low);
+    RUN(early_neutral_applies_the_safe_level_to_all_six_pins);
+    RUN(fault_kill_rows_follow_the_safe_level_table);
+    RUN(every_neutral_path_applies_the_safe_level);
     RUN(coalesced_callbacks_expire_on_first_callback);
     RUN(one_missed_period_latches_service_gap); RUN(late_but_serviced_callback_is_not_a_gap);
     RUN(stopped_counter_latches); RUN(main_and_isr_share_the_counter);

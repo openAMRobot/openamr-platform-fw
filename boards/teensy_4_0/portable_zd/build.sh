@@ -45,6 +45,7 @@ cp "$PORTABLE/firmware.ino" "$PORTABLE/teensy_zd_board.cpp" \
    "$PORTABLE/teensy_zd_board.h" "$PORTABLE/teensy_zd_command.h" \
    "$PORTABLE/teensy_zd_budget.h" "$PORTABLE/teensy_zd_fault.h" \
    "$PORTABLE/teensy_zd_i2c_guard.h" "$PORTABLE/teensy_zd_imu_health.h" \
+   "$PORTABLE/teensy_zd_safe_level.h" \
    "$BASE/firmware/src/"
 # PlatformIO discovers direct children of lib/. Each portable library has
 # its own src/ root; the backend occurs exactly once in the dependency graph.
