@@ -42,7 +42,8 @@ counts and does not invert them again. AS5040 A/B must remain at **3.3 V**, neve
   each wheel must show **2 counts** of progress in the commanded direction within
   **200 ms**; otherwise both outputs go neutral, the board latches cause **bit 9** in `[24]`
   and the wheel shows suspect `0x08`. Dither zeros, repeated commands, rocking or
-  wrong-sign counts and single steps above 64 counts do not restart the window. A wheel
+  wrong-sign counts and single steps above 64 counts do not restart the window; only net
+  progress past the reading of the last progress counts (fix3.5). A wheel
   target at or below 0.1 rpm is zero demand (not driven). At 0.05 m/s, 1,024 counts/rev,
   an edge is expected every 12.3 ms (16 counts per window); a steady wheel request below
   about 0.006 m/s trips by design. Development values, not measured breakaway times

@@ -1190,6 +1190,11 @@ static void healthy_motion_and_idle_do_not_trip(void)
 }
 /* Counts injected by hand (plant frozen), at 0.05 m/s. */
 static int inject_mode;
+/* Astra fix3.4 re-check section 1: a bounded excursion every 120 ms, with a
+ * burst (> 64 counts) on one leg; never past the starting reading. The
+ * first call after the first drive has since = 20. */
+static const int32_t rock_back_burst[6] = {-65, 33, 32, 0, 0, 0};
+static const int32_t rock_fwd_burst[6] = {-33, -32, 65, 0, 0, 0};
 static void inject_counts(int since)
 {
     int32_t d = 0;
@@ -1200,15 +1205,17 @@ static void inject_counts(int since)
     case 2: d = (since / 20) % 2 == 0 ? -1 : 1; break;     /* rocking 0/1 */
     case 3: d = -3; break;                                 /* wrong sign */
     case 4: d = since == 100 ? 100 : 0; break;             /* one burst (no JUMP: < 512) */
+    case 5: d = rock_back_burst[(since / 20 - 1) % 6]; break; /* fix3.5: burst back, small return */
+    case 6: d = rock_fwd_burst[(since / 20 - 1) % 6]; break;  /* small back, burst return */
     default: break;
     }
     test_encoder_values[0] += d; test_encoder_values[1] += d;
 }
-static motion_t injected_run(int mode)
+static motion_t injected_run(int mode, unsigned ms = 1500u)
 {
     start_motion(); plant_frozen[0] = plant_frozen[1] = true;
     inject_mode = mode; per_tick = inject_counts;
-    const motion_t r = run_motion(0.05, 0.0, 1500u);
+    const motion_t r = run_motion(0.05, 0.0, ms);
     per_tick = nullptr;
     return r;
 }
@@ -1227,6 +1234,17 @@ static void progress_threshold_rocking_wrong_sign_and_bursts(void)
     r = injected_run(4);
     check_stall_trip(r, true, true);
     CHECK((suspect()[0] & SUSPECT_JUMP) == 0u && teensy_zd.app.backend.st.stall_bursts[0] == 1u);
+}
+/* fix3.5 item 1: only net progress past the starting reading counts. */
+static void rocking_with_a_burst_trips_like_frozen_counts(void)
+{
+    for (int mode = 5; mode <= 6; ++mode) {
+        const motion_t r = injected_run(mode, 5040u);
+        std::printf("  fix3.5 rocking (burst %s): first drive %d ms, outputs off %d ms, %u active ticks\n",
+                    mode == 5 ? "back" : "forward", r.first_drive_ms, r.off_ms, r.active_ticks);
+        check_stall_trip(r, true, true);
+        CHECK(teensy_zd.app.backend.st.stall_bursts[0] >= 1u);
+    }
 }
 /* ---- fix3.4 item 2: repeated and queued enables ---- */
 static void duplicate_enable_inside_the_gap_keeps_the_baseline(void)
@@ -1396,6 +1414,7 @@ int main(void)
     RUN(encoder_returns_no_resume_until_deliberate_rearm);
     RUN(healthy_motion_and_idle_do_not_trip);
     RUN(progress_threshold_rocking_wrong_sign_and_bursts);
+    RUN(rocking_with_a_burst_trips_like_frozen_counts);
     RUN(duplicate_enable_inside_the_gap_keeps_the_baseline);
     RUN(queued_enable_after_pass_first_expiry_is_refused);
     RUN(queued_enable_after_pit_first_expiry_is_refused);
