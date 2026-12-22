@@ -295,6 +295,10 @@ static bool send_cw(oamr_motion_t *m, uint16_t cw, uint64_t now_us)
         } else if (cw == OAMR_CW_DISABLE_VOLTAGE) {
             m->disable_request = request;
             m->disable_request_us = accepted_us;
+        } else {
+            /* A command queued behind a stop controlword drains after it: that stop can no longer stand in for a later one (22 Dec follow-up check, F2). */
+            m->qs_request = 0u;
+            m->disable_request = 0u;
         }
         if ((cw == OAMR_CW_QUICK_STOP || cw == OAMR_CW_DISABLE_VOLTAGE) && (m->state == OAMR_MOTION_DISABLING || m->state == OAMR_MOTION_STOPPING)) {
             arm_evidence(m, cw, accepted_us, request);
