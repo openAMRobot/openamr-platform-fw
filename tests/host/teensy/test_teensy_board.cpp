@@ -219,15 +219,63 @@ static bool all_neutral(void)
     return pwm[1] == 0 && pwm[5] == 0 && gpio[20] == LOW && gpio[21] == LOW &&
            gpio[6] == LOW && gpio[8] == LOW;
 }
+static int32_t debug_counts(uint8_t w)
+{
+    oamr_zd_debug_t d;
+    teensy_zd_debug(&d);
+    return d.wheel[w].counts;
+}
+static void hand_turn(int ticks)
+{
+    for (int i = 0; i < ticks; ++i) {
+        test_encoder_values[0] += 7; test_encoder_values[1] -= 5; tick();
+    }
+}
 static void safe_start_neutralises_pins(void)
 {
     for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
     teensy_zd_board_safe_start();
     CHECK(all_neutral());
 }
+/* T4: encoders are sampled while a cutoff latch is set; outputs stay neutral. */
+static void encoders_sampled_while_latched(void)
+{
+    drive(); advance(21u); teensy_zd_board_tick();
+    CHECK(teensy_zd.safety_main_latched != 0u && teensy_zd.safety_isr_latched != 0u);
+    const int32_t c0 = debug_counts(0), c1 = debug_counts(1);
+    command();
+    hand_turn(10);
+    CHECK(debug_counts(0) == c0 + 70 && debug_counts(1) == c1 - 50);
+    CHECK(teensy_zd.safety_main_latched != 0u); CHECK(!teensy_zd_outputs_enabled());
+    CHECK(all_neutral()); CHECK(teensy_zd.app.backend.out.state == OAMR_ZD_OUT_READY);
+    /* Deliberate recovery is unchanged after passive sampling. */
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+/* T4: an odometry sample is handed out once; a cached pose is never restamped. */
+static void odometry_is_taken_once_per_fresh_sample(void)
+{
+    oamr_zd_odom_t o;
+    uint64_t age = 1u;
+    drive(); advance(21u); teensy_zd_board_tick();
+    hand_turn(3);
+    CHECK(teensy_zd_odom_take(&o, &age)); CHECK(o.valid); CHECK(age == 0u);
+    CHECK(!teensy_zd_odom_take(&o, &age)); CHECK(!o.valid);
+    CHECK(o.linear_mps == 0.0f && o.angular_rps == 0.0f);
+    /* Sampling stops (no tick): time passes, nothing new is published. */
+    advance(30u);
+    CHECK(!teensy_zd_odom_take(&o, &age)); CHECK(!o.valid);
+    hand_turn(1);
+    CHECK(teensy_zd_odom_take(&o, &age)); CHECK(o.valid);
+    /* A valid but old sample is not fresh either. */
+    hand_turn(1); advance(41u);
+    CHECK(!teensy_zd_odom_take(&o, &age));
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
+    RUN(encoders_sampled_while_latched); RUN(odometry_is_taken_once_per_fresh_sample);
     RUN(boot_and_configuration); RUN(no_timer_never_initialises_outputs);
     RUN(blocked_main_loop_cuts_output); RUN(command_timeout_boundary_with_live_loop);
     RUN(cutoff_latch_and_deliberate_recovery);
