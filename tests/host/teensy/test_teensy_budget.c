@@ -124,12 +124,13 @@ static void write_progress_stops_at_shared_deadline(void)
     oamr_io_bound_t b = {false, 0u, 0u, 0u};
     uint8_t err = 7u;
     size_t n;
-    f.now_us = 0xFFFFF000u;                       /* crosses the 32-bit wrap */
-    oamr_io_bound_to_tick(&b, 0xFFFFF000u + 2000u); /* deadline 1 ms ahead */
+    f.now_us = 0xFFFFFF00u;                       /* the deadline lies past the 32-bit wrap */
+    oamr_io_bound_to_tick(&b, 0xFFFFFF00u + 2000u); /* deadline 1 ms ahead */
     n = oamr_io_write(&p, &b, frame, sizeof(frame), OAMR_UROS_WRITE_DEADLINE_US, &err);
     CHECK(n < sizeof(frame));
     CHECK(err == 1u && b.cut_writes == 1u);
-    CHECK((uint32_t)(f.now_us - 0xFFFFF000u) <= 1000u + f.write_cost_us);
+    CHECK(f.now_us < 0x1000u); /* it did wrap */
+    CHECK((uint32_t)(f.now_us - 0xFFFFFF00u) <= 1000u + f.write_cost_us);
     /* Unbounded (session setup): the per-call limit applies, also on progress. */
     oamr_io_unbound(&b);
     f.writes = 0u; f.written = 0u;
@@ -192,44 +193,123 @@ static void short_i2c_read_invalidates_only_its_sample(void)
     CHECK(published == 2u && s.reads == 10u && s.short_reads == 3u);
 }
 
-/* Item 7 (bench finding 9): a frozen IMU stops being published, a bounded
- * recovery is requested, and publication resumes on the first new sample. */
-static void frozen_imu_is_withheld_and_recovered(void)
+/* Item 7 / fix3.1: per-axis stale detection (Astra fix3 review: a constant
+ * gyro z of 2.278 rad/s with ordinary accelerometer noise passed 100/100). */
+static double noise(unsigned i, unsigned k)
+{
+    /* deterministic, never repeats on consecutive samples */
+    return 0.0006 * (double)((i * 7u + k * 13u) % 11u) - 0.003;
+}
+
+static void sample_of(double v[6], unsigned i, double gz)
+{
+    v[0] = 0.0; v[1] = 0.0; v[2] = gz;
+    v[3] = 0.12 + noise(i, 1u); v[4] = -0.31 + noise(i, 2u); v[5] = 9.79 + noise(i, 3u);
+}
+
+static void stuck_yaw_with_accel_noise_is_rejected_100_of_100(void)
 {
     oamr_imu_health_t h;
-    const double frozen[6] = {0.0, 0.0, 2.278, 0.12, -0.31, 9.79};
     unsigned published = 0u;
     unsigned i;
-    (void)memset(&h, 0, sizeof(h));
+    oamr_imu_health_init(&h, true);
     for (i = 0u; i < 100u; ++i) {
-        if (oamr_imu_health_sample(&h, frozen, true)) ++published;
+        double v[6];
+        sample_of(v, i, 2.278);
+        if (oamr_imu_health_sample(&h, v, true)) ++published;
     }
-    CHECK(published == OAMR_IMU_STUCK_SAMPLES - 1u); /* 0.48 s, then nothing */
-    CHECK(h.stuck && h.stuck_events == 1u && oamr_imu_health_fault(&h));
-    CHECK(oamr_imu_recovery_due(&h, 1000u));
-    oamr_imu_recovery_done(&h, 1000u, true);
-    CHECK(!oamr_imu_recovery_due(&h, 2999u));
-    CHECK(!oamr_imu_health_sample(&h, frozen, true)); /* still the same words */
-    CHECK(oamr_imu_recovery_due(&h, 3000u));
+    CHECK(published == 0u);
+    CHECK((h.stale_axes & 0x4u) != 0u && (h.stale_axes & 0x38u) == 0u);
+    CHECK(oamr_imu_recovery_due(&h, 0u));
+}
+
+static void yaw_freezing_mid_run_leaks_at_most_two_samples(void)
+{
+    oamr_imu_health_t h;
+    unsigned published_frozen = 0u;
+    unsigned i;
+    oamr_imu_health_init(&h, true);
+    for (i = 0u; i < 50u; ++i) { /* turning: z changes every sample */
+        double v[6];
+        sample_of(v, i, 0.5 + 0.0002 * (double)(i % 7u) + 0.00001 * (double)i);
+        (void)oamr_imu_health_sample(&h, v, true);
+    }
+    CHECK(h.eligible == 48u); /* only the warm-up was withheld */
+    for (i = 50u; i < 150u; ++i) {
+        double v[6];
+        sample_of(v, i, 0.75);
+        if (oamr_imu_health_sample(&h, v, true)) ++published_frozen;
+    }
+    CHECK(published_frozen <= OAMR_IMU_GYRO_REPEAT - 1u);
+    /* Release only after OAMR_IMU_RELEASE changing samples on that axis. */
+    for (i = 150u; i < 150u + OAMR_IMU_RELEASE - 1u; ++i) {
+        double v[6];
+        sample_of(v, i, 0.6 + 0.001 * (double)(i - 150u));
+        CHECK(!oamr_imu_health_sample(&h, v, true));
+    }
     {
-        const double moved[6] = {0.0, 0.0, 0.0, 0.11, -0.30, 9.81};
-        CHECK(oamr_imu_health_sample(&h, moved, true));
-        CHECK(!h.stuck && !oamr_imu_health_fault(&h) && !oamr_imu_recovery_due(&h, 9000u));
+        double v[6];
+        sample_of(v, 999u, 0.9);
+        CHECK(oamr_imu_health_sample(&h, v, true));
     }
 }
 
-static void imu_at_rest_is_not_stuck(void)
+static void legitimate_rest_is_published(void)
 {
     oamr_imu_health_t h;
     unsigned i;
-    (void)memset(&h, 0, sizeof(h));
+    oamr_imu_health_init(&h, true);
     for (i = 0u; i < 500u; ++i) {
-        /* gyro zeroed by the driver deadband, accelerometer LSB noise */
-        const double v[6] = {0.0, 0.0, 0.0, 0.0006 * (double)(i % 3u), -0.0006 * (double)(i % 2u),
-                             9.81};
-        CHECK(oamr_imu_health_sample(&h, v, true));
+        double v[6];
+        sample_of(v, i, 0.0); /* deadband: gyro exactly zero, accel noise */
+        (void)oamr_imu_health_sample(&h, v, true);
     }
-    CHECK(!h.stuck && h.published == 500u && h.stuck_events == 0u);
+    CHECK(h.eligible == 500u - OAMR_IMU_WARMUP && h.stale_events == 0u);
+}
+
+static void frozen_sensor_at_rest_is_rejected(void)
+{
+    oamr_imu_health_t h;
+    const double v[6] = {0.0, 0.0, 0.0, 0.12, -0.31, 9.79};
+    unsigned i;
+    oamr_imu_health_init(&h, true);
+    for (i = 0u; i < 100u; ++i) (void)oamr_imu_health_sample(&h, v, true);
+    CHECK(h.eligible <= OAMR_IMU_ACCEL_REPEAT - 1u - OAMR_IMU_WARMUP);
+    CHECK((h.stale_axes & 0x38u) == 0x38u);
+}
+
+static void out_of_range_gyro_is_rejected(void)
+{
+    oamr_imu_health_t h;
+    unsigned i;
+    unsigned published = 0u;
+    oamr_imu_health_init(&h, true);
+    for (i = 0u; i < 20u; ++i) {
+        double v[6];
+        sample_of(v, i, 4.36 + 0.001 * (double)i); /* at full scale */
+        if (oamr_imu_health_sample(&h, v, true)) ++published;
+    }
+    CHECK(published == 0u && (h.last_reason & OAMR_IMU_WITHHELD_RANGE) != 0u);
+}
+
+static void rejected_calibration_withholds_everything(void)
+{
+    oamr_imu_health_t h;
+    const double ok1[3] = {0.02, -0.03, 0.01}, ok2[3] = {0.021, -0.035, 0.012};
+    const double moved[3] = {0.02, -0.03, 0.06}; /* turned during calibration */
+    const double big[3] = {0.2, 0.0, 0.0};
+    unsigned i;
+    CHECK(oamr_imu_cal_accept(ok1, ok2, 0u));
+    CHECK(!oamr_imu_cal_accept(ok1, ok2, 1u));
+    CHECK(!oamr_imu_cal_accept(ok1, moved, 0u));
+    CHECK(!oamr_imu_cal_accept(big, big, 0u));
+    oamr_imu_health_init(&h, false);
+    for (i = 0u; i < 50u; ++i) {
+        double v[6];
+        sample_of(v, i, 0.0);
+        CHECK(!oamr_imu_health_sample(&h, v, true));
+    }
+    CHECK((h.last_reason & OAMR_IMU_WITHHELD_CAL) != 0u);
 }
 
 static void failing_reads_request_bounded_recovery(void)
@@ -237,7 +317,7 @@ static void failing_reads_request_bounded_recovery(void)
     oamr_imu_health_t h;
     const double v[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 9.81};
     unsigned i;
-    (void)memset(&h, 0, sizeof(h));
+    oamr_imu_health_init(&h, true);
     for (i = 0u; i < OAMR_IMU_FAIL_LIMIT - 1u; ++i) CHECK(!oamr_imu_health_sample(&h, v, false));
     CHECK(!oamr_imu_recovery_due(&h, 0u));
     CHECK(!oamr_imu_health_sample(&h, v, false));
@@ -248,8 +328,47 @@ static void failing_reads_request_bounded_recovery(void)
         for (k = 0u; k < OAMR_IMU_FAIL_LIMIT; ++k) (void)oamr_imu_health_sample(&h, v, false);
         if (oamr_imu_recovery_due(&h, now)) oamr_imu_recovery_done(&h, now, false);
     }
-    CHECK(h.recoveries == OAMR_IMU_RECOVERY_MAX); /* then it gives up: reboot needed */
-    CHECK(oamr_imu_health_sample(&h, v, true)); /* a good read publishes again */
+    CHECK(h.recoveries == OAMR_IMU_RECOVERY_MAX);
+    CHECK(!oamr_imu_health_sample(&h, v, true)); /* warm-up after the restart */
+}
+
+/* Item 3: the slow-read backoff across the 2^31 and 2^32 millis() boundaries. */
+static void backoff_is_correct_across_uptime_boundaries(void)
+{
+    static const uint32_t starts[4] = {0u, 0x7FFFFE00u, 0x7FFFFFFFu, 0xFFFFFF00u};
+    oamr_imu_backoff_t b = {false, 0u};
+    unsigned i;
+    /* Never started: never blocks, at any uptime. */
+    CHECK(!oamr_imu_backoff_blocks(&b, 0x80000000u));
+    CHECK(!oamr_imu_backoff_blocks(&b, 0xFFFFFFFFu));
+    for (i = 0u; i < 4u; ++i) {
+        oamr_imu_backoff_start(&b, starts[i]);
+        CHECK(oamr_imu_backoff_blocks(&b, starts[i]));
+        CHECK(oamr_imu_backoff_blocks(&b, starts[i] + OAMR_IMU_BACKOFF_MS - 1u));
+        CHECK(!oamr_imu_backoff_blocks(&b, starts[i] + OAMR_IMU_BACKOFF_MS));
+        /* Retired: a later time half a range away does not block again. */
+        CHECK(!oamr_imu_backoff_blocks(&b, starts[i] + 0x80000000u));
+    }
+}
+
+/* T3 fix3.1: bytes already queued are not drained past the deadline. */
+static void read_stops_draining_at_deadline(void)
+{
+    uint8_t buf[64];
+    fake_port_t f = {0u, 0u, 0, 0u, 0u, 42, 10u};
+    oamr_io_port_t p = port_of(&f);
+    oamr_io_bound_t b = {false, 0u, 0u, 0u};
+    uint8_t err = 7u;
+    size_t n;
+    f.now_us = 1001u;
+    oamr_io_bound_to_tick(&b, 2000u); /* deadline 1000: already 1 us past */
+    n = oamr_io_read(&p, &b, buf, sizeof(buf), 10000u, &err);
+    CHECK(n <= OAMR_IO_RX_CHECK_BYTES && b.cut_reads == 1u);
+    CHECK(f.now_us - 1001u <= 10u * (OAMR_IO_RX_CHECK_BYTES + 1u));
+    /* Unbounded (session setup): the queued bytes are returned. */
+    oamr_io_unbound(&b);
+    n = oamr_io_read(&p, &b, buf, sizeof(buf), 10000u, &err);
+    CHECK(n == 42u - OAMR_IO_RX_CHECK_BYTES);
 }
 
 int main(void)
@@ -262,8 +381,14 @@ int main(void)
     RUN(write_progress_stops_at_shared_deadline);
     RUN(read_never_waits_past_shared_deadline);
     RUN(short_i2c_read_invalidates_only_its_sample);
-    RUN(frozen_imu_is_withheld_and_recovered);
-    RUN(imu_at_rest_is_not_stuck);
+    RUN(stuck_yaw_with_accel_noise_is_rejected_100_of_100);
+    RUN(yaw_freezing_mid_run_leaks_at_most_two_samples);
+    RUN(legitimate_rest_is_published);
+    RUN(frozen_sensor_at_rest_is_rejected);
+    RUN(out_of_range_gyro_is_rejected);
+    RUN(rejected_calibration_withholds_everything);
     RUN(failing_reads_request_bounded_recovery);
+    RUN(backoff_is_correct_across_uptime_boundaries);
+    RUN(read_stops_draining_at_deadline);
     return TEST_END();
 }

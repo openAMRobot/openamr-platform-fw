@@ -150,8 +150,13 @@ static inline size_t oamr_io_write(const oamr_io_port_t *p, oamr_io_bound_t *b,
     return sent;
 }
 
+/* Receive bytes copied between two deadline checks (fix3.1: queued bytes
+ * are no longer drained past the deadline). */
+#define OAMR_IO_RX_CHECK_BYTES 16u
+
 /* Returns what has arrived, waiting at most wait_us for the first byte and
- * never past the shared deadline. An empty read is not a transport fault. */
+ * never past the shared deadline, also while draining queued bytes. An empty
+ * read is not a transport fault. */
 static inline size_t oamr_io_read(const oamr_io_port_t *p, oamr_io_bound_t *b, uint8_t *buf,
                                   size_t len, uint32_t wait_us, uint8_t *errcode)
 {
@@ -160,17 +165,22 @@ static inline size_t oamr_io_read(const oamr_io_port_t *p, oamr_io_bound_t *b, u
     if (errcode != NULL) *errcode = 0u;
     for (;;) {
         uint32_t now_us;
+        bool cut = false;
         while (got < len) {
             int c = p->read_byte(p->ctx);
             if (c < 0) break;
             buf[got++] = (uint8_t)c;
+            if (got % OAMR_IO_RX_CHECK_BYTES == 0u && oamr_io_expired(b, p->now_us(p->ctx))) {
+                cut = true;
+                break;
+            }
         }
         now_us = p->now_us(p->ctx);
-        if (got != 0u || (uint32_t)(now_us - start_us) >= wait_us) break;
-        if (oamr_io_expired(b, now_us)) {
+        if (cut || (got == 0u && oamr_io_expired(b, now_us))) {
             ++b->cut_reads;
             break;
         }
+        if (got != 0u || (uint32_t)(now_us - start_us) >= wait_us) break;
     }
     return got;
 }
