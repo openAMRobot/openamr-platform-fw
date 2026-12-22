@@ -294,18 +294,35 @@ static void neutral_raw(void)
 }
 
 /* Caller masks IRQs. Latches exactly as the PIT does; main reconciles. */
-static void foreground_check_locked(uint64_t now)
+/* A deadline found expired in loop context latches exactly as the PIT
+ * would have. Caller masks IRQs. */
+static void latch_locked(uint32_t cause)
 {
-    if (!foreground_expired((uint32_t)now)) return;
     if (teensy_zd.safety_isr_latched != 0u) {
-        teensy_zd.safety_seen_mask |= CUTOFF_FOREGROUND;
+        teensy_zd.safety_seen_mask |= cause;
         return;
     }
     neutral_raw();
-    teensy_zd.safety_cutoff_mask |= CUTOFF_FOREGROUND;
+    teensy_zd.safety_cutoff_mask |= cause;
     ++teensy_zd.safety_cutoffs;
     ++teensy_zd.safety_events;
     teensy_zd.safety_isr_latched = 1u;
+}
+static void foreground_check_locked(uint64_t now)
+{
+    if (foreground_expired((uint32_t)now)) latch_locked(CUTOFF_FOREGROUND);
+}
+/* The command watchdog by construction (Astra fix3.5 check): the previous
+ * command's age is checked in the masked section that replaces its stamp,
+ * so a command that arrives at >= 200 ms, before the next PIT callback has
+ * seen the expiry, latches instead of renewing the session. Caller masks
+ * IRQs. */
+static void command_check_locked(uint64_t now)
+{
+    const uint64_t command = teensy_zd.safety_cmd_us;
+    if (command != 0u && (now < command || now - command >= OAMR_ZD_LAB_COMMAND_TIMEOUT_US)) {
+        latch_locked(CUTOFF_COMMAND);
+    }
 }
 
 static void safety_cutoff_isr(void)
@@ -923,10 +940,14 @@ bool teensy_zd_cmd_vel(const double twist[6])
     result = oamr_zd_app_cmd_vel(&teensy_zd.app, twist[0], twist[1], twist[2], twist[3],
                                  twist[4], twist[5], now_us);
     if (result == OAMR_ZD_CMD_ACCEPTED) {
+        bool stamped;
         noInterrupts();
-        if (!safety_latched()) teensy_zd.safety_cmd_us = now_us;
+        command_check_locked(board_now_locked()); /* the old stamp, before it is replaced */
+        stamped = !safety_latched();
+        if (stamped) teensy_zd.safety_cmd_us = now_us;
         interrupts();
-        return true;
+        if (stamped) return true;
+        safety_reconcile(now_us);
     }
     return false;
 }

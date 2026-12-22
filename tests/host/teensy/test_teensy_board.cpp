@@ -928,6 +928,40 @@ static void wire_recovery_while_driving_leaves_the_outputs(void)
     }
     CHECK(teensy_zd_outputs_enabled());
 }
+/* Astra fix3.5 check: a command that arrives after the 200 ms watchdog has
+ * expired, before a PIT callback has seen it, cannot replace the expired
+ * stamp. Feedback, loop and host stay healthy throughout. */
+static bool late_command_latches(uint32_t phase_us, uint32_t gap_us)
+{
+    armed_with_fresh_loop_pass();
+    advance_us(phase_us);
+    command(); teensy_zd_foreground_alive(); teensy_zd_host_activity(); /* last command */
+    for (uint32_t left = gap_us; left > 0u;) {
+        const uint32_t step = left < 1000u ? left : 1000u;
+        advance_us(step); teensy_zd_foreground_alive(); teensy_zd_host_activity();
+        left -= step;
+    }
+    command(); /* the late replacement */
+    for (int i = 0; i < 3; ++i) {
+        advance_us(1000u); teensy_zd_foreground_alive(); teensy_zd_host_activity(); command();
+    }
+    const bool latched = (teensy_zd.safety_cutoff_mask & 1u) != 0u;
+    CHECK(latched == !teensy_zd_outputs_enabled());
+    if (latched) {
+        CHECK(teensy_zd.safety_cutoff_mask == 1u); CHECK(all_neutral());
+    } else {
+        CHECK(teensy_zd.safety_cutoff_mask == 0u);
+    }
+    return latched;
+}
+static void late_command_cannot_renew_an_expired_watchdog(void)
+{
+    const uint32_t gaps[] = {199000u, 199999u, 200000u, 200001u, 200250u, 200800u, 201000u};
+    const uint32_t phases[] = {0u, 1u, 250u, 500u, 750u, 999u};
+    for (uint32_t g : gaps) {
+        for (uint32_t p : phases) CHECK(late_command_latches(p, g) == (g >= 200000u));
+    }
+}
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
 {
@@ -1288,6 +1322,43 @@ static void wire_recovery_reasserts_an_enabled_idle_wheel(void)
     CHECK(pin_mode[MOTOR1_IN_A] == lmode && gpio[MOTOR1_IN_A] == lgpio);
     CHECK(teensy_zd_outputs_enabled());
 }
+/* The old command's age is checked in the same masked section that replaces
+ * the stamp: 0.5 ms passing without a PIT callback at any unmask inside
+ * the call, from 199.7 ms, never stamps over an expired command. */
+static uint64_t cmd_before;
+static bool passed_before_stamp;
+static void time_passes_at_unmask(void)
+{
+    if (++unmask_count != unmask_target) return;
+    passed_before_stamp = teensy_zd.safety_cmd_us == cmd_before;
+    test_micros += 500u; test_hw_count += 500u * 24u; /* no PIT callback */
+}
+static void command_stamp_checks_the_old_age_under_the_mask(void)
+{
+    unsigned k = 1u, latched = 0u;
+    for (;; ++k) {
+        armed_with_fresh_loop_pass();
+        command(); cmd_before = teensy_zd.safety_cmd_us;
+        for (int i = 0; i < 199; ++i) {
+            advance_us(1000u); teensy_zd_foreground_alive(); teensy_zd_host_activity();
+        }
+        advance_us(700u); teensy_zd_foreground_alive(); teensy_zd_host_activity();
+        CHECK(teensy_zd.safety_cutoff_mask == 0u);
+        unmask_target = k; unmask_count = 0u; passed_before_stamp = false;
+        test_unmask_hook = time_passes_at_unmask;
+        command();
+        test_unmask_hook = nullptr;
+        if (unmask_count < k) break; /* past the last unmask of the call */
+        if (passed_before_stamp) {
+            CHECK(teensy_zd.safety_cutoff_mask == 1u); CHECK(!teensy_zd_outputs_enabled());
+            CHECK(all_neutral());
+            ++latched;
+        } else {
+            CHECK(teensy_zd.safety_cmd_us != cmd_before && teensy_zd.safety_cutoff_mask == 0u);
+        }
+    }
+    CHECK(k > 2u && latched != 0u);
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
@@ -1321,6 +1392,7 @@ int main(void)
     RUN(wire_recovery_while_driving_leaves_the_outputs);
     RUN(foreground_stall_recorded_while_latched);
     RUN(unchanged_direction_only_updates_the_duty);
+    RUN(late_command_cannot_renew_an_expired_watchdog);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);
@@ -1337,5 +1409,6 @@ int main(void)
     RUN(first_enable_keeps_a_concurrent_cutoff);
     RUN(unused_acknowledgement_does_not_survive_a_disconnect);
     RUN(wire_recovery_reasserts_an_enabled_idle_wheel);
+    RUN(command_stamp_checks_the_old_age_under_the_mask);
     return TEST_END();
 }
