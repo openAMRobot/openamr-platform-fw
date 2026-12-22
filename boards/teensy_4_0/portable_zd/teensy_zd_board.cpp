@@ -1128,12 +1128,23 @@ void teensy_zd_enc_cal(const float *data, uint32_t count)
     (void)oamr_zd_app_enc_cal(&teensy_zd.app, data, count);
 }
 
+/* Cause that refuses an enable regardless of the latch, 0 if none. */
+static uint32_t enable_blocked(void)
+{
+#ifdef OAMR_TEENSY_LATE_PIT
+    if (teensy_zd.safety_running == 0u) return CUTOFF_SETUP;
+#endif
+    if (teensy_zd.fault_vectors_ok == 0u) return CUTOFF_SETUP; /* fault kill not on every vector (T1) */
+    if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) return CUTOFF_LINK;
+    return 0u;
+}
+
 void teensy_zd_set_enabled(bool enable)
 {
     CtlLock lock;
     uint64_t now_us = board_now_us();
     uint32_t before;
-    uint32_t cutoffs;
+    uint32_t blocked;
     bool ok;
     bool stalled;
     bool latched;
@@ -1160,13 +1171,14 @@ void teensy_zd_set_enabled(bool enable)
         return;
     }
     safety_reconcile(now_us);
+    /* fix3.5 item 2: eligibility, the acknowledgement and the new baseline
+     * under one mask, so a cutoff cannot land between check and baseline. */
     noInterrupts();
     latched = safety_latched();
-    cutoffs = teensy_zd.safety_cutoffs;
-    interrupts();
     /* fix3.4 item 2: a repeated true while armed is ignored; it neither
      * restarts the timing baseline nor rearms. */
     if (!latched && teensy_zd.safety_fg_armed != 0u) {
+        interrupts();
         ++teensy_zd.enable_duplicates;
         return;
     }
@@ -1175,27 +1187,19 @@ void teensy_zd_set_enabled(bool enable)
     acked = teensy_zd.enable_ack_valid != 0u && now_us >= teensy_zd.enable_ack_us &&
             now_us - teensy_zd.enable_ack_us >= ENABLE_ACK_MIN_US;
     teensy_zd.enable_ack_valid = 0u;
-    if (cutoffs != 0u && !acked) {
+    if (teensy_zd.safety_cutoffs != 0u && !acked) {
+        interrupts();
         ++teensy_zd.enable_refused;
         return;
     }
-#ifdef OAMR_TEENSY_LATE_PIT
-    if (teensy_zd.safety_running == 0u) {
-        safety_disable(now_us, CUTOFF_SETUP);
-        return;
-    }
-#endif
-    if (teensy_zd.fault_vectors_ok == 0u) {
-        safety_disable(now_us, CUTOFF_SETUP); /* fault kill not on every vector (T1) */
-        return;
-    }
-    if (!teensy_zd.app.initialised || !teensy_zd.app.host_up) {
-        safety_disable(now_us, CUTOFF_LINK);
+    blocked = enable_blocked();
+    if (blocked != 0u) {
+        interrupts();
+        safety_disable(now_us, blocked);
         return;
     }
     /* Only this deliberate action establishes a new timing baseline. Command
      * traffic, host activity and link-up never clear either cutoff latch. */
-    noInterrupts();
     teensy_zd.safety_cmd_us = 0u;
     teensy_zd.safety_host_us = now_us;
     teensy_zd.safety_tick_us = now_us;

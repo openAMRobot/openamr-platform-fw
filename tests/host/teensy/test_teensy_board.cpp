@@ -14,6 +14,7 @@
 uint32_t test_micros;
 int test_interrupt_depth;
 uint32_t test_hw_count;
+void (*test_unmask_hook)(void);
 int32_t test_encoder_values[2];
 uint32_t test_encoder_edges[2][2];
 int test_pin_levels[64];
@@ -1303,6 +1304,34 @@ static void acknowledged_enable_boundary_and_recovery(void)
     CHECK(enable_then_drive());
     CHECK(teensy_zd.enable_refused == 3u); /* the queued true and two above */
 }
+/* fix3.5 item 2: a PIT cutoff at any unmask inside the first enable stays
+ * latched (Astra fix3.4 re-check section 2). */
+static unsigned unmask_target, unmask_count;
+static void gap_at_unmask(void)
+{
+    if (++unmask_count != unmask_target) return;
+    teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u; /* control tick 21 ms late */
+    test_timer_callback();
+}
+static void first_enable_keeps_a_concurrent_cutoff(void)
+{
+    unsigned k = 1u;
+    for (;; ++k) {
+        setup(); teensy_zd_host_link(true);
+        unmask_target = k; unmask_count = 0u; test_unmask_hook = gap_at_unmask;
+        teensy_zd_set_enabled(true);
+        test_unmask_hook = nullptr;
+        if (unmask_count < k) break; /* past the last unmask of the call */
+        CHECK((teensy_zd.safety_cutoff_mask & (1u << 2)) != 0u);
+        CHECK(teensy_zd.safety_isr_latched != 0u || teensy_zd.safety_main_latched != 0u);
+        tick(); tick(); command();
+        for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+        CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    }
+    CHECK(k > 4u);
+    setup(); teensy_zd_host_link(true);
+    CHECK(enable_then_drive()); /* without a cutoff the first enable works */
+}
 /* ---- fix3.4 item 4 (Astra fix3.3 section 2): an enabled idle wheel ---- */
 static void scramble_wheel(unsigned w)
 {
@@ -1419,6 +1448,7 @@ int main(void)
     RUN(queued_enable_after_pass_first_expiry_is_refused);
     RUN(queued_enable_after_pit_first_expiry_is_refused);
     RUN(acknowledged_enable_boundary_and_recovery);
+    RUN(first_enable_keeps_a_concurrent_cutoff);
     RUN(wire_recovery_reasserts_an_enabled_idle_wheel);
     return TEST_END();
 #endif
