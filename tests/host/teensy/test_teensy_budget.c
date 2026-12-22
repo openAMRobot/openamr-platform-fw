@@ -267,6 +267,39 @@ static void legitimate_rest_is_published(void)
     CHECK(h.eligible == 500u - OAMR_IMU_WARMUP && h.stale_events == 0u);
 }
 
+/* fix3.2 item 4 (Astra fix3.1 re-check 2): three equal codes 80 LSB above
+ * the bias trip the yaw axis; back at rest (deadband zero, accel noise) the
+ * axis is released after OAMR_IMU_RELEASE samples, also after a restart. */
+static void false_trip_at_rest_is_released_in_the_deadband(void)
+{
+    oamr_imu_health_t h;
+    const double lsb80 = 80.0 * 250.0 / 32768.0 * 3.14159265358979 / 180.0; /* 0.0107 rad/s */
+    unsigned i;
+    unsigned before;
+    unsigned published = 0u;
+    oamr_imu_health_init(&h, true);
+    for (i = 0u; i < 10u; ++i) {
+        double v[6];
+        sample_of(v, i, 0.0);
+        (void)oamr_imu_health_sample(&h, v, true);
+    }
+    for (i = 10u; i < 13u; ++i) {
+        double v[6];
+        sample_of(v, i, lsb80);
+        (void)oamr_imu_health_sample(&h, v, true);
+    }
+    CHECK((h.stale_axes & 0x4u) != 0u && h.stale_events == 1u);
+    oamr_imu_recovery_done(&h, 0u, true); /* restart reported OK, stale bit kept */
+    before = h.eligible;
+    for (i = 13u; i < 113u; ++i) {
+        double v[6];
+        sample_of(v, i, 0.0);
+        if (oamr_imu_health_sample(&h, v, true)) ++published;
+    }
+    CHECK(h.stale_axes == 0u);
+    CHECK(published == 100u - (OAMR_IMU_RELEASE - 1u) && h.eligible - before == published);
+}
+
 static void frozen_sensor_at_rest_is_rejected(void)
 {
     oamr_imu_health_t h;
@@ -384,6 +417,7 @@ int main(void)
     RUN(stuck_yaw_with_accel_noise_is_rejected_100_of_100);
     RUN(yaw_freezing_mid_run_leaks_at_most_two_samples);
     RUN(legitimate_rest_is_published);
+    RUN(false_trip_at_rest_is_released_in_the_deadband);
     RUN(frozen_sensor_at_rest_is_rejected);
     RUN(out_of_range_gyro_is_rejected);
     RUN(rejected_calibration_withholds_everything);

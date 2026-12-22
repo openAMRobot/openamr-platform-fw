@@ -19,7 +19,8 @@
  *      accel: any value repeated OAMR_IMU_ACCEL_REPEAT times in a row (accel
  *            noise is tens of LSB at 16384 LSB/g, also at rest).
  *    A stale axis is released only after OAMR_IMU_RELEASE consecutive
- *    changing samples on that axis;
+ *    samples on that axis that are not such a repeat (a changing value, or
+ *    a gyro deadband zero);
  *  - every gyro axis is within +-OAMR_IMU_GYRO_MAX_RAD_S (below the +-250
  *    deg/s = 4.36 rad/s full scale: a saturated or out-of-range word is not
  *    a measurement).
@@ -153,7 +154,10 @@ static inline bool oamr_imu_health_sample(oamr_imu_health_t *h, const double v[6
                 h->changing[i] = 0u;
                 ++h->stale_events;
             }
-        } else if (same) {
+        } else if (counts) {
+            /* Only a repeat that could start a fault resets the release: a
+             * repeated deadband zero is rest (fix3.2 item 4), so a false trip
+             * is released once the axis is back at rest. */
             h->changing[i] = 0u;
         } else if (++h->changing[i] >= OAMR_IMU_RELEASE) {
             h->stale[i] = false;
