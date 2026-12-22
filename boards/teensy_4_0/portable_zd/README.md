@@ -78,9 +78,14 @@ The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 
   any slot is unwrapped.
 - **Safe levels.** Each of the six motor outputs has a compile-time safe level (LOW, HIGH or
   HIGH-Z, `teensy_zd_safe_level.h`), used by the boot hook (`startup_middle_hook`, before
-  the USB delay), every neutral path and the fault kill. Default all LOW. ZBLD.C20 FWD/REV
-  are NPN inputs: set the levels after the wiring check, and design an inactive state on
-  each side of the interface for reset and reflash.
+  the USB delay), every neutral path and the fault kill. Default: FWD/REV (20/21 left, 6/8
+  right) wired directly to the ZBLD.C20 DI inputs (10 kΩ to +5 V inside the drive, DI to
+  COM = RUN, manual V1.02 §4.1.2): **off = HIGH-Z** (input, no pull or keeper), **run =
+  LOW, open drain**; never driven HIGH. A reversal releases the running pin before the
+  other is pulled LOW, so FWD and REV are never both on. PWM 1/5 (not wired in Stage 1)
+  stay safe LOW. Teensy 4.0 pads are not 5 V tolerant: while off, about 0.15 mA per pin
+  flows from the drive's 10 kΩ into the clamp diode (accepted for the bench). Power the
+  Teensy before the drives and switch the drives off first.
 - **Wire.** The build patches PJRC `WireIMXRT.cpp` (pinned SHA-256) so bus recovery cannot
   write a motor pin; a restart reasserts the safe levels. Licence and attribution of the
   patched PJRC file and the other third-party code in the image: `THIRD_PARTY_NOTICES.md`.
@@ -111,7 +116,8 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 ## Powered sequence
 
 1. Retain the recoverable known-good overlay image and its recorded hash.
-2. Confirm the exact new image hash, actual pin wiring, active-high direction polarity,
+2. Confirm the exact new image hash, actual pin wiring, direct FWD/REV wiring (off = HIGH-Z,
+   run = LOW),
    3.3 V encoder signals and independent power-removal method.
 3. Wheels supported off the ground; operator and observer present; low command limit agreed.
 4. Boot: both PWM pins and all FWD/REV pins must be inactive.

@@ -4,6 +4,7 @@
 #include <cstdint>
 #define INPUT 0
 #define OUTPUT 1
+#define OUTPUT_OPENDRAIN 4
 #define LOW 0
 #define HIGH 1
 #define PWM_BITS 10

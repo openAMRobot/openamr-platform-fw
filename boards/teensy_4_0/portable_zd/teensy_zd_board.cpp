@@ -43,10 +43,10 @@ static const teensy_motor_pin_t motor_pins[OAMR_ZD_WHEELS] = {
  * The boot hook, every neutral path and the fault kill rows read it through
  * safe_outputs(); CI reads it from the ELF and checks that the boot hook and
  * the kill-row builder both load it. */
-#if !defined(OAMR_TEENSY_HOST_TEST) &&                                               \
-    (OAMR_SAFE_LEFT_FWD == OAMR_SAFE_LOW || OAMR_SAFE_LEFT_REV == OAMR_SAFE_LOW ||   \
-     OAMR_SAFE_RIGHT_FWD == OAMR_SAFE_LOW || OAMR_SAFE_RIGHT_REV == OAMR_SAFE_LOW)
-#warning "SAFE LEVEL: a FWD/REV output is safe-LOW (fix3.1 default). ZBLD.C20 FWD/REV are NPN inputs: FWD/REV to COM = RUN (manual V1.02 4.1.1-4.1.4). If the Teensy pin drives the terminal directly, LOW = RUN and the safe level must be OAMR_SAFE_HIGHZ (or HIGH via a defined interface). Set it after the wiring check: teensy_zd_safe_level.h"
+#if !defined(OAMR_TEENSY_HOST_TEST) &&                                                   \
+    (OAMR_SAFE_LEFT_FWD != OAMR_SAFE_HIGHZ || OAMR_SAFE_LEFT_REV != OAMR_SAFE_HIGHZ ||   \
+     OAMR_SAFE_RIGHT_FWD != OAMR_SAFE_HIGHZ || OAMR_SAFE_RIGHT_REV != OAMR_SAFE_HIGHZ)
+#warning "DIR LEVEL: a FWD/REV output is driven when off (interface build). With direct ZBLD.C20 wiring (DI to COM = RUN, manual V1.02 4.1.2) FWD/REV must be OAMR_SAFE_HIGHZ off and LOW (open drain) run, the default of teensy_zd_safe_level.h"
 #endif
 extern "C" {
 extern const oamr_safe_out_t oamr_motor_safe_outputs[OAMR_MOTOR_OUTPUTS];
@@ -65,12 +65,13 @@ static const oamr_safe_out_t *safe_outputs(void)
     return t;
 }
 
-/* Puts one pin at an OAMR_SAFE_* level. The output latch is written through
- * DR_SET/DR_CLEAR before the pin becomes an output, so no other level is
- * driven on the way; digitalWrite() is not used because on an input it
- * switches a pull resistor on. HIGHZ = pinMode(INPUT): GPIO input, pad
- * DSE 7 without pull or keeper. pinMode also takes a PWM pad from FlexPWM. */
-static void pin_to_level(uint8_t pin, uint8_t level)
+/* Puts one pin at an OAMR_SAFE_* level, or (mode OUTPUT_OPENDRAIN) runs it
+ * LOW. The output latch is written through DR_SET/DR_CLEAR before the pin
+ * becomes an output, so no other level is driven on the way; digitalWrite()
+ * is not used because on an input it switches a pull resistor on. HIGHZ =
+ * pinMode(INPUT): GPIO input, pad DSE 7 without pull or keeper. pinMode also
+ * takes a PWM pad from FlexPWM. */
+static void pin_set(uint8_t pin, uint8_t level, int mode)
 {
 #ifdef OAMR_TEENSY_HOST_TEST
     if (level != OAMR_SAFE_HIGHZ) digitalWrite(pin, level == OAMR_SAFE_HIGH ? HIGH : LOW);
@@ -78,12 +79,20 @@ static void pin_to_level(uint8_t pin, uint8_t level)
     if (level == OAMR_SAFE_HIGH) *portSetRegister(pin) = digitalPinToBitMask(pin);
     else *portClearRegister(pin) = digitalPinToBitMask(pin);
 #endif
-    pinMode(pin, level == OAMR_SAFE_HIGHZ ? INPUT : OUTPUT);
+    pinMode(pin, mode);
 }
 
+static void pin_to_level(uint8_t pin, uint8_t level)
+{
+    pin_set(pin, level, level == OAMR_SAFE_HIGHZ ? INPUT : OUTPUT);
+}
+
+/* Run LOW = open drain (pad DSE 7 | ODE, no pull or keeper; latch LOW):
+ * the pin sinks the drive's input to COM and can never source HIGH. */
 static void pin_run(uint8_t pin)
 {
-    pin_to_level(pin, OAMR_ZD_DIR_ACTIVE_LEVEL ? OAMR_SAFE_HIGH : OAMR_SAFE_LOW);
+    if (OAMR_ZD_DIR_ACTIVE_LEVEL) pin_set(pin, OAMR_SAFE_HIGH, OUTPUT);
+    else pin_set(pin, OAMR_SAFE_LOW, OUTPUT_OPENDRAIN);
 }
 
 /* Direction each wheel is running in since its last neutral (fix3.3). */
@@ -272,6 +281,9 @@ static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
         analogWrite(p->pwm, (int)compare);
         return;
     }
+    /* Break before make: PWM, FWD and REV are at their safe level (FWD/REV
+     * released) before the one direction pin is run, so FWD and REV are
+     * never both run on one drive. */
     wheel_to_safe(wheel);
     if (compare != 0u) {
         if (dir == OAMR_ZD_DIR_FWD) pin_run(p->fwd);

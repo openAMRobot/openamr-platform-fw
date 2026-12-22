@@ -4,7 +4,8 @@ portable image, and the two users that must share it.
 
 usage: check_teensy_safe_levels.py NM OBJDUMP ELF LEVELS
   LEVELS: expected OAMR_SAFE_* per table row (FWD/REV left, FWD/REV right,
-  PWM left, right), comma-separated, e.g. 0,0,0,0,0,0 for the default build.
+  PWM left, right), comma-separated, e.g. 2,2,2,2,0,0 for the default build
+  (FWD/REV HIGH-Z, direct ZBLD.C20 wiring; PWM LOW).
 
 Checks, from the ELF alone:
   - oamr_motor_safe_outputs holds pins 20,21,6,8,1,5 with LEVELS;
