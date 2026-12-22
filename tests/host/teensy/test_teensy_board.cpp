@@ -1,4 +1,5 @@
 /* Actual Teensy adapter with host Arduino/PIT/encoder doubles. */
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <cmath>
@@ -121,6 +122,44 @@ static void scramble_outputs(void)
     }
 }
 static uint32_t pit_phase_us; /* fix3.3: time since the last serviced PIT callback */
+/* fix3.4: wheel plant. A wheel turns robot-forward at 1.4 counts/s per unit
+ * of PWM compare (81.5 counts/s = 0.05 m/s at the 58.6 feedforward duty)
+ * while its PWM pad carries a duty and one direction pin is at the run level;
+ * the right motor is mounted mirrored. Frozen: the count does not move
+ * (unplugged or jammed). A test model, not a ZBLD model. */
+static bool plant_frozen[2];
+static uint32_t plant_last_us;
+static double plant_frac[2];
+static bool dir_pin_on(uint8_t p) { return pin_mode[p] == OUTPUT && gpio[p] == OAMR_ZD_DIR_ACTIVE_LEVEL; }
+static int wheel_drive(unsigned w)
+{
+    const uint8_t pwm_pin = w ? MOTOR2_PWM : MOTOR1_PWM;
+    const uint8_t fwd = w ? MOTOR2_IN_A : MOTOR1_IN_A, rev = w ? MOTOR2_IN_B : MOTOR1_IN_B;
+    int s;
+    if (!pwm_muxed[pwm_pin] || pwm[pwm_pin] == 0) return 0;
+    s = dir_pin_on(fwd) ? 1 : (dir_pin_on(rev) ? -1 : 0);
+    if (dir_pin_on(fwd) && dir_pin_on(rev)) s = 0;
+    return (w ? -s : s) * pwm[pwm_pin];
+}
+static void plant_reset(void)
+{
+    plant_frozen[0] = plant_frozen[1] = false;
+    plant_frac[0] = plant_frac[1] = 0.0;
+    plant_last_us = test_micros;
+}
+int32_t test_encoder_read(unsigned index)
+{
+    const uint32_t dt = test_micros - plant_last_us;
+    plant_last_us = test_micros;
+    for (unsigned w = 0u; w < 2u; ++w) {
+        if (plant_frozen[w]) continue;
+        plant_frac[w] += 1.4 * (double)wheel_drive(w) * (double)dt * 1e-6;
+        const double whole = std::trunc(plant_frac[w]);
+        plant_frac[w] -= whole;
+        test_encoder_values[w] += (int32_t)whole;
+    }
+    return test_encoder_values[index & 1u];
+}
 static uint32_t start_micros = 1000u;
 static void advance(unsigned ms)
 {
@@ -164,6 +203,7 @@ static void setup(bool timer = true)
     test_encoder_values[0] = test_encoder_values[1] = 0;
     test_timer_callback = nullptr; test_timer_available = timer; test_timer_starts = 0;
     inject_on_forward = false; rearm_injections = 0u;
+    plant_reset();
     teensy_zd_board_setup();
 }
 /* 20 ms in which the control IRQ ran once and the sketch loop kept passing. */
@@ -921,6 +961,172 @@ static void clean_rearm_still_works(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+/* ---- fix3.4 item 1: no-feedback (stall) supervisor ---- */
+static const uint32_t CAUSE_STALL = 1u << 9;
+static const uint32_t SUSPECT_STALL = 0x08u, SUSPECT_JUMP = 0x02u;
+static void command_vw(double v, double w)
+{
+    const double twist[6] = {v, 0.0, 0.0, 0.0, 0.0, w};
+    teensy_zd_cmd_vel(twist);
+}
+static bool any_drive(void) { return wheel_drive(0u) != 0 || wheel_drive(1u) != 0; }
+/* Called after each 20 ms tick with the time since the first drive (-1 before). */
+static void (*per_tick)(int since_drive_ms);
+struct motion_t {
+    int first_drive_ms, off_ms; /* from the first command; -1: never */
+    unsigned active_ticks;
+    bool drive_after_off;
+};
+/* Astra's replay (fix3.3 re-check section 5): host link, one deliberate
+ * enable, two sample ticks, then the command refreshed every 100 ms. */
+static void start_motion(void)
+{
+    setup(); teensy_zd_host_link(true); teensy_zd_set_enabled(true); tick(); tick();
+}
+static motion_t run_motion(double v, double w, unsigned ms)
+{
+    motion_t r = {-1, -1, 0u, false};
+    command_vw(v, w); teensy_zd_host_activity();
+    for (unsigned t = 20u; t <= ms; t += 20u) {
+        tick();
+        if (per_tick != nullptr) per_tick(r.first_drive_ms < 0 ? -1 : (int)t - r.first_drive_ms);
+        if (t % 100u == 0u) { command_vw(v, w); teensy_zd_host_activity(); }
+        if (any_drive()) {
+            ++r.active_ticks;
+            if (r.first_drive_ms < 0) r.first_drive_ms = (int)t;
+            if (r.off_ms >= 0) r.drive_after_off = true;
+        }
+        if (r.first_drive_ms >= 0 && r.off_ms < 0 && !teensy_zd_outputs_enabled()) r.off_ms = (int)t;
+    }
+    return r;
+}
+static const uint32_t *suspect(void) { return teensy_zd.app.backend.st.suspect; }
+static void check_stall_trip(const motion_t &r, bool left, bool right)
+{
+    CHECK(r.first_drive_ms >= 0);
+    CHECK(r.off_ms == r.first_drive_ms + 200); /* window 200 ms, seen at that tick */
+    CHECK(r.active_ticks <= 10u && !r.drive_after_off);
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK((teensy_zd.safety_cutoff_mask & CAUSE_STALL) != 0u);
+    CHECK(((suspect()[0] & SUSPECT_STALL) != 0u) == left);
+    CHECK(((suspect()[1] & SUSPECT_STALL) != 0u) == right);
+}
+static void frozen_counts_trip(double v, bool left, bool right, const char *what)
+{
+    start_motion();
+    plant_frozen[0] = left; plant_frozen[1] = right;
+    const motion_t r = run_motion(v, 0.0, 3000u);
+    std::printf("  fix3.4 replay %s: first drive %d ms, outputs off %d ms, %u active ticks\n", what,
+                r.first_drive_ms, r.off_ms, r.active_ticks);
+    check_stall_trip(r, left, right);
+}
+static void frozen_counts_at_0_05_mps(void) { frozen_counts_trip(0.05, true, true, "0.05 m/s both frozen"); }
+static void frozen_counts_at_0_3_mps(void) { frozen_counts_trip(0.3, true, true, "0.3 m/s both frozen"); }
+static void frozen_counts_reverse(void) { frozen_counts_trip(-0.05, true, true, "-0.05 m/s both frozen"); }
+static void frozen_counts_with_zero_integral(void)
+{
+    start_motion();
+    const double ki0[6] = {2.0, 0.0, 0.1, 0.0, 0.0, 92.0};
+    teensy_zd_tune(ki0);
+    CHECK(teensy_zd.app.backend.wheel[0].cfg.tuning.ki == 0.0f);
+    CHECK(teensy_zd.app.backend.wheel[1].cfg.tuning.dither_amp == 92.0f);
+    plant_frozen[0] = plant_frozen[1] = true;
+    const motion_t r = run_motion(0.05, 0.0, 10000u);
+    std::printf("  fix3.4 replay 0.05 m/s Ki=0: first drive %d ms, outputs off %d ms, %u active ticks\n",
+                r.first_drive_ms, r.off_ms, r.active_ticks);
+    check_stall_trip(r, true, true);
+}
+static void one_wheel_frozen_disables_both(void)
+{
+    frozen_counts_trip(0.05, true, false, "0.05 m/s left frozen");
+    frozen_counts_trip(0.05, false, true, "0.05 m/s right frozen");
+    frozen_counts_trip(0.3, true, false, "0.3 m/s left frozen");
+}
+/* Restored counts, commands, host activity and a queued true do not resume;
+ * a deliberate re-enable with a fresh command does. */
+static void encoder_returns_no_resume_until_deliberate_rearm(void)
+{
+    start_motion();
+    plant_frozen[0] = plant_frozen[1] = true;
+    motion_t r = run_motion(0.05, 0.0, 1000u);
+    check_stall_trip(r, true, true);
+    plant_frozen[0] = plant_frozen[1] = false;
+    r = run_motion(0.05, 0.0, 2000u);
+    CHECK(r.first_drive_ms < 0 && !teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    teensy_zd_set_enabled(true); tick(); tick();
+    const int32_t before = test_encoder_values[0];
+    r = run_motion(0.05, 0.0, 5000u);
+    CHECK(r.first_drive_ms >= 0 && r.off_ms < 0); CHECK(teensy_zd_outputs_enabled());
+    CHECK(suspect()[0] == 0u && suspect()[1] == 0u);
+    CHECK(test_encoder_values[0] - before > 300); /* about 81 counts/s for ~5 s */
+}
+/* Healthy slow start, reverse, genuine idle and a wheel at rest in a turn
+ * never trip. */
+static void healthy_motion_and_idle_do_not_trip(void)
+{
+    const double cases[][2] = {{0.05, 0.0}, {-0.05, 0.0}, {0.3, 0.0}, {0.0, 0.0}, {0.0, 0.2}};
+    for (const auto &c : cases) {
+        start_motion();
+        const motion_t r = run_motion(c[0], c[1], 5000u);
+        CHECK(r.off_ms < 0); CHECK(teensy_zd_outputs_enabled());
+        CHECK(teensy_zd.safety_cutoff_mask == 0u);
+        CHECK(teensy_zd.app.backend.st.stalls == 0u);
+        CHECK((r.first_drive_ms >= 0) == (c[0] != 0.0 || c[1] != 0.0));
+    }
+    /* Zero demand with frozen counts: nothing driven, nothing supervised. */
+    start_motion(); plant_frozen[0] = plant_frozen[1] = true;
+    motion_t r = run_motion(0.0, 0.0, 5000u);
+    CHECK(r.first_drive_ms < 0 && r.off_ms < 0 && teensy_zd_outputs_enabled());
+    /* Turn about the left wheel: its target goes to zero once both ramps are
+     * done; frozen from then on, it is not a stall. */
+    start_motion();
+    r = run_motion(0.05, 0.05 / 0.23, 1000u);
+    CHECK(r.off_ms < 0);
+    plant_frozen[0] = true;
+    r = run_motion(0.05, 0.05 / 0.23, 3000u);
+    CHECK(r.off_ms < 0 && teensy_zd_outputs_enabled()); CHECK(wheel_drive(0u) == 0);
+    CHECK(teensy_zd.app.backend.st.stalls == 0u);
+}
+/* Counts injected by hand (plant frozen), at 0.05 m/s. */
+static int inject_mode;
+static void inject_counts(int since)
+{
+    int32_t d = 0;
+    if (since < 0) return;
+    switch (inject_mode) {
+    case 0: d = since == 100 ? 1 : 0; break;               /* below the 2-count threshold */
+    case 1: d = since == 160 ? 2 : 0; break;               /* at the threshold, seen at +180 */
+    case 2: d = (since / 20) % 2 == 0 ? -1 : 1; break;     /* rocking 0/1 */
+    case 3: d = -3; break;                                 /* wrong sign */
+    case 4: d = since == 100 ? 100 : 0; break;             /* one burst (no JUMP: < 512) */
+    default: break;
+    }
+    test_encoder_values[0] += d; test_encoder_values[1] += d;
+}
+static motion_t injected_run(int mode)
+{
+    start_motion(); plant_frozen[0] = plant_frozen[1] = true;
+    inject_mode = mode; per_tick = inject_counts;
+    const motion_t r = run_motion(0.05, 0.0, 1500u);
+    per_tick = nullptr;
+    return r;
+}
+static void progress_threshold_rocking_wrong_sign_and_bursts(void)
+{
+    motion_t r = injected_run(0);
+    check_stall_trip(r, true, true);
+    r = injected_run(1); /* progress at +180 ms restarts the window there */
+    CHECK(r.first_drive_ms >= 0 && r.off_ms == r.first_drive_ms + 380);
+    CHECK((teensy_zd.safety_cutoff_mask & CAUSE_STALL) != 0u); CHECK(all_neutral());
+    r = injected_run(2);
+    check_stall_trip(r, true, true);
+    r = injected_run(3);
+    check_stall_trip(r, true, true);
+    CHECK((suspect()[0] & SUSPECT_JUMP) == 0u);
+    r = injected_run(4);
+    check_stall_trip(r, true, true);
+    CHECK((suspect()[0] & SUSPECT_JUMP) == 0u && teensy_zd.app.backend.st.stall_bursts[0] == 1u);
+}
 int main(void)
 {
     RUN(safe_start_neutralises_pins);
@@ -957,5 +1163,10 @@ int main(void)
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);
+    RUN(frozen_counts_at_0_05_mps); RUN(frozen_counts_at_0_3_mps); RUN(frozen_counts_reverse);
+    RUN(frozen_counts_with_zero_integral); RUN(one_wheel_frozen_disables_both);
+    RUN(encoder_returns_no_resume_until_deliberate_rearm);
+    RUN(healthy_motion_and_idle_do_not_trip);
+    RUN(progress_threshold_rocking_wrong_sign_and_bursts);
     return TEST_END();
 }

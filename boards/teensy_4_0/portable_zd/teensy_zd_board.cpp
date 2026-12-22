@@ -120,6 +120,7 @@ enum {
     CUTOFF_GAP = 1u << 6,   /* a PIT expiry was not serviced (coalesced callbacks) */
     CUTOFF_CLOCK = 1u << 7, /* the free-running safety counter did not advance */
     CUTOFF_FOREGROUND = 1u << 8, /* sketch loop (ROS, commands) silent >= 100 ms */
+    CUTOFF_STALL = 1u << 9, /* fix3.4: a motion request without encoder progress */
 };
 /* fix3.2 item 1: the control tick does not wait for the foreground, so a
  * stalled sketch loop (USB, XRCE, Wire) would otherwise keep the last command
@@ -428,6 +429,16 @@ static void safety_disable(uint64_t now_us, uint32_t cause)
     interrupts();
     oamr_zd_output_provider_disable(&teensy_zd.provider, now_us);
     teensy_zd.app.host_loss_latched = true;
+}
+
+/* fix3.4 item 1: a stall trip of the portable supervisor (both outputs already
+ * neutral in the backend) latches the board as well, cause bit 9. */
+static void stall_check(uint64_t now_us)
+{
+    const uint32_t stalls = teensy_zd.app.backend.st.stalls;
+    if (stalls == teensy_zd.stall_seen) return;
+    teensy_zd.stall_seen = stalls;
+    safety_disable(now_us, CUTOFF_STALL);
 }
 
 static bool safety_timer_start(void)
@@ -866,6 +877,7 @@ void teensy_zd_board_tick(void)
          * adapter accepts nothing but neutral while latched. The loop stamp
          * and the provider session are not advanced. */
         (void)oamr_zd_app_tick(&teensy_zd.app, now_us);
+        stall_check(now_us);
         safety_reconcile(board_now_us());
         return;
     }
@@ -873,6 +885,7 @@ void teensy_zd_board_tick(void)
     teensy_zd.safety_tick_us = now_us;
     interrupts();
     (void)oamr_zd_app_tick(&teensy_zd.app, now_us);
+    stall_check(now_us);
     oamr_zd_output_provider_tick(&teensy_zd.provider, now_us);
     /* If a long portable operation crossed a deadline, do not leave its
      * software state armed merely because the ISR already neutralised GPIO. */

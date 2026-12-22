@@ -46,6 +46,10 @@ void oamr_zd_lab_backend_config(oamr_zd_backend_config_t *c)
     c->gear_ratio = OAMR_ZD_LAB_GEAR_RATIO;
     c->control_period_us = OAMR_ZD_LAB_CONTROL_PERIOD_US;
     c->encoder_suspect_window_us = OAMR_ZD_DEV_ENCODER_SUSPECT_WINDOW_US;
+    c->stall_window_us = OAMR_ZD_LAB_STALL_WINDOW_US;
+    c->stall_deadband_rpm = OAMR_ZD_LAB_STALL_DEADBAND_RPM;
+    c->stall_progress_counts = OAMR_ZD_LAB_STALL_PROGRESS_COUNTS;
+    c->stall_burst_counts = OAMR_ZD_LAB_STALL_BURST_COUNTS;
     c->command_timeout_us = OAMR_ZD_LAB_COMMAND_TIMEOUT_US;
 }
 
