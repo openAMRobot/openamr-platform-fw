@@ -166,7 +166,7 @@ ${CAN_STATS_SIZE}       52
 # board_can_tx_record (App/Inc/board_can.h, finding H2): byte offsets of the words.
 &{CAN_TX_AT}            sent_target=0    sent_zero=4    sent_control=8    sent_other=12    refused_reserved=16    refused_full=20    errors=24    cancel_requests=28
 ...                     targets_cancelled=32    cancel_lost_race=36    transmitted=40    unknown_completions=44    reserve_target=48    reserve_other=52
-...                     sent_stop_zero=72    coalesced=76    retired_before_reuse=80
+...                     sent_stop_zero=72    coalesced=76    retired_before_reuse=80    sent_command=84    commands_cancelled=88
 &{CAN_AT}               started=0    rx_frames=4    rx_queued=8    rx_dropped=12    rx_rejected=16    tx_ok=20    tx_full=24    tx_error=28
 ...                     bus_off=32    error_passive=36    tx_error_counter=40    rx_error_counter=44    rx_malformed=48
 # board_drive_state_t and board_drive_fault_t (board_drive.h).
@@ -2328,10 +2328,11 @@ The Transmit Tracker Sees Every Frame Transmitted And Never Starves The Targets
     ${stop_zero}=    Can Tx Record    sent_stop_zero
     ${control}=    Can Tx Record    sent_control
     ${other}=    Can Tx Record    sent_other
+    ${command}=    Can Tx Record    sent_command
     ${coalesced}=    Can Tx Record    coalesced
-    ${sent}=    Evaluate    ${targets} + ${zero} + ${stop_zero} + ${control} + ${other}
+    ${sent}=    Evaluate    ${targets} + ${zero} + ${stop_zero} + ${control} + ${other} + ${command}
     ${done}=    Can Tx Record    transmitted
-    Log To Console    transmit tracker in two seconds: ${targets} targets, ${zero} routine zeros (${coalesced} coalesced), ${stop_zero} stop zeros, ${control} stop controlwords, ${other} others, ${done} seen transmitted
+    Log To Console    transmit tracker in two seconds: ${targets} targets, ${zero} routine zeros (${coalesced} coalesced), ${stop_zero} stop zeros, ${control} stop controlwords, ${command} other controlwords, ${other} others, ${done} seen transmitted
     Should Be True    ${done} >= ${sent} - 4    the tracker saw only ${done} of ${sent} frames transmitted
 
 A Latched Drive Fault Is Reset Only By Its Own Request

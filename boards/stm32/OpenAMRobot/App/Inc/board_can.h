@@ -69,7 +69,9 @@ typedef enum {
   BOARD_CAN_TX_REC_SENT_STOP_ZERO = 18,          /* the zero velocity frames of a stop (the routine cyclic zeros are SENT_ZERO) */
   BOARD_CAN_TX_REC_COALESCED = 19,               /* zero frames served by a zero frame that was already waiting: no element used */
   BOARD_CAN_TX_REC_RETIRED_BEFORE_REUSE = 20,    /* elements accounted at the moment the controller reused their buffer */
-  BOARD_CAN_TX_REC_WORDS = 21
+  BOARD_CAN_TX_REC_SENT_COMMAND = 21,            /* the controlwords that are not a stop: the enable sequence and the fault reset */
+  BOARD_CAN_TX_REC_COMMANDS_CANCELLED = 22,      /* commands cancelled before a stop controlword: none drains after it */
+  BOARD_CAN_TX_REC_WORDS = 23
 } board_can_tx_rec_index_t;
 extern volatile uint32_t board_can_tx_record[BOARD_CAN_TX_REC_WORDS];
 
