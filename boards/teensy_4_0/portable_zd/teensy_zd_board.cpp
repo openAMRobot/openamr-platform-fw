@@ -86,6 +86,9 @@ static void pin_run(uint8_t pin)
     pin_to_level(pin, OAMR_ZD_DIR_ACTIVE_LEVEL ? OAMR_SAFE_HIGH : OAMR_SAFE_LOW);
 }
 
+/* Direction each wheel is running in since its last neutral (fix3.3). */
+static volatile uint8_t wheel_running[OAMR_ZD_WHEELS];
+
 static void wheel_to_safe(uint8_t wheel)
 {
     const oamr_safe_out_t *t = safe_outputs();
@@ -94,6 +97,7 @@ static void wheel_to_safe(uint8_t wheel)
         const oamr_safe_out_t *o = &t[wheel_outputs[wheel][i]];
         pin_to_level(o->pin, o->level);
     }
+    wheel_running[wheel] = (uint8_t)OAMR_ZD_DIR_NONE;
 }
 
 /* PJRC applies the deployed mounting inversion once. */
@@ -252,6 +256,14 @@ static bool safety_latched(void)
 static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
 {
     const teensy_motor_pin_t *p = &motor_pins[wheel];
+    /* fix3.3: the same running direction again only updates the duty: no
+     * neutral notch and no GPIO/FlexPWM remux on every control tick. A
+     * reversal, zero duty or any neutral path goes through the safe level. */
+    if (compare != 0u && dir != OAMR_ZD_DIR_NONE && wheel_running[wheel] == (uint8_t)dir &&
+        !safety_latched()) {
+        analogWrite(p->pwm, (int)compare);
+        return;
+    }
     wheel_to_safe(wheel);
     if (compare != 0u) {
         if (dir == OAMR_ZD_DIR_FWD) pin_run(p->fwd);
@@ -263,6 +275,7 @@ static void motor_write_raw(uint8_t wheel, oamr_zd_dir_t dir, uint32_t compare)
             return;
         }
         analogWrite(p->pwm, (int)compare);
+        if (dir == OAMR_ZD_DIR_FWD || dir == OAMR_ZD_DIR_REV) wheel_running[wheel] = (uint8_t)dir;
     }
 }
 
@@ -276,7 +289,10 @@ static void neutral_raw(void)
 static void foreground_check_locked(uint64_t now)
 {
     if (!foreground_expired((uint32_t)now)) return;
-    if (teensy_zd.safety_isr_latched != 0u) return;
+    if (teensy_zd.safety_isr_latched != 0u) {
+        teensy_zd.safety_seen_mask |= CUTOFF_FOREGROUND;
+        return;
+    }
     neutral_raw();
     teensy_zd.safety_cutoff_mask |= CUTOFF_FOREGROUND;
     ++teensy_zd.safety_cutoffs;
@@ -327,6 +343,8 @@ static void safety_cutoff_isr(void)
         mask |= CUTOFF_COMMAND;
     }
     if (now < host || now - host > 2000000u) mask |= CUTOFF_HOST;
+    /* Also while latched, so [40] records a stall after another cause (fix3.3). */
+    if (foreground_expired((uint32_t)now)) mask |= CUTOFF_FOREGROUND;
     if (teensy_zd.safety_isr_latched != 0u) {
         neutral_raw(); /* remain neutral until deliberate main-loop enable */
         /* Still evaluated while latched (T6): a rearm in progress compares
@@ -337,7 +355,6 @@ static void safety_cutoff_isr(void)
         }
         return;
     }
-    if (foreground_expired((uint32_t)now)) mask |= CUTOFF_FOREGROUND;
     if (mask == 0u) return;
 
     /* Do not modify app/backend/session objects in interrupt context. Main
