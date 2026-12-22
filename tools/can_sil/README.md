@@ -29,6 +29,10 @@ python3 -m pytest tools/can_sil/tests -q
 The `vcan` fixture creates the interface itself when it is missing (root or passwordless
 sudo) and skips cleanly otherwise. Set `CAN_SIL_IFACE` to use another interface name.
 
+`.github/workflows/can-sil-tests.yml` runs the CTL-017 and ZLAC8015D emulator tests on `vcan0`
+for pull requests and pushes that touch `tools/can_sil`; it fails with a BLOCKED line when vcan
+cannot be loaded.
+
 ## Run an emulator by hand
 
 ```
@@ -84,7 +88,20 @@ the dictionary is a proposal, `TODO(Evans)`):
 - F01 both end switches, F02 Hall/sensor disagreement or wrong direction, F03 stall or
   over-current, F04 travel timeout, F05 Hall supply lost while moving, F09 two stop sensors.
   Hall supply lost at standstill clears the position without a fault. CLEAR_FAULT keeps a
-  fault whose condition still holds (result 7) and F01, F02, F05, F09 need homing after.
+  fault whose condition still holds (result 7) and F01, F02, F03, F05, F09 need homing after:
+  the position is not valid and a move is refused (result 6) until START_HOMING re-references it.
+  F03 (stall or over-current) invalidates because a stall leaves the Hall count short of the travel.
+  Such a fault is kept over a node reset or power cycle, so CLEAR_FAULT is needed after a reset too,
+  and recovery stays set until a START_HOMING run completes: a node reset or power cycle at a stop
+  sensor does not make the position valid. Hall supply loss sets the same recovery latch. Without a
+  lost position, power-up at a sensor is still valid without homing.
+- Homing: a stop sensor is a model mark, not a physical home (the lift's internal end cut-off at
+  the bottom has no switch pin). START_HOMING is always a powered run down to that cut-off, also
+  from the lowest mark: it is refused without motor power (result 11) and changes nothing then, the
+  position is not valid from the start of the run, and homing completes only when the run sees the
+  Hall edges stop and the motor current drop within the homing timeout. A STOP, a power loss or a
+  fault before that leaves the lift unhomed. Hall edges stopping while current still flows is a
+  stall (F03). With `homing_continue_to_stop0` the lift then moves up to stop 0.
 - Plant values (stroke, sensor positions, Hall mm per count, current while moving) are
   simulation placeholders, `TODO(Evans)`.
 
