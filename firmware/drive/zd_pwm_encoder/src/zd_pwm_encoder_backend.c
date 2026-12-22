@@ -146,9 +146,13 @@ static oamr_status_t zd_poll(void *ctx, uint64_t now_us)
             if (r == OAMR_ZD_QUAD_DELTA && b->quad[w].last_delta != 0 &&
                 (b->quad[w].last_delta > (int32_t)b->cfg.stall_burst_counts ||
                  b->quad[w].last_delta < -(int32_t)b->cfg.stall_burst_counts)) {
-                /* Implausible step: not progress for the stall supervisor. */
-                b->stall_ref[w] = (int32_t)((uint32_t)b->stall_ref[w] +
-                                            (uint32_t)b->quad[w].last_delta);
+                /* Implausible step: not progress for the stall supervisor. One
+                 * in the commanded direction moves the reference with it; one
+                 * against it keeps the reference, so the return is no credit. */
+                if ((int32_t)b->stall_dir[w] * b->quad[w].last_delta > 0) {
+                    b->stall_ref[w] = (int32_t)((uint32_t)b->stall_ref[w] +
+                                                (uint32_t)b->quad[w].last_delta);
+                }
                 b->st.stall_bursts[w] += 1u;
             }
         } else {
