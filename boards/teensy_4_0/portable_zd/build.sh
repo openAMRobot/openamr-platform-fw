@@ -42,7 +42,8 @@ cp -a "$OVERLAY/lib/pid/." "$BASE/firmware/lib/pid/"
 cp "$OVERLAY/config/lino_base_config.h" "$BASE/config/lino_base_config.h"
 cp "$OVERLAY/firmware/platformio.ini" "$BASE/firmware/platformio.ini"
 cp "$PORTABLE/firmware.ino" "$PORTABLE/teensy_zd_board.cpp" \
-   "$PORTABLE/teensy_zd_board.h" "$PORTABLE/teensy_zd_command.h" "$BASE/firmware/src/"
+   "$PORTABLE/teensy_zd_board.h" "$PORTABLE/teensy_zd_command.h" \
+   "$PORTABLE/teensy_zd_budget.h" "$BASE/firmware/src/"
 # PlatformIO discovers direct children of lib/. Each portable library has
 # its own src/ root; the backend occurs exactly once in the dependency graph.
 cp -a "$ROOT/firmware/common" "$BASE/firmware/lib/oamr_common"
