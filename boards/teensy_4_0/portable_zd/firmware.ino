@@ -322,7 +322,7 @@ static void destroyEntities(void)
 
 void setup(void)
 {
-    /* Motor pins inactive before any other setup work. */
+    /* Motor pins inactive and the fault kill installed before any other setup work. */
     teensy_zd_board_safe_start();
     pinMode(LED_PIN, OUTPUT);
     /* Motor outputs are made inactive before any IMU, transport or agent work. */

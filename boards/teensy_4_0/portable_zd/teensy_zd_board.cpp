@@ -225,6 +225,96 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
+#ifndef OAMR_TEENSY_HOST_TEST
+/* Fault-context motor kill (T1). The Teensy 1.60 core points HardFault,
+ * MemManage, BusFault and UsageFault (vectors 3..6 of _VectorsRam, the RAM
+ * table SCB_VTOR uses) at unused_interrupt_vector, which masks interrupts and
+ * waits ~8 s for USB before reset; the 1 ms safety PIT cannot run meanwhile.
+ * oamr_fault_entry runs first, kills the six motor pins, then tail-jumps to the
+ * saved core handler with SP and LR (EXC_RETURN) unchanged, so CrashReport
+ * still records the original stacked frame.
+ *
+ * The kill runs inline in the naked entry, before anything else: no call, no
+ * stack, no heap, Arduino, interrupt or FlexPWM register (CI disassembles it
+ * and fails on any sp/push/branch-with-link). It uses only r0-r3 and r12,
+ * which the hardware already stacked, and walks oamr_fault_kill_table, filled
+ * at install from the core's CORE_PINn_* macros for the configured pins
+ * (FWD/REV 20/21/6/8 first, then PWM 1/5). For each pin it writes
+ * GPIOn_DR_CLEAR = bit (output latch low) and GPIOn_GDIR |= bit (output);
+ * then for each pad SW_MUX_CTL_PAD = ALT5|SION (pad owned by GPIO). The
+ * direction pins already are GPIO, so the first store drives them low; the
+ * PWM pads are detached from FlexPWM and driven low whatever its counter
+ * does. GPIO and IOMUXC are always clocked; the stores are to device memory
+ * and are followed by a DSB. SP and LR (EXC_RETURN) are untouched, so the
+ * chained core handler still finds the stacked frame and CrashReport works. */
+#define OAMR_PIN_(n, reg) CORE_PIN##n##_##reg
+#define OAMR_PIN(n, reg) OAMR_PIN_(n, reg)
+#define OAMR_KILL_ROW(n) { (uint32_t)&OAMR_PIN(n, PORTCLEAR), (uint32_t)OAMR_PIN(n, BITMASK), \
+                           (uint32_t)&OAMR_PIN(n, DDRREG), (uint32_t)&OAMR_PIN(n, CONFIG) }
+
+extern "C" {
+void (*oamr_fault_chain[7])(void);
+uint32_t oamr_fault_kill_table[6][4];
+void oamr_fault_entry(void);
+}
+
+__attribute__((naked, used)) void oamr_fault_entry(void)
+{
+    asm volatile(
+        "movw r0, #:lower16:oamr_fault_kill_table\n"
+        "movt r0, #:upper16:oamr_fault_kill_table\n"
+        "movs r1, #6\n"
+        "1:\n"
+        "ldr r2, [r0, #0]\n"
+        "ldr r3, [r0, #4]\n"
+        "str r3, [r2]\n"           /* GPIOn_DR_CLEAR = bit */
+        "ldr r2, [r0, #8]\n"
+        "ldr r12, [r2]\n"
+        "orr r12, r12, r3\n"
+        "str r12, [r2]\n"          /* GPIOn_GDIR |= bit */
+        "adds r0, r0, #16\n"
+        "subs r1, r1, #1\n"
+        "bne 1b\n"
+        "subs r0, r0, #96\n"
+        "movs r1, #6\n"
+        "movs r3, #0x15\n"
+        "2:\n"
+        "ldr r2, [r0, #12]\n"
+        "str r3, [r2]\n"           /* SW_MUX_CTL_PAD = ALT5 | SION */
+        "adds r0, r0, #16\n"
+        "subs r1, r1, #1\n"
+        "bne 2b\n"
+        "dsb\n"
+        "mrs r0, ipsr\n"
+        "and r0, r0, #0xff\n"
+        "movw r1, #:lower16:oamr_fault_chain\n"
+        "movt r1, #:upper16:oamr_fault_chain\n"
+        "ldr r0, [r1, r0, lsl #2]\n"
+        "bx r0\n");
+}
+
+static void fault_kill_install(void)
+{
+    const uint32_t rows[6][4] = {
+        OAMR_KILL_ROW(MOTOR1_IN_A), OAMR_KILL_ROW(MOTOR1_IN_B),
+        OAMR_KILL_ROW(MOTOR2_IN_A), OAMR_KILL_ROW(MOTOR2_IN_B),
+        OAMR_KILL_ROW(MOTOR1_PWM), OAMR_KILL_ROW(MOTOR2_PWM),
+    };
+    uint8_t v;
+    (void)memcpy(oamr_fault_kill_table, rows, sizeof(rows));
+    asm volatile("dsb" ::: "memory");
+    for (v = 3u; v <= 6u; ++v) {
+        if (_VectorsRam[v] == oamr_fault_entry) continue;
+        oamr_fault_chain[v] = _VectorsRam[v];
+        asm volatile("dsb" ::: "memory");
+        _VectorsRam[v] = oamr_fault_entry;
+    }
+    asm volatile("dsb\nisb" ::: "memory");
+}
+#else
+static void fault_kill_install(void) {}
+#endif
+
 void teensy_zd_board_safe_start(void)
 {
     uint8_t w;
@@ -239,6 +329,7 @@ void teensy_zd_board_safe_start(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
+    fault_kill_install();
 }
 
 void teensy_zd_board_setup(void)
