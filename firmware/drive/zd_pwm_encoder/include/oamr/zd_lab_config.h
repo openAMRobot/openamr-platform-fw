@@ -52,13 +52,32 @@ extern "C" {
 #define OAMR_ZD_LAB_RIGHT_GAIN 1.0f        /* [T] MOTOR2_GAIN */
 /* ---- timing ---- */
 #define OAMR_ZD_LAB_CONTROL_PERIOD_US 20000u  /* 50 Hz */
-#define OAMR_ZD_LAB_COMMAND_TIMEOUT_US 500000u /* H723 ruling: 0.5 s command watchdog */
+/* CMD-VEL-TIMEOUT (decisions register, openAMRobot/.github#128, 20 Dec 2026):
+ * /cmd_vel is stale 200 ms after the last accepted command, as on the H723.
+ * A build may shorten it, never lengthen it. Was 500 ms until fix3.2. */
+#define OAMR_ZD_LAB_COMMAND_TIMEOUT_US 200000u
 /* Development parameter, NOT tuned: output driven with no encoder edge for
  * this long latches ENCODER_SUSPECT. Chosen only to exceed the legacy
  * 150 ms no-edge stop and the 200 ms command baseline so a start from rest
  * is not flagged in SIL. TODO(Evans): set from the measured breakaway time
  * of the lab wheels at the lowest commanded duty. */
 #define OAMR_ZD_DEV_ENCODER_SUSPECT_WINDOW_US 500000u
+/* No-feedback supervisor (fix3.4; zd_pwm_encoder_backend.h). Basis, at the
+ * lowest supported speed 0.05 m/s on the 0.2 m wheel with 1024 counts/rev:
+ * 0.0796 rev/s = 81.5 counts/s, one count every 12.3 ms, 16 counts expected
+ * in 200 ms. The 2-count progress threshold is met after 24.6 ms at steady
+ * speed (8x margin) and about 90 ms after the first drive when starting from
+ * rest on the 0.3 m/s2 Stage 1 ramp, leaving about 110 ms for breakaway and
+ * service latency. A steady wheel request below about 10 counts/s
+ * (0.006 m/s, 0.6 rpm) trips: that is the safe side. A trip is seen at the
+ * first control tick at or after the window, so outputs are neutral by
+ * window + one control period (20 ms). Development values, NOT measured:
+ * TODO(Evans): confirm breakaway time at the lowest duty and the counts/rev
+ * on the lab wheels before relying on them. */
+#define OAMR_ZD_LAB_STALL_WINDOW_US 200000u
+#define OAMR_ZD_LAB_STALL_DEADBAND_RPM 0.1f   /* the controller's dither floor */
+#define OAMR_ZD_LAB_STALL_PROGRESS_COUNTS 2u
+#define OAMR_ZD_LAB_STALL_BURST_COUNTS 64u    /* 4x the 0.45 m/s rim limit per 20 ms tick */
 
 /* Wheel limits derived from the legacy ceiling, for the drive core. */
 #define OAMR_ZD_LAB_MAX_WHEEL_RPM (OAMR_ZD_LAB_MOTOR_MAX_RPM * OAMR_ZD_LAB_MAX_RPM_RATIO)

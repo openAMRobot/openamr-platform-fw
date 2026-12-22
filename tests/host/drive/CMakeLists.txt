@@ -111,6 +111,70 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_teensy_board COMMAND test_teensy_board)
 
+# The same adapter built as the diagnostic trace images A and B (T9).
+foreach(v A B)
+    set(t test_teensy_board_trace_${v})
+    add_executable(${t}
+        ../teensy/test_teensy_board.cpp
+        ${REPO_ROOT}/boards/teensy_4_0/portable_zd/teensy_zd_board.cpp)
+    target_include_directories(${t} PRIVATE
+        ../common ../teensy ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+    target_link_libraries(${t} PRIVATE oamr_drive_all)
+    target_compile_definitions(${t} PRIVATE OAMR_TEENSY_HOST_TEST=1 OAMR_TEENSY_SETUP_TRACE=1)
+    if(v STREQUAL "B")
+        target_compile_definitions(${t} PRIVATE OAMR_TEENSY_LATE_PIT=1)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow -Wpedantic
+                               -Wno-missing-field-initializers -Wno-unused-function)
+        if(OAMR_SANITIZE)
+            target_compile_options(${t} PRIVATE -fsanitize=address,undefined
+                                    -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
+# fix3.2 item 2: the base adapter with every motor output at safe level HIGH
+# (direction run level LOW) and at HIGH-Z; the default build is all LOW.
+foreach(v HIGH HIGHZ)
+    set(t test_teensy_board_safe_${v})
+    add_executable(${t}
+        ../teensy/test_teensy_board.cpp
+        ${REPO_ROOT}/boards/teensy_4_0/portable_zd/teensy_zd_board.cpp)
+    target_include_directories(${t} PRIVATE
+        ../common ../teensy ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+    target_link_libraries(${t} PRIVATE oamr_drive_all)
+    target_compile_definitions(${t} PRIVATE OAMR_TEENSY_HOST_TEST=1)
+    foreach(o LEFT_PWM LEFT_FWD LEFT_REV RIGHT_PWM RIGHT_FWD RIGHT_REV)
+        target_compile_definitions(${t} PRIVATE OAMR_SAFE_${o}=OAMR_SAFE_${v})
+    endforeach()
+    if(v STREQUAL "HIGH")
+        target_compile_definitions(${t} PRIVATE OAMR_ZD_DIR_ACTIVE_LEVEL=0)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -Wshadow -Wpedantic
+                               -Wno-missing-field-initializers)
+        if(OAMR_SANITIZE)
+            target_compile_options(${t} PRIVATE -fsanitize=address,undefined
+                                    -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
+# Foreground I/O budget and telemetry deferral of the Teensy sketch (T3).
+add_executable(test_teensy_budget ../teensy/test_teensy_budget.c)
+target_include_directories(test_teensy_budget PRIVATE
+    ../common ${REPO_ROOT}/boards/teensy_4_0/portable_zd)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_teensy_budget PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wconversion -Wpedantic)
+endif()
+add_test(NAME test_teensy_budget COMMAND test_teensy_budget)
+
 # Option B no-output trace for review (prints the adapter log; not a test).
 add_executable(zd_no_output_trace zd_no_output_trace.c)
 target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)
