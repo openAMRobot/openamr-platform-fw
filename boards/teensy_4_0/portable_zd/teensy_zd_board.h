@@ -78,6 +78,17 @@ uint32_t teensy_zd_ctl_lock_depth(void);
  * before replacing it, so a completed gap >= 100 ms latches too (fix3.3). */
 void teensy_zd_foreground_alive(void);
 
+/* fix3.3 item 2: I2C bus recovery. build.sh patches PJRC's
+ * TwoWire::force_clock() (Wire 1.60) to call this. It drives only the SDA
+ * and SCL pins (mux, DR_SET/DR_CLEAR, their own GDIR bit, each GDIR write
+ * with interrupts masked) and refuses a motor pin; then, unless a wheel is
+ * being driven, the six motor outputs go back to their safe levels. */
+bool oamr_wire_force_clock(uint8_t sda_pin, uint8_t scl_pin, uint32_t sda_mux, uint32_t scl_mux);
+void oamr_wire_gdir_output(uint8_t pin);
+/* After an I2C bus restart (Wire.begin in the IMU recovery): the six motor
+ * outputs back to their safe levels unless a wheel is being driven. */
+void teensy_zd_wire_restarted(void);
+
 bool teensy_zd_cmd_vel(const double twist[6]);
 void teensy_zd_tune(const double twist[6]);
 void teensy_zd_enc_cal(const float *data, uint32_t count);

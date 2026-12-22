@@ -41,14 +41,43 @@ static bool is_dir_pin(uint8_t pin)
 {
     return pin == MOTOR1_IN_A || pin == MOTOR1_IN_B || pin == MOTOR2_IN_A || pin == MOTOR2_IN_B;
 }
+/* fix3.3 item 2: Arduino-level writes to any of the six motor outputs. */
+static unsigned motor_pin_ops;
+static void note_motor_pin(uint8_t pin)
+{
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        if (safe_cfg[i].pin == pin) ++motor_pin_ops;
+    }
+}
+/* I2C bus recovery doubles: SDA 18 is held low by a slave until it has
+ * seen sda_low_pulses SCL pulses; SCL 19 is released. */
+struct wire_op_t {
+    uint8_t pin;
+    uint32_t kind, value;
+    bool masked;
+};
+static wire_op_t wire_log[256];
+static unsigned wire_ops, scl_pulses, sda_low_pulses;
+void test_wire_reg(uint8_t pin, uint32_t kind, uint32_t value)
+{
+    if (wire_ops < 256u) wire_log[wire_ops++] = {pin, kind, value, test_interrupt_depth > 0};
+    if (kind == 2u && pin == 19u) ++scl_pulses;
+}
+int test_wire_input(uint8_t pin) { return pin == 18u ? (scl_pulses >= sda_low_pulses ? 1 : 0) : 1; }
+static void wire_reset(unsigned sda_low)
+{
+    wire_ops = 0u; scl_pulses = 0u; sda_low_pulses = sda_low;
+}
 void analogWrite(uint8_t pin, int value)
 {
+    note_motor_pin(pin);
     pwm[pin] = value;
     pwm_muxed[pin] = true;
     /* PIT time advances only in advance(), never as a side effect of GPIO. */
 }
 void digitalWrite(uint8_t pin, int value)
 {
+    note_motor_pin(pin);
     gpio[pin] = value;
     if (pin < 32u && pin_mode[pin] == INPUT) pulled[pin] = true;
     if (record_mask && test_ctl_masked) masked_at_write = true;
@@ -62,6 +91,7 @@ void digitalWrite(uint8_t pin, int value)
 }
 void pinMode(uint8_t pin, int mode)
 {
+    note_motor_pin(pin);
     if (record_mask && test_ctl_masked) masked_at_write = true;
     /* The pad leaves FlexPWM: no duty reaches the pin any more. */
     if (pin < 32u) { pin_mode[pin] = mode; pwm_muxed[pin] = false; pulled[pin] = false; pwm[pin] = 0; }
@@ -424,6 +454,76 @@ static void every_neutral_path_applies_the_safe_level(void)
     for (int i = 0; i < 40; ++i) { tick(); command(0.0); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled()); CHECK(all_neutral());        /* zero duty while enabled */
 }
+/* fix3.3 item 2: the I2C bus recovery behind TwoWire::force_clock() drives
+ * only SDA/SCL, each GDIR read/modify/write with interrupts masked, and
+ * never a motor pin. */
+static void start_board(void)
+{
+    setup();
+}
+static unsigned wire_count(uint8_t pin, uint32_t kind)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < wire_ops; ++i) n += wire_log[i].pin == pin && wire_log[i].kind == kind;
+    return n;
+}
+static uint32_t wire_mux_at(uint8_t pin, bool last)
+{
+    uint32_t v = 0xFFFFFFFFu;
+    for (unsigned i = 0u; i < wire_ops; ++i) {
+        if (wire_log[i].pin == pin && wire_log[i].kind == 5u) {
+            v = wire_log[i].value;
+            if (!last) break;
+        }
+    }
+    return v;
+}
+static void wire_recovery_touches_only_sda_and_scl(void)
+{
+    start_board();
+    wire_reset(3u);
+    CHECK(oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u));
+    CHECK(wire_ops > 0u && scl_pulses == 3u);
+    for (unsigned i = 0u; i < wire_ops; ++i) {
+        CHECK(wire_log[i].pin == 18u || wire_log[i].pin == 19u);
+        if (wire_log[i].kind == 3u) {
+            CHECK(wire_log[i].masked); CHECK(wire_log[i].value == test_pin_bit(wire_log[i].pin));
+        }
+    }
+    CHECK(wire_count(18u, 3u) == 1u && wire_count(19u, 3u) == 1u);
+    CHECK(wire_mux_at(18u, false) == OAMR_KILL_MUX_GPIO && wire_mux_at(18u, true) == 0x13u);
+    CHECK(wire_mux_at(19u, false) == OAMR_KILL_MUX_GPIO && wire_mux_at(19u, true) == 0x13u);
+    CHECK(test_interrupt_depth == 0 && teensy_zd_ctl_lock_depth() == 0u);
+    /* A bus that stays stuck: nine clocks, failure, pads returned to I2C. */
+    wire_reset(100u);
+    CHECK(!oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u));
+    CHECK(scl_pulses == 9u && wire_mux_at(18u, true) == 0x13u && wire_mux_at(19u, true) == 0x13u);
+    /* Never one of the six motor pins, as SDA or as SCL. */
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t m = safe_cfg[i].pin;
+        wire_reset(0u); motor_pin_ops = 0u;
+        CHECK(!oamr_wire_force_clock(m, 19u, 0x13u, 0x13u));
+        CHECK(!oamr_wire_force_clock(18u, m, 0x13u, 0x13u));
+        CHECK(wire_ops == 0u && motor_pin_ops == 0u);
+    }
+    wire_reset(0u);
+    CHECK(!oamr_wire_force_clock(18u, 18u, 0x13u, 0x13u)); CHECK(wire_ops == 0u);
+}
+/* A foreign writer has changed the motor pins (any shared register): the
+ * recovery and the bus restart put all six back at the configured level. */
+static void wire_recovery_reapplies_the_safe_levels(void)
+{
+    start_board();
+    scramble_outputs(); wire_reset(0u);                   /* boot, never enabled */
+    CHECK(oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u)); CHECK(all_neutral());
+    teensy_zd_set_enabled(false);                         /* latched */
+    scramble_outputs(); wire_reset(2u);
+    CHECK(oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u)); CHECK(all_neutral());
+    scramble_outputs(); wire_reset(100u);                 /* failed recovery */
+    CHECK(!oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u)); CHECK(all_neutral());
+    scramble_outputs(); teensy_zd_wire_restarted(); CHECK(all_neutral());
+    CHECK(test_interrupt_depth == 0 && teensy_zd_ctl_lock_depth() == 0u);
+}
 /* T1: the RAM vector table as the Teensy 1.60 core leaves it before setup():
  * every slot at the crash handler except PendSV/SysTick, and the enabled
  * thermal panic IRQ (vector 80) at an ISR that only tail-calls it. */
@@ -701,6 +801,26 @@ static void enable_after_an_unobserved_expiry_is_refused(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+/* fix3.3 item 2: while a wheel is driven, recovery and restart do not write
+ * a motor pin at all. */
+static void wire_recovery_while_driving_leaves_the_outputs(void)
+{
+    drive();
+    int mode0[32], gpio0[32], pwm0[32];
+    bool mux0[32];
+    std::memcpy(mode0, pin_mode, sizeof(mode0)); std::memcpy(gpio0, gpio, sizeof(gpio0));
+    std::memcpy(pwm0, pwm, sizeof(pwm0)); std::memcpy(mux0, pwm_muxed, sizeof(mux0));
+    motor_pin_ops = 0u; wire_reset(2u);
+    CHECK(oamr_wire_force_clock(18u, 19u, 0x13u, 0x13u));
+    teensy_zd_wire_restarted();
+    CHECK(motor_pin_ops == 0u);
+    for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
+        const uint8_t p = safe_cfg[i].pin;
+        CHECK(pin_mode[p] == mode0[p] && gpio[p] == gpio0[p] && pwm[p] == pwm0[p] &&
+              pwm_muxed[p] == mux0[p]);
+    }
+    CHECK(teensy_zd_outputs_enabled());
+}
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
 {
@@ -754,6 +874,8 @@ int main(void)
     RUN(early_neutral_applies_the_safe_level_to_all_six_pins);
     RUN(fault_kill_rows_follow_the_safe_level_table);
     RUN(every_neutral_path_applies_the_safe_level);
+    RUN(wire_recovery_touches_only_sda_and_scl);
+    RUN(wire_recovery_reapplies_the_safe_levels);
     RUN(coalesced_callbacks_expire_on_first_callback);
     RUN(one_missed_period_latches_service_gap); RUN(late_but_serviced_callback_is_not_a_gap);
     RUN(stopped_counter_latches); RUN(main_and_isr_share_the_counter);
@@ -772,6 +894,7 @@ int main(void)
     RUN(completed_gap_across_the_32_bit_microsecond_wrap);
     RUN(command_after_an_unobserved_expiry_is_refused);
     RUN(enable_after_an_unobserved_expiry_is_refused);
+    RUN(wire_recovery_while_driving_leaves_the_outputs);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);

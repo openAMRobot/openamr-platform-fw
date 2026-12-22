@@ -316,6 +316,7 @@ static void prepareTelemetry(void)
         oamr_budget_allows(micros(), next_control_us, OAMR_COST_IMU_RECOVERY_US)) {
         /* Bounded recovery: bus and sensor restart, calibration kept. */
         oamr_imu_recovery_done(&imu_health, millis(), imu.startSensor());
+        teensy_zd_wire_restarted(); /* fix3.3: safe levels again unless driving */
     }
     mag_msg = mag.getData();
     imu_msg.header.stamp.sec = stamp.tv_sec;
