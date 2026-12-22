@@ -223,14 +223,9 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
     backend->quad[1].invert = false;
 }
 
-void teensy_zd_board_setup(void)
+void teensy_zd_board_safe_start(void)
 {
-    oamr_zd_output_ops_t ops;
-    oamr_status_t status;
-    uint64_t now_us;
     uint8_t w;
-
-    (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
     analogWriteResolution(PWM_BITS);
     for (w = 0u; w < OAMR_ZD_WHEELS; ++w) {
         analogWrite(motor_pins[w].pwm, 0u);
@@ -242,6 +237,16 @@ void teensy_zd_board_setup(void)
         analogWriteFrequency(motor_pins[w].pwm, PWM_FREQUENCY);
     }
     neutral_raw();
+}
+
+void teensy_zd_board_setup(void)
+{
+    oamr_zd_output_ops_t ops;
+    oamr_status_t status;
+    uint64_t now_us;
+
+    (void)memset(&teensy_zd, 0, sizeof(teensy_zd));
+    teensy_zd_board_safe_start();
     now_us = (uint64_t)micros() + 1u;
     teensy_zd.safety_now_us = now_us;
     teensy_zd.safety_host_us = now_us;

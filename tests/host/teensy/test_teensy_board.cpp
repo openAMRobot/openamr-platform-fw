@@ -214,8 +214,20 @@ static void cutoff_during_rearm_cannot_clear_latch(void)
     for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
     CHECK(teensy_zd_outputs_enabled());
 }
+static bool all_neutral(void)
+{
+    return pwm[1] == 0 && pwm[5] == 0 && gpio[20] == LOW && gpio[21] == LOW &&
+           gpio[6] == LOW && gpio[8] == LOW;
+}
+static void safe_start_neutralises_pins(void)
+{
+    for (int i = 0; i < 32; ++i) { pwm[i] = 512; gpio[i] = HIGH; }
+    teensy_zd_board_safe_start();
+    CHECK(all_neutral());
+}
 int main(void)
 {
+    RUN(safe_start_neutralises_pins);
     RUN(boot_and_configuration); RUN(no_timer_never_initialises_outputs);
     RUN(blocked_main_loop_cuts_output); RUN(command_timeout_boundary_with_live_loop);
     RUN(cutoff_latch_and_deliberate_recovery);
