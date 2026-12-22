@@ -65,7 +65,8 @@ static void setup(bool timer = true)
     inject_on_forward = false; rearm_injections = 0u;
     teensy_zd_board_setup();
 }
-static void tick(void) { advance(20u); teensy_zd_board_tick(); }
+/* 20 ms in which the control IRQ ran once and the sketch loop kept passing. */
+static void tick(void) { advance(20u); teensy_zd_board_tick(); teensy_zd_foreground_alive(); }
 static void command(double linear = 0.05)
 {
     const double twist[6] = {linear, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -428,17 +429,58 @@ static void long_latched_pause_is_not_a_no_edge_fault(void)
     CHECK(teensy_zd_odom_take(&o, &age));
     CHECK(all_neutral());
 }
-/* T3: the control tick no longer waits for the sketch loop; a loop stalled
- * > 250 ms disarms the drive. */
-static void stalled_foreground_disarms(void)
+/* fix3.2 item 1: the 1 ms safety PIT ends a sketch-loop stall at 100 ms by
+ * construction. The control IRQ keeps running 10 ms out of phase with the
+ * last loop pass, the worst case for a check sampled at control ticks. */
+static void stall(unsigned ms)
 {
-    drive();
-    teensy_zd_foreground_alive();
-    for (int i = 0; i < 12; ++i) { tick(); command(); }
-    CHECK(teensy_zd_outputs_enabled()); /* 240 ms */
-    tick(); tick();                      /* 280 ms without a loop pass */
+    for (unsigned i = 1u; i <= ms; ++i) {
+        advance(1u);
+        if (i % 20u == 10u) teensy_zd_board_tick();
+    }
+}
+static void armed_with_fresh_loop_pass(void)
+{
+    drive(); command(); teensy_zd_host_activity(); teensy_zd_foreground_alive();
+    CHECK(teensy_zd_outputs_enabled()); CHECK(teensy_zd.safety_cutoff_mask == 0u);
+}
+static void foreground_deadline_99_100_101_ms(void)
+{
+    armed_with_fresh_loop_pass();
+    stall(99u);
+    CHECK(teensy_zd_outputs_enabled()); CHECK(teensy_zd.safety_cutoff_mask == 0u);
+    stall(1u); /* 100 ms: the PIT callback at the deadline latches */
     CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
-    CHECK((teensy_zd.safety_cutoff_mask & (1u << 8)) != 0u);
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 8));
+    armed_with_fresh_loop_pass();
+    stall(101u);
+    CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+    CHECK(teensy_zd.safety_cutoff_mask == (1u << 8));
+}
+static void completed_foreground_stall_stays_latched(void)
+{
+    const unsigned stalls[] = {101u, 120u, 150u, 199u, 200u, 230u, 251u};
+    for (unsigned s : stalls) {
+        armed_with_fresh_loop_pass();
+        stall(s);
+        /* The loop resumes: a late pass, commands and host activity cannot
+         * erase the expiry. */
+        teensy_zd_foreground_alive(); command(); teensy_zd_host_activity();
+        for (int i = 0; i < 5; ++i) { tick(); command(); teensy_zd_host_activity(); }
+        CHECK(!teensy_zd_outputs_enabled()); CHECK(all_neutral());
+        CHECK(teensy_zd.safety_cutoff_mask == (1u << 8)); /* before the command watchdog */
+    }
+    /* Deliberate re-enable starts a fresh foreground baseline. */
+    teensy_zd_set_enabled(true); tick(); tick(); command();
+    for (int i = 0; i < 8; ++i) { tick(); teensy_zd_host_activity(); }
+    CHECK(teensy_zd_outputs_enabled());
+}
+static void foreground_deadline_not_armed_before_enable(void)
+{
+    setup(); /* setup() and the agent search do not pass the loop */
+    for (int i = 0; i < 10; ++i) { advance(20u); teensy_zd_board_tick(); }
+    CHECK((teensy_zd.safety_cutoff_mask & (1u << 8)) == 0u);
+    CHECK((teensy_zd.safety_seen_mask & (1u << 8)) == 0u);
 }
 /* T6: rearm under real timing only; no test-only state change in production. */
 static void gap_seen_by_latched_isr(void *ctx)
@@ -502,7 +544,9 @@ int main(void)
     RUN(host_expiry_with_live_loop); RUN(invalid_commands_do_not_refresh_host_or_command);
     RUN(interrupted_write_cannot_restore_motion); RUN(cutoff_during_rearm_cannot_clear_latch);
     RUN(long_latched_pause_is_not_a_no_edge_fault);
-    RUN(stalled_foreground_disarms);
+    RUN(foreground_deadline_99_100_101_ms);
+    RUN(completed_foreground_stall_stays_latched);
+    RUN(foreground_deadline_not_armed_before_enable);
     RUN(rearm_refused_after_gap_seen_while_latched);
     RUN(rearm_refused_when_deadline_passed_unserviced);
     RUN(clean_rearm_still_works);

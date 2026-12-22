@@ -544,8 +544,9 @@ void loop(void)
 {
     /* The control tick runs in its own interrupt (teensy_zd_board.cpp, T3);
      * nothing here can delay it. next_control_us is only the 20 ms frame that
-     * paces telemetry and bounds each connected pass's transport I/O. A loop
-     * stalled > 250 ms disarms the drive (cause bit 8). */
+     * paces telemetry and bounds each connected pass's transport I/O. Once
+     * enabled, a loop silent for 100 ms is latched neutral by the safety PIT
+     * (cause bit 8). */
     teensy_zd_foreground_alive();
     {
         static uint32_t frame_start_us;

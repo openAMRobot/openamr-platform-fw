@@ -56,12 +56,16 @@ enum {
     /* bit 5 is CUTOFF_TRACE on the debug branch (setup-trace images) */
     CUTOFF_GAP = 1u << 6,   /* a PIT expiry was not serviced (coalesced callbacks) */
     CUTOFF_CLOCK = 1u << 7, /* the free-running safety counter did not advance */
-    CUTOFF_FOREGROUND = 1u << 8, /* sketch loop (ROS, commands) stalled > 250 ms */
+    CUTOFF_FOREGROUND = 1u << 8, /* sketch loop (ROS, commands) silent >= 100 ms */
 };
-/* The control tick no longer waits for the foreground, so a stalled sketch
- * loop (USB, XRCE, Wire) would otherwise keep the last command until the
- * 500 ms command watchdog. Longer than the worst Wire timeout path (~116 ms). */
-static const uint32_t FOREGROUND_STALL_US = 250000u;
+/* fix3.2 item 1: the control tick does not wait for the foreground, so a
+ * stalled sketch loop (USB, XRCE, Wire) would otherwise keep the last command
+ * until the command watchdog. The 1 ms safety PIT compares every callback with
+ * the last loop pass and latches at >= 100 ms: the hold ends at the first
+ * serviced callback at or after the deadline, before a late pass can refresh
+ * the stamp. Armed from the first deliberate enable (setup() and the agent
+ * search never pass the loop and never drive). */
+static const uint32_t FOREGROUND_DEADLINE_US = 100000u;
 
 /* Safety time comes from GPT1, free-running at 24 MHz from the crystal
  * (independent of CPU clock, PIT and systick; 32-bit wrap every ~179 s).
@@ -148,8 +152,7 @@ uint32_t teensy_zd_ctl_lock_depth(void) { return ctl_lock_depth; }
 
 void teensy_zd_foreground_alive(void)
 {
-    teensy_zd.fg_alive_us = (uint32_t)board_now_us(); /* one aligned 32-bit store: ISR-safe */
-    teensy_zd.fg_seen = 1u;
+    teensy_zd.safety_fg_us = (uint32_t)board_now_us(); /* one aligned 32-bit store: read by the PIT */
 }
 
 static void ctl_start(uint64_t now_us)
@@ -246,6 +249,10 @@ static void safety_cutoff_isr(void)
         }
         return;
     }
+    if (teensy_zd.safety_fg_armed != 0u &&
+        (uint32_t)((uint32_t)now - teensy_zd.safety_fg_us) >= FOREGROUND_DEADLINE_US) {
+        mask |= CUTOFF_FOREGROUND;
+    }
     if (mask == 0u) return;
 
     /* Do not modify app/backend/session objects in interrupt context. Main
@@ -288,7 +295,8 @@ static bool rearm_baseline_holds(void)
     const uint64_t tick = teensy_zd.safety_tick_us;
     const uint64_t host = teensy_zd.safety_host_us;
     return teensy_zd.safety_running != 0u && now >= tick && now - tick < LOOP_CUTOFF_US &&
-           now >= host && now - host <= 2000000u && since_isr_us < SERVICE_GAP_US;
+           now >= host && now - host <= 2000000u && since_isr_us < SERVICE_GAP_US &&
+           (uint32_t)((uint32_t)now - teensy_zd.safety_fg_us) < FOREGROUND_DEADLINE_US;
 }
 
 static void safety_reconcile(uint64_t now_us)
@@ -640,12 +648,6 @@ void teensy_zd_board_tick(void)
         safety_reconcile(board_now_us());
         return;
     }
-    if (teensy_zd.fg_seen != 0u && teensy_zd.app.backend.out.enabled &&
-        (uint32_t)((uint32_t)now_us - teensy_zd.fg_alive_us) > FOREGROUND_STALL_US) {
-        safety_disable(now_us, CUTOFF_FOREGROUND);
-        (void)oamr_zd_app_tick(&teensy_zd.app, now_us); /* passive sampling */
-        return;
-    }
     noInterrupts();
     teensy_zd.safety_tick_us = now_us;
     interrupts();
@@ -716,6 +718,7 @@ void teensy_zd_set_enabled(bool enable)
     teensy_zd.safety_cmd_us = 0u;
     teensy_zd.safety_host_us = now_us;
     teensy_zd.safety_tick_us = now_us;
+    teensy_zd.safety_fg_us = (uint32_t)now_us; /* this call is the sketch loop */
     before = teensy_zd.safety_events;
     interrupts();
     ok = oamr_zd_output_provider_request_enable(&teensy_zd.provider, now_us);
@@ -728,6 +731,7 @@ void teensy_zd_set_enabled(bool enable)
     noInterrupts();
     if (ok && before == teensy_zd.safety_events && rearm_baseline_holds() &&
         teensy_zd.app.initialised && teensy_zd.app.host_up) {
+        teensy_zd.safety_fg_armed = 1u;
         teensy_zd.safety_isr_latched = 0u;
         teensy_zd.safety_main_latched = 0u;
         interrupts();
