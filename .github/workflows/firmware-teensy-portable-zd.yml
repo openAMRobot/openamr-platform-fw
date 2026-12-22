@@ -1,0 +1,263 @@
+name: Firmware Teensy portable_zd build
+
+# Production build of the portable Teensy image (boards/teensy_4_0/portable_zd, PR #95):
+# PlatformIO Core 6.2.0 and platform teensy 5.1.0 as in the Stage 1 build evidence, then
+# the linked-image guards (clock, fault kill and vectors, safe levels, Wire recovery, I2C
+# wrap, control IRQ, early neutral, GPT1). The artifact carries the HEX, the ELF, the
+# notices and licences and its own SHA256SUMS. Host tests run in Firmware host modules.
+on:
+  pull_request:
+    paths:
+      - "boards/teensy_4_0/**"
+      - "firmware/**"
+      - "tools/ci/check_teensy_*.py"
+      - "tools/ci/artifact_manifest.py"
+      - "THIRD_PARTY_NOTICES.md"
+      - ".github/workflows/firmware-teensy-portable-zd.yml"
+  push:
+    branches: [main]
+    paths:
+      - "boards/teensy_4_0/**"
+      - "firmware/**"
+      - "tools/ci/check_teensy_*.py"
+      - "tools/ci/artifact_manifest.py"
+      - "THIRD_PARTY_NOTICES.md"
+      - ".github/workflows/firmware-teensy-portable-zd.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: teensy40 (portable_zd base)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ROS_DISTRO: jazzy
+      PIO_CORE: 6.2.0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install PlatformIO in its own environment (micro_ros_platformio needs ~/.platformio/penv)
+        run: |
+          python -m venv ~/.platformio/penv
+          ~/.platformio/penv/bin/python -m pip install "platformio==${PIO_CORE}"
+          echo "$HOME/.platformio/penv/bin" >> "$GITHUB_PATH"
+
+      - name: Guard - portable firmware must not define clock_gettime/clock_settime
+        run: |
+          # micro-ROS reads its clock via clock_gettime(); an override that calls
+          # rmw_uros_epoch_nanos() recurses (17 Dec bench: hang after the first loop pass).
+          if grep -rnE '^[^/*]*\bclock_(get|set)time[[:space:]]*\([^;]*$' boards/teensy_4_0/portable_zd/; then
+            echo "::error::boards/teensy_4_0/portable_zd defines clock_gettime/clock_settime"
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          set -o pipefail
+          mkdir -p out
+          # One retry from a fresh tree for network failures while fetching dependencies.
+          for attempt in 1 2; do
+            if bash boards/teensy_4_0/portable_zd/build.sh "$RUNNER_TEMP/build" 2>&1 | tee "$RUNNER_TEMP/build.log"; then break; fi
+            [ "$attempt" = 2 ] && exit 1
+            echo "::warning::build attempt $attempt failed; retrying from a fresh tree"
+            rm -rf "$RUNNER_TEMP/build"
+          done
+
+      - name: Guard - clock_gettime must not come from the firmware object
+        run: |
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          b="$fw/.pio/build/teensy40"
+          nm=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin/arm-none-eabi-nm
+          obj="$b/src/firmware.ino.cpp.o"
+          test -f "$obj" || { echo "::error::missing $obj"; exit 1; }
+          echo "ELF symbols:"; "$nm" "$b/firmware.elf" | grep -E ' clock_(get|set)time$' || true
+          echo "Defining objects:"
+          find "$b" "$fw/.pio/libdeps" \( -name '*.o' -o -name '*.a' \) -print0 \
+            | xargs -0 "$nm" -A --defined-only 2>/dev/null | grep -E ' clock_(get|set)time$' || true
+          if "$nm" --defined-only "$obj" | grep -E ' clock_(get|set)time$'; then
+            echo "::error::firmware.ino.cpp.o defines clock_gettime/clock_settime"
+            exit 1
+          fi
+          echo "OK: firmware.ino.cpp.o does not define clock_gettime/clock_settime"
+
+      - name: Guard - fault-context motor kill is linked and stack-free (T1)
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          elf="$b/firmware.elf"
+          for sym in oamr_fault_entry oamr_fault_kill_table oamr_fault_chain unused_interrupt_vector _VectorsRam; do
+            "$bin/arm-none-eabi-nm" "$elf" | grep -qE " $sym$" || { echo "::error::$sym missing from ELF"; exit 1; }
+          done
+          read -r addr size < <("$bin/arm-none-eabi-nm" -S "$elf" | awk '$4=="oamr_fault_entry" {print $1, $2}')
+          start=$((16#$addr & ~1)); stop=$((start + 16#$size))
+          "$bin/arm-none-eabi-objdump" -d --start-address=$start --stop-address=$stop "$elf" \
+            | grep -E '^ +[0-9a-f]+:' | tee entry.dis
+          # objdump lines are "addr:<TAB>bytes<TAB>mnemonic<TAB>operands".
+          awk -F'\t' '{print $3 " " $4}' entry.dis > entry.ops
+          if grep -E '^(push|pop|stm|ldm|bl|blx|svc|b)(\.[nw])? |[ ,\[{]sp[],} ]|[ ,\[{]sp$' entry.ops; then
+            echo "::error::oamr_fault_entry uses the stack, calls out or branches away"; exit 1
+          fi
+          test "$(grep -cE '^str' entry.ops)" -ge 4 || { echo "::error::kill stores missing"; exit 1; }
+          grep -qE '^orr' entry.ops && grep -qE '^dsb' entry.ops && grep -qiE '^mrs .*ipsr' entry.ops \
+            && grep -qE '^ubfx r0, r0, #0, #9' entry.ops && tail -1 entry.ops | grep -qE '^bx r0' || {
+            echo "::error::oamr_fault_entry does not kill, then chain via the 9-bit IPSR"; exit 1; }
+          # fix3.2 item 2: per-pin safe level. 32-byte rows (teensy_zd_safe_level.h): latch
+          # register (DR_SET/DR_CLEAR) and bit at 0/4, GDIR and its output bits at 8/12
+          # (bic then orr: output, or input for HIGH-Z), pad register/value at 16/20, mux at 24.
+          for off in 4 8 12 16 20 24; do
+            grep -qE "^ldr(\.w)? (r[0-9]+|ip), \[r0, #$off\]" entry.ops \
+              || { echo "::error::oamr_fault_entry does not load row word +$off"; exit 1; }
+          done
+          grep -qE '^ldr(\.w)? r[0-9]+, \[r0(, #0)?\]' entry.ops && grep -qE '^bic' entry.ops \
+            && grep -qE '^adds(\.w)? r0, (r0, )?#32' entry.ops && grep -qE '^subs(\.w)? r0, (r0, )?#192' entry.ops \
+            && grep -qE '^movs r3, #21' entry.ops || {
+            echo "::error::oamr_fault_entry does not walk 6 x 32-byte rows with the configured level"; exit 1; }
+          src=boards/teensy_4_0/portable_zd
+          # The linked installer spec: every one of the 176 vectors, the core crash
+          # handler and the thermal panic ISR (IRQ 64), chained through a full table.
+          python3 - "$bin" "$elf" <<'PY'
+          import re, subprocess, sys
+          bin, elf = sys.argv[1], sys.argv[2]
+          sym = {}
+          for line in subprocess.check_output([bin + "/arm-none-eabi-nm", "-S", elf]).decode().splitlines():
+              p = line.split()
+              if len(p) == 4:
+                  sym[p[3]] = (int(p[0], 16), int(p[1], 16))
+              elif len(p) == 3:
+                  sym[p[2]] = (int(p[0], 16), None)
+          for n in ("oamr_fault_manifest", "_VectorsRam", "unused_interrupt_vector",
+                    "Panic_Temp_isr", "oamr_fault_entry", "oamr_fault_chain"):
+              if n not in sym:
+                  sys.exit("::error::%s missing from ELF" % n)
+          a = sym["oamr_fault_manifest"][0]
+          dump = subprocess.check_output([bin + "/arm-none-eabi-objdump", "-s",
+                                          "--start-address=%#x" % a, "--stop-address=%#x" % (a + 24),
+                                          elf]).decode()
+          data = b""
+          for line in dump.splitlines():
+              m = re.match(r"^ ([0-9a-f]{4,8}) ((?:[0-9a-f]{2,8} ){1,4})", line)
+              if m:
+                  data += bytes.fromhex("".join(m.group(2).split()))
+          w = [int.from_bytes(data[i:i + 4], "little") for i in range(0, 24, 4)]
+          f = lambda n: sym[n][0] | 1
+          exp = [sym["_VectorsRam"][0], 176, f("unused_interrupt_vector"), f("Panic_Temp_isr"),
+                 f("oamr_fault_entry"), sym["oamr_fault_chain"][0]]
+          print("manifest", [hex(x) for x in w], "expected", [hex(x) for x in exp])
+          if w != exp:
+              sys.exit("::error::fault manifest does not cover the crash handler, thermal panic and 176 vectors")
+          if sym["_VectorsRam"][1] != 176 * 4 or (sym["oamr_fault_chain"][1] or 0) < 176 * 4:
+              sys.exit("::error::vector table or chain size is not 176 entries")
+          print("OK: installer wraps the crash handler and Panic_Temp_isr over all 176 vectors")
+          PY
+          # teensy_zd_board_safe_start() is the first statement of setup().
+          awk '/^void setup\(void\)/{f=1; next} f&&/^[[:space:]]*(\/\*.*\*\/)?[[:space:]]*$/{next} f&&/^\{/{next} f{ok=($0 ~ /^[[:space:]]*teensy_zd_board_safe_start\(\);[[:space:]]*$/); exit} END{exit !ok}' "$src/firmware.ino" \
+            || { echo "::error::teensy_zd_board_safe_start() is not the first statement of setup()"; exit 1; }
+          echo "OK: fault kill linked, stack-free, chains via IPSR, all 176 vectors incl. thermal panic; safe start first in setup()" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Guard - one safe-level table for the boot hook and the fault kill (fix3.2 item 2)
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          # The image keeps the fix3.1 default (all six LOW) until Evans sets the levels
+          # after the wiring check; a changed default must change this line too.
+          levels="0,0,0,0,0,0"
+          python3 tools/ci/check_teensy_safe_levels.py "$bin/arm-none-eabi-nm" "$bin/arm-none-eabi-objdump" \
+            "$b/firmware.elf" "$levels" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q 'SAFE LEVEL: a FWD/REV output is safe-LOW' "$RUNNER_TEMP/build.log"; then
+            echo "::warning::FWD/REV safe level is LOW. ZBLD.C20 FWD/REV are NPN inputs (to COM = RUN, manual V1.02 4.1.1-4.1.4); if the Teensy pins drive them directly, LOW = RUN and the safe level must be HIGH-Z. Set it after the wiring check (teensy_zd_safe_level.h)."
+          fi
+
+      - name: Guard - Wire bus recovery cannot write a motor pin (fix3.3 item 2)
+        run: |
+          set -euo pipefail
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          # The patched project copy of Wire is the one compiled (LDF prefers lib/).
+          n=$(grep -cE 'Compiling .*/Wire/WireIMXRT\.cpp\.o' "$RUNNER_TEMP/build.log" || true)
+          [ "$n" = 1 ] || { echo "::error::WireIMXRT.cpp compiled $n times"; exit 1; }
+          python3 tools/ci/check_teensy_wire_recovery.py "$bin/arm-none-eabi-nm" "$bin/arm-none-eabi-objdump" \
+            "$fw/.pio/build/teensy40/firmware.elf" "$fw/lib/Wire/WireIMXRT.cpp" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Guard - IMU I2C reads go through the length check (T7)
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          "$bin/arm-none-eabi-objdump" -d "$b/firmware.elf" > all.dis
+          python3 - <<'PY'
+          import re, sys
+          real, wrap = "_ZN6I2Cdev9readBytesEhhhPhtPv", "__wrap__ZN6I2Cdev9readBytesEhhhPhtPv"
+          fn, callers = None, {real: set(), wrap: set()}
+          for line in open("all.dis"):
+              m = re.match(r"^[0-9a-f]+ <(.+)>:$", line)
+              if m:
+                  fn = m.group(1); continue
+              for t in (real, wrap):
+                  if re.search(r"\tb(l|\.w|\.n)?\s+[0-9a-f]+ <%s>" % re.escape(t), line):
+                      callers[t].add(fn)
+          print("real callers", sorted(callers[real])); print("wrap callers", sorted(callers[wrap]))
+          bad = [c for c in callers[real] if c != wrap and not c.startswith("_ZN6I2Cdev")]
+          need = {"_ZN7MPU925011getRotationEPsS0_S0_", "_ZN7MPU925015getAccelerationEPsS0_S0_"}
+          if bad or not need <= callers[wrap]:
+              sys.exit("::error::MPU9250 reads bypass the I2C length check: %s" % bad)
+          print("OK: gyro/accel reads are length-checked")
+          PY
+          if "$bin/arm-none-eabi-nm" "$b/firmware.elf" | grep -q ' teensy_zd_fault_test$'; then
+            echo "::error::fault-injection hook linked into the production image"; exit 1
+          fi
+          echo "OK: T7 wrap linked; no fault-injection hook" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Guard - control IRQ and early neutral (T3, fix3.1)
+        run: |
+          set -euo pipefail
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          b="$fw/.pio/build/teensy40"
+          bin=~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin
+          core=~/.platformio/packages/framework-arduinoteensy/cores/teensy4
+          nm=$("$bin/arm-none-eabi-nm" "$b/firmware.elf")
+          # The control tick owns IRQ_SOFTWARE: no other linked user (Audio library absent).
+          if echo "$nm" | grep -qE 'software_isr'; then echo "::error::AudioStream software_isr linked"; exit 1; fi
+          users=$(grep -rlE 'IRQ_SOFTWARE' "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null | grep -vE '/teensy_zd_board\.(cpp|h)$' || true)
+          if [ -n "$users" ]; then echo "::error::other IRQ_SOFTWARE users: $users"; exit 1; fi
+          grep -q 'attachInterruptVector(IRQ_SOFTWARE, ctl_isr)' "$fw/src/teensy_zd_board.cpp"
+          # startup_middle_hook must be the board's early neutral, not the core's empty default.
+          hook=$(echo "$nm" | awk '$3=="startup_middle_hook"{print $1}')
+          dflt=$(echo "$nm" | awk '$3=="startup_default_middle_hook"{print $1}')
+          echo "startup_middle_hook=$hook default=$dflt"
+          if [ -z "$hook" ] || [ "$hook" = "$dflt" ]; then echo "::error::early neutral hook not linked"; exit 1; fi
+          echo "OK: control tick owns IRQ_SOFTWARE; early neutral hook linked" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Guard - GPT1 (safety clock) has no other user (T5)
+        run: |
+          fw="$RUNNER_TEMP/build/linorobot2_hardware/firmware"
+          core=~/.platformio/packages/framework-arduinoteensy/cores/teensy4
+          users=$(grep -rlE 'GPT1_|IMXRT_GPT1|IRQ_GPT1' "$core" "$fw/.pio/libdeps" "$fw/lib" "$fw/src" 2>/dev/null \
+            | grep -vE '/imxrt\.h$|/teensy_zd_board\.cpp$' || true)
+          if [ -n "$users" ]; then echo "::error::other GPT1 users: $users"; exit 1; fi
+          grep -q 'GPT1_CNT' "$fw/src/teensy_zd_board.cpp" || { echo "::error::board does not use GPT1"; exit 1; }
+          echo "OK: GPT1 is used only by the board safety clock" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect the image with its notices
+        run: |
+          b="$RUNNER_TEMP/build/linorobot2_hardware/firmware/.pio/build/teensy40"
+          cp "$b/firmware.hex" "$b/firmware.elf" out/
+          cp THIRD_PARTY_NOTICES.md LICENSE LICENSE-Apache-2.0 out/
+          size=$(ls ~/.platformio/packages/toolchain-gccarmnoneeabi-teensy/bin/arm-none-eabi-size)
+          { echo "commit $GITHUB_SHA"; pio --version; pio pkg list -d "$RUNNER_TEMP/build/linorobot2_hardware/firmware" || true; "$size" out/firmware.elf; } \
+            | tee out/info.txt
+          sha256sum out/firmware.hex | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: teensy40-portable-zd
+          path: out/
+          if-no-files-found: error
