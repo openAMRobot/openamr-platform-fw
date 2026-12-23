@@ -876,7 +876,7 @@ static void test_a_clock_starts_unproven_and_is_proven_by_a_completed_window(voi
     unsigned int service;
 
     for (service = 0u; service < 2u; service++) {
-        oamr_tick_clock_t clock = {0};
+        oamr_tick_clock_t clock = { .started = true, .failed = true, .proof_valid = true };
         uint64_t now = 0u;
         uint32_t ref = 5000u;
         uint32_t fine = 321u;
