@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -172,7 +173,43 @@ def is_cpp_source(path: Path) -> bool:
     return path.suffix == ".h" and any(path.parent.glob("*.cpp"))
 
 
-def run_static_analysis() -> int:
+CPPCHECK_ARGS = ("--enable=warning,performance,portability", "--error-exitcode=1")
+
+
+def project_compile_database(
+    project: Path, build_root: Path, in_scope: set[Path]
+) -> tuple[Path | None, set[Path], str]:
+    """Configure a host project and write its in-scope compile commands for cppcheck.
+
+    The entries keep the project's own include paths, defines and language
+    standard, so cppcheck analyses each file the way the project compiles it.
+    """
+    name = project.name
+    project_build = build_root / name
+    configure_code, _ = run_command(
+        [
+            "cmake", "-S", str(project), "-B", str(project_build), "-G", "Ninja",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        ],
+        log_path=build_root / f"{name}.configure.log",
+    )
+    database = project_build / "compile_commands.json"
+    if configure_code != 0 or not database.is_file():
+        return None, set(), f"CMake configure exited {configure_code}; no compile commands"
+
+    entries = []
+    files: set[Path] = set()
+    for entry in json.loads(database.read_text(encoding="utf-8")):
+        source = Path(entry["directory"], entry["file"]).resolve()
+        if source in in_scope:
+            entries.append(entry)
+            files.add(source)
+    filtered = build_root / f"{name}.cppcheck.json"
+    filtered.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+    return filtered, files, f"{len(entries)} compile commands, {len(files)} files"
+
+
+def run_static_analysis(build_root: Path) -> int:
     cppcheck = require_tool("cppcheck")
     sources = static_sources()
     if not sources:
@@ -180,9 +217,33 @@ def run_static_analysis() -> int:
         append_summary("Static analysis", [("cppcheck", True, detail)])
         return 0
 
-    cpp_sources = [path for path in sources if is_cpp_source(path)]
-    c_sources = [path for path in sources if not is_cpp_source(path)]
     results: list[tuple[str, bool, str]] = []
+    projects = discover_projects()
+    if projects:
+        for tool in ("cmake", "ninja"):
+            require_tool(tool)
+        build_root.mkdir(parents=True, exist_ok=True)
+    in_scope = {path.resolve() for path in sources}
+    compiled: set[Path] = set()
+    for project in projects:
+        label = f"cppcheck {project.name}"
+        database, files, detail = project_compile_database(project, build_root, in_scope)
+        if database is None:
+            results.append((label, False, detail))
+            continue
+        compiled |= files
+        if not files:
+            results.append((label, True, f"{detail}; nothing to check"))
+            continue
+        return_code, _ = run_command(
+            [cppcheck, *CPPCHECK_ARGS, f"--project={database}"]
+        )
+        results.append((label, return_code == 0, f"{detail}; cppcheck exited {return_code}"))
+
+    # Headers, and sources that no host project compiles, keep the flag-less check.
+    remaining = [path for path in sources if path.resolve() not in compiled]
+    cpp_sources = [path for path in remaining if is_cpp_source(path)]
+    c_sources = [path for path in remaining if not is_cpp_source(path)]
     for label, language, std, group in (
         ("cppcheck C", "c", "c11", c_sources),
         ("cppcheck C++", "c++", "c++17", cpp_sources),
@@ -191,8 +252,7 @@ def run_static_analysis() -> int:
             continue
         command = [
             cppcheck,
-            "--enable=warning,performance,portability",
-            "--error-exitcode=1",
+            *CPPCHECK_ARGS,
             f"--language={language}",
             f"--std={std}",
             *(str(path) for path in group),
@@ -287,7 +347,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--static-only",
         action="store_true",
-        help="run cppcheck only; do not configure, build, or execute tests",
+        help="run cppcheck only (configures each host project for its compile commands; no build or tests)",
     )
     mode.add_argument(
         "--static",
@@ -318,11 +378,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         if args.static_only:
-            return run_static_analysis()
+            return run_static_analysis(args.build_root)
 
         failed = False
         if args.static:
-            failed = run_static_analysis() != 0
+            failed = run_static_analysis(args.build_root) != 0
         failed = run_host_projects(args.build_root, args.test_timeout) != 0 or failed
         return 1 if failed else 0
     except RunnerError as exc:
