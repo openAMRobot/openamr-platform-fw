@@ -1,0 +1,27 @@
+// STM32H723 as far as the first instructions of Reset_Handler need it: the Cortex-M7, the flash, the PWR
+// register block and the RCC register block as plain memory, so that the test decides what PWR_CSR1 reads (the
+// flag ACTVOSRDY is bit 13 of the word at 0x58024804) and what RCC_RSR (0x580244D0, the reset flags) holds.
+// MappedMemory keeps its content across a machine reset, which is what the retry count in the backup register
+// (h723_rtc_bkp.repl) and the reset flags need: a system reset does not clear them on the silicon either.
+// The RAM regions are in h723_ram.repl and are loaded separately, so that the early-boot check can leave them
+// unmapped until the regulator is ready: every write to RAM before that is then logged by Renode as a write to a
+// "non existing peripheral". Every other peripheral is missing on purpose: an access to GPIO, IWDG... shows up
+// in the same way. The RCC block and the RTC block are plain memory, so the check reads them back after the
+// run: a word other than RCC_RSR and RTC_BKP0R that is not zero means the clock tree or the RTC was touched.
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m7"
+    nvic: nvic
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xF0
+    systickFrequency: 64000000
+    IRQ -> cpu@0
+
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x100000
+
+pwr: Memory.MappedMemory @ sysbus 0x58024800
+    size: 0x400
+
+rcc: Memory.MappedMemory @ sysbus 0x58024400
+    size: 0x400

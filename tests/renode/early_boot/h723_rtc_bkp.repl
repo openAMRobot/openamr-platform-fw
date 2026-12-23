@@ -1,0 +1,5 @@
+// The RTC register block (RTC_BKP0R is at 0x58004050) as plain memory that keeps its content across a machine
+// reset, as the backup registers do across a system reset (RM0468 section 51.7.20: not affected by system reset).
+// Loaded in every scenario except the one that leaves the backup register absent on purpose.
+rtc: Memory.MappedMemory @ sysbus 0x58004000
+    size: 0x400

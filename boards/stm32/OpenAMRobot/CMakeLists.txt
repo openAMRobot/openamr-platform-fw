@@ -46,14 +46,54 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
 )
 
+# Board port and the portable modules it uses (no HAL in firmware/)
+set(OAMR_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
+
+# The vendor system_stm32h7xx.c is built in the STM32_Drivers object library. Its ExitRun0Mode()
+# (naked assembly, called from Reset_Handler before .data and .bss are initialised) takes its read
+# count from Config/oamr_early_boot.h, so the library needs the Config include directory.
+target_include_directories(STM32_Drivers PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Config
+)
+
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    App/Src/board_boot.c
+    App/Src/board_clock.c
+    App/Src/board_debug.c
+    App/Src/board_io.c
+    App/Src/board_loop.c
+    App/Src/board_sense.c
+    App/Src/board_stdio.c
+    App/Src/board_watchdog.c
+    App/Src/stm32h7_reset_flags.c
+    ${OAMR_REPO_ROOT}/firmware/timebase/src/tick_clock.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_divider.c
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/src/adc_average.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/output_safe_state.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/reset_cause.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/debounce.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/dry_contact.c
+    ${OAMR_REPO_ROOT}/firmware/safety_io/src/loop_gate.c
 )
+
+# The board files are not matched by the CI warning filter for Core/ and
+# firmware/ paths, so build them with warnings as errors here.
+set_source_files_properties(
+    App/Src/board_boot.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_io.c App/Src/board_loop.c
+    App/Src/board_sense.c App/Src/board_stdio.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    App/Inc
+    Config
+    ${OAMR_REPO_ROOT}/firmware/common/include
+    ${OAMR_REPO_ROOT}/firmware/timebase/include
+    ${OAMR_REPO_ROOT}/firmware/battery_monitor/include
+    ${OAMR_REPO_ROOT}/firmware/safety_io/include
 )
 
 # Add project symbols (macros)
