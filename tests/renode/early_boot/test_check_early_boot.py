@@ -16,17 +16,34 @@ HOOK never_ready Reset_Handler
 [10:00:00.1012] [WARNING] sysbus: [cpu: 0x8000A4C] ReadDoubleWord from non existing peripheral at 0x2001FFF0.
 [10:00:00.1013] [WARNING] sysbus: [cpu: 0x8000A4C] ReadDoubleWord from non existing peripheral at 0x58000000.
 HOOK never_ready Reset_Handler
-FINAL never-ready bkp=0x4F410001 rsr=0x01410000 pwr=4,C,3F0 rcc=D0 rtc=50
+FINAL never-ready boots=0x00000002 bkp=0x4F410001 rsr=0x01410000 pwr=4,C,3F0 rcc=D0 rtc=50
 [10:00:00.2000] [INFO] Script: END never-ready
 [10:00:00.3000] [INFO] Script: SCENARIO delayed-ready
 HOOK delayed_ready Reset_Handler
 HOOK delayed_ready main
 [10:00:00.4000] [WARNING] sysbus: [cpu: 0x800039C] WriteDoubleWord to non existing peripheral at 0x52002000, value 0x7.
-FINAL delayed-ready bkp=0x00000000 rsr=0x00E00000 pwr=4,C rcc=D0,0,10 rtc=
+FINAL delayed-ready boots=0x00000001 bkp=0x00000000 rsr=0x00E00000 pwr=4,C rcc=D0,0,10 rtc=
 [10:00:00.5000] [INFO] Script: END delayed-ready
 [10:00:00.6000] [INFO] Script: SCENARIO count-register-not-writable
-FINAL count-register-not-writable bkp=none rsr=0x01410000 pwr=C rcc=D0 rtc=none
+FINAL count-register-not-writable boots=0x00000001 bkp=none rsr=0x01410000 pwr=C rcc=D0 rtc=none
 [10:00:00.7000] [INFO] Script: END count-register-not-writable
+"""
+
+# The Release trace of run 51328087546 (job 158567970694): Renode wrote a log entry into the middle of the second
+# Reset_Handler marker, and into the final dump here as well.
+SPLIT_LOG = """[12:07:35.5693] [INFO] Script: SCENARIO recovers-on-attempt-2
+[12:07:35.5709] [INFO] recovers_on_attempt_2: Machine started.
+HOOK recovers_on_attempt_2 Reset_Handler
+[12:07:35.5901] [INFO] recovers_on_attempt_2: Machine paused.
+[12:07:35.5902] [INFO] nvic: Resetting platform with SYSRESETREQ
+H[12:07:35.5979] [INFO] recovers_on_attempt_2: Machine resumed.
+OOK recovers_on_attempt_2 Reset_Handler
+
+[12:07:35.6052] [INFO] recovers_on_attempt_2: Machine paused.
+HOOK recovers_on_attempt_2 m[12:07:35.6100] [INFO] recovers_on_attempt_2: Machine resumed.
+ain
+FINAL recovers-on-attempt-2 boots=0x00000002 bkp=0x00000000 rsr=0x01E10000 pwr=0,4,C,18,3F0 rcc=0,D0 rtc=
+[12:07:35.7015] [INFO] Script: END recovers-on-attempt-2
 """
 
 
@@ -88,6 +105,32 @@ class ParseTest(unittest.TestCase):
         u = got["count-register-not-writable"]["final"]
         self.assertIsNone(u["bkp"])
         self.assertIsNone(u["rtc"])
+
+    def test_a_marker_split_by_a_log_entry_is_still_read(self):
+        r = c.parse(SPLIT_LOG)["recovers-on-attempt-2"]
+        self.assertEqual(r["reset_handler"], 2)
+        self.assertEqual(r["main"], 1)
+        self.assertEqual(r["sysresetreq"], 1)
+        self.assertEqual(r["final"]["boots"], 2)
+        self.assertEqual(r["final"]["bkp"], 0)
+        got = good()
+        got["recovers-on-attempt-2"] = r
+        self.assertEqual([t for t in failures(got) if t.startswith("recovers-on-attempt-2")], [])
+
+    def test_the_reset_count_is_the_hook_boot_counter(self):
+        lost = SPLIT_LOG.replace("OOK recovers_on_attempt_2 Reset_Handler", "")
+        self.assertEqual(c.parse(lost)["recovers-on-attempt-2"]["reset_handler"], 2)
+        one = SPLIT_LOG.replace("boots=0x00000002", "boots=0x00000001")
+        r = c.parse(one)["recovers-on-attempt-2"]
+        self.assertEqual(r["reset_handler"], 1)
+        got = good()
+        got["recovers-on-attempt-2"] = r
+        self.assertTrue(any("recovers-on-attempt-2: 1 reset(s), then main() is reached once" in t for t in failures(got)))
+
+    def test_the_final_dump_prints_the_boot_counter(self):
+        for rtc in (True, False):
+            self.assertIn("FINAL x boots=0x%08X", c.dump_script("x", rtc))
+            self.assertIn(str(c.BOOT_COUNTER), c.dump_script("x", rtc))
 
     def test_other_peripherals_are_not_ram(self):
         d = c.parse(LOG)["delayed-ready"]
