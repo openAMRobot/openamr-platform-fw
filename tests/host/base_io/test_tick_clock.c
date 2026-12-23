@@ -495,7 +495,7 @@ static void test_stopped_counter_with_zero_or_one_ms_steps(void)
 static void test_stopped_counter_with_larger_and_mixed_steps(void)
 {
     static const uint32_t step_set[] = {1u, 2u, 3u, 5u, 9u, 20u, 21u, 60u};
-    oamr_tick_clock_t clock;
+    oamr_tick_clock_t clock = {0};
     uint64_t now = 0u;
     uint32_t ref = 5u;
     unsigned int i;
@@ -752,7 +752,7 @@ static void test_stall_longer_than_the_proof_age_recovers_after_one_window(void)
 /* The freeze can start at any phase of the window; the bound is the same for all of them. */
 static void test_detection_bound_holds_for_every_phase(void)
 {
-    oamr_tick_clock_t clock;
+    oamr_tick_clock_t clock = {0};
     unsigned int service;
     unsigned int healthy_ms;
     unsigned int pattern;
@@ -876,7 +876,7 @@ static void test_a_clock_starts_unproven_and_is_proven_by_a_completed_window(voi
     unsigned int service;
 
     for (service = 0u; service < 2u; service++) {
-        oamr_tick_clock_t clock;
+        oamr_tick_clock_t clock = {0};
         uint64_t now = 0u;
         uint32_t ref = 5000u;
         uint32_t fine = 321u;
@@ -975,7 +975,7 @@ static void test_a_measured_step_gives_progress_once_and_an_inferred_wrap_gives_
 
     for (service = 0u; service < 2u; service++) {
         for (g = 0u; g < sizeof gaps / sizeof gaps[0]; g++) {
-            oamr_tick_clock_t clock;
+            oamr_tick_clock_t clock = {0};
             uint64_t now = 0u;
             uint32_t ref;
             uint32_t fine;
@@ -996,7 +996,7 @@ static void test_a_measured_step_gives_progress_once_and_an_inferred_wrap_gives_
 
 static void test_a_healthy_measured_step_after_an_inferred_wrap_serves_again(void)
 {
-    oamr_tick_clock_t clock;
+    oamr_tick_clock_t clock = {0};
     uint64_t now = 0u;
     uint32_t ref;
     uint32_t fine;
@@ -1015,7 +1015,7 @@ static void test_a_healthy_measured_step_after_an_inferred_wrap_serves_again(voi
 
 static void test_a_step_in_which_tim13_did_not_move_gives_no_progress(void)
 {
-    oamr_tick_clock_t clock;
+    oamr_tick_clock_t clock = {0};
     uint64_t now = 0u;
     uint32_t ref;
     uint32_t fine;
@@ -1033,7 +1033,7 @@ static void test_a_step_in_which_tim13_did_not_move_gives_no_progress(void)
 
 static void test_a_resync_or_a_backwards_step_gives_no_progress(void)
 {
-    oamr_tick_clock_t clock;
+    oamr_tick_clock_t clock = {0};
     uint64_t now = 0u;
     uint32_t ref;
     uint32_t fine;
