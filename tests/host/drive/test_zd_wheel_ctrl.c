@@ -271,6 +271,37 @@ static void no_edge_reads_as_stopped(void)
     CHECK(rpm == 0.0f);
 }
 
+/* T2: a forward step across the signed 32-bit counter boundary is +1 count,
+ * not -2^32: estimator, PID integral and PWM equal the same motion from 0. */
+static void sign_boundary_crossing_matches_motion_from_zero(void)
+{
+    static const int32_t seeds[3] = {INT32_MAX - 200, INT32_MIN + 5, -150};
+    oamr_zd_wheel_config_t c = lab();
+    oamr_zd_wheel_t ref;
+    int s;
+    int i;
+    for (s = 0; s < 3; ++s) {
+        bool same = true;
+        CHECK(oamr_zd_wheel_init(&w, &c) == OAMR_STATUS_OK);
+        CHECK(oamr_zd_wheel_init(&ref, &c) == OAMR_STATUS_OK);
+        for (i = 0; i < 30; ++i) {
+            const int32_t moved = i * 20; /* 60 rpm forward */
+            const int32_t pos = (int32_t)((uint32_t)seeds[s] + (uint32_t)moved);
+            const uint64_t t = (uint64_t)i * 20000u;
+            const float m = oamr_zd_wheel_measure(&w, pos, 0u, t);
+            const float mr = oamr_zd_wheel_measure(&ref, moved, 0u, t);
+            const float p = oamr_zd_wheel_step(&w, 40.0f, m);
+            const float pr = oamr_zd_wheel_step(&ref, 40.0f, mr);
+            if (!near(m, mr, 1e-3f) || !near(p, pr, 1e-3f) ||
+                fabs(w.pid.integral - ref.pid.integral) > 1e-6) {
+                same = false;
+            }
+        }
+        CHECK(same);
+        CHECK(near(w.dbg.raw_rpm, 60.0f, 3.5f));
+    }
+}
+
 int main(void)
 {
     RUN(config_validation);
@@ -289,5 +320,6 @@ int main(void)
     RUN(tuning_validated_as_a_whole);
     RUN(ripple_table_load_and_apply);
     RUN(no_edge_reads_as_stopped);
+    RUN(sign_boundary_crossing_matches_motion_from_zero);
     return TEST_END();
 }

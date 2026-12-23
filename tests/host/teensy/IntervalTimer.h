@@ -14,6 +14,8 @@ public:
         ++test_timer_starts;
         return true;
     }
+    void priority(unsigned char n) { test_timer_priority = n; }
     static unsigned test_timer_period_us;
+    static unsigned char test_timer_priority;
 };
 #endif

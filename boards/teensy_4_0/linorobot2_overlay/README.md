@@ -1,5 +1,10 @@
 # Teensy 4.0 — linorobot2 overlay
 
+> ****INCOMPATIBLE with the direct FWD/REV harness**** (ZBLD.C20 DI wired straight to Teensy 20/21/6/8). The generic
+> two-input driver drives the direction pins push-pull (both can be LOW = RUN at boot) and its
+> stop zeroes only PWM. Do not flash this image, or use it as a rollback, on that harness; use
+> `boards/teensy_4_0/portable_zd/`. It stays valid only for its original interface.
+
 Firmware for the **real OpenAMRobot differential base**, running on a **Teensy 4.0**
 (NXP i.MX RT1062, Cortex-M7 @ 600 MHz).
 
