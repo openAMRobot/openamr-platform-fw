@@ -63,8 +63,12 @@ static char *read_file(const char *path)
     }
     got = fread(text, 1u, (1u << 20) - 1u, f);
     (void)fclose(f);
+    if (got == 0u) {
+        free(text);
+        return NULL;
+    }
     text[got] = '\0';
-    return got > 0u ? text : NULL;
+    return text;
 }
 
 static int load_ioc(void)
@@ -567,7 +571,10 @@ static unsigned int count_substr(const char *text, const char *needle)
     unsigned int n = 0u;
     const char *p = text;
 
-    while (text != NULL && (p = strstr(p, needle)) != NULL) {
+    if (text == NULL) {
+        return 0u;
+    }
+    while ((p = strstr(p, needle)) != NULL) {
         n++;
         p += strlen(needle);
     }
