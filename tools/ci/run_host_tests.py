@@ -186,6 +186,9 @@ def project_compile_database(
     """
     name = project.name
     project_build = build_root / name
+    database = project_build / "compile_commands.json"
+    # A reused build directory may hold a database from an older configuration.
+    database.unlink(missing_ok=True)
     configure_code, _ = run_command(
         [
             "cmake", "-S", str(project), "-B", str(project_build), "-G", "Ninja",
@@ -193,7 +196,6 @@ def project_compile_database(
         ],
         log_path=build_root / f"{name}.configure.log",
     )
-    database = project_build / "compile_commands.json"
     if configure_code != 0 or not database.is_file():
         return None, set(), f"CMake configure exited {configure_code}; no compile commands"
 
@@ -274,10 +276,8 @@ def ctest_detail(output: str, return_code: int) -> str:
 def run_host_projects(build_root: Path, test_timeout: int = DEFAULT_TEST_TIMEOUT_S) -> int:
     projects = discover_projects()
     if not projects:
-        firmware_sources = [
-            path for path in (ROOT / "firmware").rglob("*.c")
-            if is_portable_firmware_source(path)
-        ]
+        # Any C source under firmware/, vendor and STM32 trees included.
+        firmware_sources = list((ROOT / "firmware").rglob("*.c"))
         if firmware_sources:
             detail = (
                 f"no tests/host projects, but firmware/ contains "
