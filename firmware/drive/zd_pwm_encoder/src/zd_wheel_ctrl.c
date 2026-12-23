@@ -34,6 +34,18 @@ bool oamr_zd_wheel_config_valid(const oamr_zd_wheel_config_t *c)
 }
 
 /* ---- velocity estimator (overlay VelEstimator) ---- */
+/* Counts are a wrapping 32-bit accumulator (zd_quadrature.c): the signed
+ * modular difference, as in diff_odometry.c, without signed overflow. A
+ * forward step from INT32_MAX to INT32_MIN is +1 (T2). */
+static int64_t count_delta(int32_t now, int32_t before)
+{
+    uint32_t diff = (uint32_t)now - (uint32_t)before;
+    if (diff <= (uint32_t)INT32_MAX) {
+        return (int64_t)diff;
+    }
+    return -(int64_t)(~diff) - 1;
+}
+
 void oamr_zd_vel_est_reset(oamr_zd_vel_est_t *est)
 {
     if (est != NULL) {
@@ -64,13 +76,13 @@ float oamr_zd_vel_est_update(oamr_zd_vel_est_t *est, int32_t count, uint64_t now
             break;
         }
         found = (int64_t)j;
-        dc = (int64_t)count - (int64_t)est->cnt[j];
+        dc = count_delta(count, est->cnt[j]);
         if (dc >= (int64_t)window_counts || -dc >= (int64_t)window_counts) {
             break;
         }
     }
     if (found >= 0) {
-        int64_t dc = (int64_t)count - (int64_t)est->cnt[(uint32_t)found];
+        int64_t dc = count_delta(count, est->cnt[(uint32_t)found]);
         uint64_t dt = now_us - est->tus[(uint32_t)found];
         if (dt > 0u) {
             rpm = (float)(((double)dc / (double)counts_per_rev) / ((double)dt / 60000000.0));

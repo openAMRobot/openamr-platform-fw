@@ -42,6 +42,8 @@ static void fault(void *ctx, const oamr_drive_fault_report_t *report)
     }
     ++p->faults;
     oamr_zd_session_disarm(&p->session);
+    /* fix3.4: the command that preceded a fault never drives again. */
+    oamr_drive_control_clear_command(&p->app->ctl);
     oamr_zd_backend_enable_outputs(&p->app->backend, false, now_us);
 }
 

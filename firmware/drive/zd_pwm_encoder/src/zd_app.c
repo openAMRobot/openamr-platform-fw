@@ -353,5 +353,7 @@ void oamr_zd_app_odom(const oamr_zd_app_t *app, oamr_zd_odom_t *o)
         o->linear_mps = st->measured.linear_mps;
         o->angular_rps = st->measured.angular_rps;
     }
-    o->stamp_us = app->backend.sample_us;
+    /* The capture time of the count pair behind this pose, not the last poll:
+     * a pose that no new sample has updated keeps its old stamp. */
+    o->stamp_us = st->odometry_sample_us;
 }
