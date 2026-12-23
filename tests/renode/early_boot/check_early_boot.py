@@ -71,6 +71,10 @@ PWR_ALLOWED = {0x000: "PWR_CR1 (DBP)", 0x004: "PWR_CSR1 (the test's flag)", 0x00
 RCC_ALLOWED = {RSR - 0x58024400: "RCC_RSR"}
 RTC_ALLOWED = {BKP0R - 0x58004000: "RTC_BKP0R"}
 
+# One entry of the Renode log. Renode may write one in the middle of a line printed by a hook or by the final dump
+# ("H[12:07:35.5979] [INFO] m: Machine resumed.\nOOK m Reset_Handler"), so the printed markers are read from the
+# output with the log entries taken out.
+LOG_ENTRY_RE = re.compile(r"\[\d{2}:\d{2}:\d{2}\.\d+\] \[[A-Z]+\] [^\n]*\n?")
 UNMAPPED_RE = re.compile(r"(Read|Write)(?:Byte|Word|DoubleWord|QuadWord)\w* (?:from|to) non existing peripheral at 0x([0-9A-Fa-f]+)")
 
 
@@ -97,16 +101,16 @@ def reset_hook(mach):
 
 
 def dump_script(name, rtc):
-    """One line of Python for the Monitor: prints the count register, RCC_RSR and the offsets of every non-zero word of the
-    PWR, RCC and RTC blocks, which is what the checks read back."""
+    """One line of Python for the Monitor: prints the hook's boot counter, the count register, RCC_RSR and the offsets of
+    every non-zero word of the PWR, RCC and RTC blocks, which is what the checks read back."""
     def nonzero(var, base):
         return "%s = ['%%X' %% (4 * i) for i in range(256) if b.ReadDoubleWord(0x%08X + 4 * i) != 0]" % (var, base)
     parts = ["b = monitor.Machine.SystemBus", nonzero("pwr", 0x58024800), nonzero("rcc", 0x58024400)]
     if rtc:
         parts += [nonzero("rtc", 0x58004000),
-                  "print 'FINAL %s bkp=0x%%08X rsr=0x%%08X pwr=%%s rcc=%%s rtc=%%s' %% (b.ReadDoubleWord(%d), b.ReadDoubleWord(%d), ','.join(pwr), ','.join(rcc), ','.join(rtc))" % (name, BKP0R, RSR)]
+                  "print 'FINAL %s boots=0x%%08X bkp=0x%%08X rsr=0x%%08X pwr=%%s rcc=%%s rtc=%%s' %% (b.ReadDoubleWord(%d), b.ReadDoubleWord(%d), b.ReadDoubleWord(%d), ','.join(pwr), ','.join(rcc), ','.join(rtc))" % (name, BOOT_COUNTER, BKP0R, RSR)]
     else:
-        parts += ["print 'FINAL %s bkp=none rsr=0x%%08X pwr=%%s rcc=%%s rtc=none' %% (b.ReadDoubleWord(%d), ','.join(pwr), ','.join(rcc))" % (name, RSR)]
+        parts += ["print 'FINAL %s boots=0x%%08X bkp=none rsr=0x%%08X pwr=%%s rcc=%%s rtc=none' %% (b.ReadDoubleWord(%d), b.ReadDoubleWord(%d), ','.join(pwr), ','.join(rcc))" % (name, BOOT_COUNTER, RSR)]
     return "; ".join(parts)
 
 
@@ -161,7 +165,8 @@ def parse_words(text):
 def parse(log):
     """Each scenario runs alone (its machine is removed at the end). Renode names the machine in a log line
     only while several exist, so an event is attributed to the machine named in the line if there is one and
-    otherwise to the scenario that is running."""
+    otherwise to the scenario that is running. The Reset_Handler count is the boot counter that the reset hook keeps
+    in the PWR model block, read in the final dump; the hook and dump lines are read with the log entries taken out."""
     result = {}
     for name in NAMES:
         result[name] = {"reset_handler": 0, "main": 0, "ram_writes": [], "other_unmapped": [],
@@ -177,19 +182,7 @@ def parse(log):
         if re.search(r"Script: END \S+", line):
             current = None
             continue
-        m = re.search(r"HOOK (\w+) (Reset_Handler|main)", line)
-        if m and m.group(1) in by_machine:
-            result[by_machine[m.group(1)]]["reset_handler" if m.group(2) == "Reset_Handler" else "main"] += 1
-            continue
-        m = re.search(r"FINAL (\S+) bkp=(0x[0-9A-Fa-f]+|none) rsr=0x([0-9A-Fa-f]+) pwr=(\S*) rcc=(\S*) rtc=(\S*)", line)
-        if m and m.group(1) in result:
-            result[m.group(1)]["final"] = {
-                "bkp": None if m.group(2) == "none" else int(m.group(2), 16),
-                "rsr": int(m.group(3), 16),
-                "pwr": parse_words(m.group(4)),
-                "rcc": parse_words(m.group(5)),
-                "rtc": None if m.group(6) == "none" else parse_words(m.group(6)),
-            }
+        if re.search(r"HOOK \w+ (Reset_Handler|main)|FINAL \S+ boots=", line):
             continue
         m = re.search(r"\] (\w+)/", line)
         owner = by_machine.get(m.group(1)) if m else current
@@ -205,6 +198,21 @@ def parse(log):
                 result[owner]["other_unmapped"].append((address, line.strip()))
         elif "SYSRESETREQ" in line:
             result[owner]["sysresetreq"] += 1
+    printed = LOG_ENTRY_RE.sub("", log)
+    for m in re.finditer(r"HOOK (\w+) (Reset_Handler|main)\b", printed):
+        if m.group(1) in by_machine:
+            result[by_machine[m.group(1)]]["reset_handler" if m.group(2) == "Reset_Handler" else "main"] += 1
+    for m in re.finditer(r"FINAL (\S+) boots=0x([0-9A-Fa-f]+) bkp=(0x[0-9A-Fa-f]+|none) rsr=0x([0-9A-Fa-f]+) pwr=(\S*) rcc=(\S*) rtc=(\S*)", printed):
+        if m.group(1) in result:
+            result[m.group(1)]["final"] = {
+                "boots": int(m.group(2), 16),
+                "bkp": None if m.group(3) == "none" else int(m.group(3), 16),
+                "rsr": int(m.group(4), 16),
+                "pwr": parse_words(m.group(5)),
+                "rcc": parse_words(m.group(6)),
+                "rtc": None if m.group(7) == "none" else parse_words(m.group(7)),
+            }
+            result[m.group(1)]["reset_handler"] = int(m.group(2), 16)
     return result
 
 
