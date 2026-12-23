@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_SUFFIXES = {".c", ".h"}
+SOURCE_SUFFIXES = {".c", ".h", ".cpp"}
 WARNING_RE = re.compile(r"(?:^|[\s:])warning(?:\s+[A-Za-z]+\d+)?\s*:", re.IGNORECASE)
 CTEST_RESULT_RE = re.compile(r"^\d+% tests passed,.*$", re.MULTILINE)
 PROTECTED_SOURCE_DIRS = tuple(
@@ -58,7 +59,7 @@ def is_portable_firmware_source(path: Path) -> bool:
 
 
 def static_sources() -> list[Path]:
-    """Collect host-test and portable firmware C sources and headers."""
+    """Collect host-test and portable firmware C/C++ sources and headers."""
     sources: list[Path] = []
     host_root = ROOT / "tests" / "host"
     if host_root.is_dir():
@@ -165,7 +166,52 @@ def append_summary(heading: str, results: list[tuple[str, bool, str]]) -> None:
             summary.write("\n".join(lines) + "\n")
 
 
-def run_static_analysis() -> int:
+def is_cpp_source(path: Path) -> bool:
+    """A .cpp file, or a header that lives next to one (Arduino/Teensy host stubs)."""
+    if path.suffix == ".cpp":
+        return True
+    return path.suffix == ".h" and any(path.parent.glob("*.cpp"))
+
+
+CPPCHECK_ARGS = ("--enable=warning,performance,portability", "--error-exitcode=1")
+
+
+def project_compile_database(
+    project: Path, build_root: Path, in_scope: set[Path]
+) -> tuple[Path | None, set[Path], str]:
+    """Configure a host project and write its in-scope compile commands for cppcheck.
+
+    The entries keep the project's own include paths, defines and language
+    standard, so cppcheck analyses each file the way the project compiles it.
+    """
+    name = project.name
+    project_build = build_root / name
+    database = project_build / "compile_commands.json"
+    # A reused build directory may hold a database from an older configuration.
+    database.unlink(missing_ok=True)
+    configure_code, _ = run_command(
+        [
+            "cmake", "-S", str(project), "-B", str(project_build), "-G", "Ninja",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        ],
+        log_path=build_root / f"{name}.configure.log",
+    )
+    if configure_code != 0 or not database.is_file():
+        return None, set(), f"CMake configure exited {configure_code}; no compile commands"
+
+    entries = []
+    files: set[Path] = set()
+    for entry in json.loads(database.read_text(encoding="utf-8")):
+        source = Path(entry["directory"], entry["file"]).resolve()
+        if source in in_scope:
+            entries.append(entry)
+            files.add(source)
+    filtered = build_root / f"{name}.cppcheck.json"
+    filtered.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+    return filtered, files, f"{len(entries)} compile commands, {len(files)} files"
+
+
+def run_static_analysis(build_root: Path) -> int:
     cppcheck = require_tool("cppcheck")
     sources = static_sources()
     if not sources:
@@ -173,18 +219,51 @@ def run_static_analysis() -> int:
         append_summary("Static analysis", [("cppcheck", True, detail)])
         return 0
 
-    command = [
-        cppcheck,
-        "--enable=warning,performance,portability",
-        "--error-exitcode=1",
-        "--std=c11",
-        *(str(path) for path in sources),
-    ]
-    return_code, _ = run_command(command)
-    passed = return_code == 0
-    detail = f"{len(sources)} files checked; cppcheck exited {return_code}"
-    append_summary("Static analysis", [("cppcheck", passed, detail)])
-    return 0 if passed else 1
+    results: list[tuple[str, bool, str]] = []
+    projects = discover_projects()
+    if projects:
+        for tool in ("cmake", "ninja"):
+            require_tool(tool)
+        build_root.mkdir(parents=True, exist_ok=True)
+    in_scope = {path.resolve() for path in sources}
+    compiled: set[Path] = set()
+    for project in projects:
+        label = f"cppcheck {project.name}"
+        database, files, detail = project_compile_database(project, build_root, in_scope)
+        if database is None:
+            results.append((label, False, detail))
+            continue
+        compiled |= files
+        if not files:
+            results.append((label, True, f"{detail}; nothing to check"))
+            continue
+        return_code, _ = run_command(
+            [cppcheck, *CPPCHECK_ARGS, f"--project={database}"]
+        )
+        results.append((label, return_code == 0, f"{detail}; cppcheck exited {return_code}"))
+
+    # Headers, and sources that no host project compiles, keep the flag-less check.
+    remaining = [path for path in sources if path.resolve() not in compiled]
+    cpp_sources = [path for path in remaining if is_cpp_source(path)]
+    c_sources = [path for path in remaining if not is_cpp_source(path)]
+    for label, language, std, group in (
+        ("cppcheck C", "c", "c11", c_sources),
+        ("cppcheck C++", "c++", "c++17", cpp_sources),
+    ):
+        if not group:
+            continue
+        command = [
+            cppcheck,
+            *CPPCHECK_ARGS,
+            f"--language={language}",
+            f"--std={std}",
+            *(str(path) for path in group),
+        ]
+        return_code, _ = run_command(command)
+        detail = f"{len(group)} files checked; cppcheck exited {return_code}"
+        results.append((label, return_code == 0, detail))
+    append_summary("Static analysis", results)
+    return 0 if all(passed for _, passed, _ in results) else 1
 
 
 def ctest_detail(output: str, return_code: int) -> str:
@@ -197,10 +276,8 @@ def ctest_detail(output: str, return_code: int) -> str:
 def run_host_projects(build_root: Path, test_timeout: int = DEFAULT_TEST_TIMEOUT_S) -> int:
     projects = discover_projects()
     if not projects:
-        firmware_sources = [
-            path for path in (ROOT / "firmware").rglob("*.c")
-            if is_portable_firmware_source(path)
-        ]
+        # Any C source under firmware/, vendor and STM32 trees included.
+        firmware_sources = list((ROOT / "firmware").rglob("*.c"))
         if firmware_sources:
             detail = (
                 f"no tests/host projects, but firmware/ contains "
@@ -270,7 +347,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--static-only",
         action="store_true",
-        help="run cppcheck only; do not configure, build, or execute tests",
+        help="run cppcheck only (configures each host project for its compile commands; no build or tests)",
     )
     mode.add_argument(
         "--static",
@@ -301,11 +378,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         if args.static_only:
-            return run_static_analysis()
+            return run_static_analysis(args.build_root)
 
         failed = False
         if args.static:
-            failed = run_static_analysis() != 0
+            failed = run_static_analysis(args.build_root) != 0
         failed = run_host_projects(args.build_root, args.test_timeout) != 0 or failed
         return 1 if failed else 0
     except RunnerError as exc:

@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - "boards/teensy_4_0/**"
+      - "THIRD_PARTY_NOTICES.md"
+      - "tools/ci/artifact_manifest.py"
       - ".github/workflows/firmware-teensy-gate-a.yml"
   push:
     branches: [main]
     paths:
       - "boards/teensy_4_0/**"
+      - "THIRD_PARTY_NOTICES.md"
+      - "tools/ci/artifact_manifest.py"
       - ".github/workflows/firmware-teensy-gate-a.yml"
   workflow_dispatch:
 
@@ -82,10 +86,15 @@ jobs:
           grep -q "PLATFORM: Teensy (${TEENSY_PLATFORM#teensy@})" build.log
           sha256sum .pio/build/teensy40/firmware.hex | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Collect the image with its notices
+        run: |
+          mkdir out
+          cp upstream/firmware/.pio/build/teensy40/firmware.hex upstream/firmware/.pio/build/teensy40/firmware.elf out/
+          cp THIRD_PARTY_NOTICES.md LICENSE LICENSE-Apache-2.0 out/
+          python3 tools/ci/artifact_manifest.py out | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: teensy40-firmware
-          path: |
-            upstream/firmware/.pio/build/teensy40/firmware.hex
-            upstream/firmware/.pio/build/teensy40/firmware.elf
+          path: out/
           if-no-files-found: error
