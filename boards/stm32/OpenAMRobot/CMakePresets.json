@@ -23,6 +23,27 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "Release-X3",
+            "inherits": "Release",
+            "cacheVariables": {
+                "OAMR_HSE_SOURCE": "X3_25MHZ"
+            }
+        },
+        {
+            "name": "Release-Robot",
+            "inherits": "Release",
+            "cacheVariables": {
+                "OAMR_MICROROS_UART": "ROBOT"
+            }
+        },
+        {
+            "name": "Release-Robot-921600",
+            "inherits": "Release-Robot",
+            "cacheVariables": {
+                "OAMR_MICROROS_UART_BAUD": "921600"
+            }
         }
     ],
     "buildPresets": [
@@ -33,6 +54,18 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Release-X3",
+            "configurePreset": "Release-X3"
+        },
+        {
+            "name": "Release-Robot",
+            "configurePreset": "Release-Robot"
+        },
+        {
+            "name": "Release-Robot-921600",
+            "configurePreset": "Release-Robot-921600"
         }
     ]
 }

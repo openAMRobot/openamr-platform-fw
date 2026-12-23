@@ -1,6 +1,6 @@
 # Build & flash (Teensy 4.0)
 
-*Applies to the Teensy 4.0 `linorobot2_overlay` firmware.*
+*Applies to the Teensy 4.0 `linorobot2_overlay` firmware. The STM32H723 base controller is flashed by [another procedure](h723-flash-release-image.md).*
 
 The overlay is built on top of a linorobot2 firmware checkout with PlatformIO and flashed to the
 Teensy 4.0 with `teensy_loader_cli`. See the [overlay README](../../boards/teensy_4_0/linorobot2_overlay/README.md)

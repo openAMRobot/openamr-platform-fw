@@ -21,7 +21,7 @@ extern "C" {
  */
 typedef enum {
     OAMR_LOOP_CHECK_CLOCK = (1u << 0),    /* the monotonic clock produced a time */
-    OAMR_LOOP_CHECK_INPUTS = (1u << 1),   /* reserved: stop and RESET input read */
+    OAMR_LOOP_CHECK_INPUTS = (1u << 1),   /* the debounced input (Y32) sampled */
     OAMR_LOOP_CHECK_SENSE = (1u << 2),    /* reserved: A and M conversion pair fresh */
     OAMR_LOOP_CHECK_COMMS = (1u << 3)     /* reserved: serial/CAN service ran */
 } oamr_loop_check_t;

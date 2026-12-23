@@ -21,6 +21,13 @@ void board_loop_init(void);
 void board_loop_pass(void);
 
 /*
+ * The pass without the micro-ROS client: the clock, the inputs, the sense, the drive path, the status messages and the watchdog refresh, as one complete cycle of the loop
+ * gate. board_loop_pass() is this followed by board_uros_poll(); the transport of the micro-ROS client calls it while it waits for the agent, so that waiting for a host never
+ * stops the Y32 stop, the supervisor or the watchdog refresh. Not for interrupts. Never calls board_uros_poll, so it can be called from inside it.
+ */
+void board_loop_service(void);
+
+/*
  * True if the clock check of the latest pass passed: the time of that pass may be used to
  * decide something (board_clock_usable: a status of OK or STARTED AND the proof that the
  * TIM13 counter is running). False before the first pass and after any pass in which the

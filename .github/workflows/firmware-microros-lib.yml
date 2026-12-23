@@ -1,0 +1,70 @@
+name: Firmware micro-ROS library
+
+# Builds libmicroros.a (micro-ROS Jazzy for the STM32H723: Cortex-M7, hard float, XRCE-DDS over a custom framed transport, the interface package openamr_base_msgs) with
+# tools/uros/build_libmicroros.sh in the pinned ROS 2 Jazzy container, and keeps it in the Actions cache under a key made of the files that decide its content, so that the
+# half hour of the build is paid only when tools/uros changes. Called by the Renode workflow (the images of step 2.4 link it) and runnable by hand.
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/uros/**"
+      - ".github/workflows/firmware-microros-lib.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  libmicroros:
+    name: libmicroros (Jazzy, Cortex-M7)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Cache of the library
+        id: cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: libmicroros
+          key: libmicroros-${{ hashFiles('tools/uros/versions.env', 'tools/uros/build_libmicroros.sh', 'tools/uros/colcon.meta', 'tools/uros/toolchain.cmake') }}
+
+      - name: Build libmicroros in the pinned ROS 2 Jazzy image
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source tools/uros/versions.env
+          echo "image: $UROS_ROS_IMAGE"
+          docker run --rm -v "$PWD:/work" -w /work "$UROS_ROS_IMAGE" bash tools/uros/build_libmicroros.sh /work/libmicroros
+          sudo chown -R "$(id -u):$(id -g)" libmicroros
+
+      - name: What went in
+        run: |
+          set -euo pipefail
+          test -f libmicroros/libmicroros.a
+          test -f libmicroros/include/openamr_base_msgs/msg/base_status.h
+          {
+            echo "### libmicroros"
+            echo '```'
+            sha256sum libmicroros/libmicroros.a
+            ls -l libmicroros/libmicroros.a
+            cat libmicroros/build_inputs
+            echo '```'
+            echo "Repositories that went in (remote and commit):"
+            echo '```'
+            cat libmicroros/built_packages
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The entity timeouts as the library was built (colcon.meta, the generated config.h, oamr_base_config.h)
+        run: |
+          set -euo pipefail
+          python3 tools/ci/check_uros_rmw_config.py --config libmicroros/include/rmw_microxrcedds_c/config.h | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: libmicroros
+          path: libmicroros/
+          if-no-files-found: error
+          retention-days: 14

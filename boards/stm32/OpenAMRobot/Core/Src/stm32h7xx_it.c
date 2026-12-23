@@ -22,6 +22,8 @@
 #include "stm32h7xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board_transport.h"
+#include "oamr_board_config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,8 +59,6 @@
 /* External variables --------------------------------------------------------*/
 extern ETH_HandleTypeDef heth;
 extern TIM_HandleTypeDef htim13;
-extern DMA_HandleTypeDef hdma_usart2_rx;
-extern DMA_HandleTypeDef hdma_usart6_rx;
 extern FDCAN_HandleTypeDef hfdcan1;
 extern FDCAN_HandleTypeDef hfdcan2;
 extern FDCAN_HandleTypeDef hfdcan3;
@@ -69,6 +69,7 @@ extern UART_HandleTypeDef huart8;
 extern UART_HandleTypeDef huart2;
 extern UART_HandleTypeDef huart3;
 extern UART_HandleTypeDef huart6;
+extern UART_HandleTypeDef huart9;
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -217,34 +218,6 @@ void TIM8_UP_TIM13_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles DMA1 stream0 global interrupt.
-  */
-void DMA1_Stream0_IRQHandler(void)
-{
-  /* USER CODE BEGIN DMA1_Stream0_IRQn 0 */
-
-  /* USER CODE END DMA1_Stream0_IRQn 0 */
-  HAL_DMA_IRQHandler(&hdma_usart2_rx);
-  /* USER CODE BEGIN DMA1_Stream0_IRQn 1 */
-
-  /* USER CODE END DMA1_Stream0_IRQn 1 */
-}
-
-/**
-  * @brief This function handles DMA1 stream1 global interrupt.
-  */
-void DMA1_Stream1_IRQHandler(void)
-{
-  /* USER CODE BEGIN DMA1_Stream1_IRQn 0 */
-
-  /* USER CODE END DMA1_Stream1_IRQn 0 */
-  HAL_DMA_IRQHandler(&hdma_usart6_rx);
-  /* USER CODE BEGIN DMA1_Stream1_IRQn 1 */
-
-  /* USER CODE END DMA1_Stream1_IRQn 1 */
-}
-
-/**
   * @brief This function handles FDCAN1 interrupt 0.
   */
 void FDCAN1_IT0_IRQHandler(void)
@@ -291,7 +264,12 @@ void USART2_IRQHandler(void)
   */
 void USART3_IRQHandler(void)
 {
-  HAL_UART_IRQHandler(&huart3);
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH
+  /* The micro-ROS UART on the bench: RXNE into a ring buffer, errors counted and cleared (board_transport.c). */
+  board_transport_uart_irq();
+#else
+  HAL_UART_IRQHandler(&huart3); /* initialised, no receive path in the robot image */
+#endif
 }
 
 /**
@@ -351,6 +329,19 @@ void USART6_IRQHandler(void)
 }
 
 /**
+  * @brief This function handles UART9 global interrupt.
+  */
+void UART9_IRQHandler(void)
+{
+#if OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT
+  /* The micro-ROS UART on the robot: RXNE into a ring buffer, errors counted and cleared (board_transport.c). */
+  board_transport_uart_irq();
+#else
+  HAL_UART_IRQHandler(&huart9); /* initialised, no receive path in the bench image */
+#endif
+}
+
+/**
   * @brief This function handles UART7 global interrupt.
   */
 void UART7_IRQHandler(void)
@@ -393,29 +384,27 @@ void FDCAN3_IT0_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles EXTI line3 interrupt (RESET_DIAG_IN, PF3).
+  * @brief This function handles EXTI lines 9 to 5 interrupts (PC8, PNOZ s3 Y32).
   */
-void EXTI3_IRQHandler(void)
+void EXTI9_5_IRQHandler(void)
 {
-  /* USER CODE BEGIN EXTI3_IRQn 0 */
+  /* USER CODE BEGIN EXTI9_5_IRQn 0 */
 
-  /* USER CODE END EXTI3_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(RESET_DIAG_IN_Pin);
-  /* USER CODE BEGIN EXTI3_IRQn 1 */
+  /* USER CODE END EXTI9_5_IRQn 0 */
+  HAL_GPIO_EXTI_IRQHandler(Y32_IN_Pin);
+  /* USER CODE BEGIN EXTI9_5_IRQn 1 */
 
-  /* USER CODE END EXTI3_IRQn 1 */
+  /* USER CODE END EXTI9_5_IRQn 1 */
 }
 
 /**
-  * @brief This function handles EXTI lines 15 to 10 interrupts (PD14, PD15, PG12).
+  * @brief This function handles EXTI lines 15 to 10 interrupts (PG12, IMU INT1).
   */
 void EXTI15_10_IRQHandler(void)
 {
   /* USER CODE BEGIN EXTI15_10_IRQn 0 */
 
   /* USER CODE END EXTI15_10_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(STOP_CH1_IN_Pin);
-  HAL_GPIO_EXTI_IRQHandler(STOP_CH2_IN_Pin);
   HAL_GPIO_EXTI_IRQHandler(IMU_INT1_IN_Pin);
   /* USER CODE BEGIN EXTI15_10_IRQn 1 */
 

@@ -161,6 +161,6 @@ hardware-package review 16 December, independent acceptance 17 December and rele
 18 December. Missing evidence must be explicitly deferred by the release authority.
 
 Interfaces #49 remains Proposed. With arms fitted, both arms require a fresh valid accepted
-STOWED or CARRY state before base motion; stale, invalid, UNKNOWN or OTHER blocks and STOP
-never auto-resumes. An arm-free base-only run must be recorded as such. CARRY limits and
-footprint remain unapproved.
+STOWED only (Alex, 12 Dec, OD-6); CARRY is future work, state before base motion; stale, invalid, UNKNOWN or OTHER blocks and STOP
+never auto-resumes. An arm-free base-only run must be recorded as such. CARRY is future work (OD-6); its limits and
+footprint remain unapproved and unused.

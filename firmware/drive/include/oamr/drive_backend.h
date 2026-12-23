@@ -83,6 +83,9 @@ typedef struct {
     uint32_t frames_sent;
     uint32_t tx_failures;
     uint32_t rx_rejected; /* malformed, wrong length, out of order */
+    /* Appended (independent firmware audit, 19 Dec spot-check, finding H2): the evidence that a state change is the answer to a command. */
+    uint64_t statusword_us;      /* the time the board's receive path stamped on the frame that carried statusword (0 = none); valid with statusword_valid */
+    uint32_t session_generation; /* changes whenever the drive's session starts again (a boot-up message): an observation of one session says nothing about another */
 } oamr_drive_backend_state_t;
 
 /* Position counters sampled together, robot-forward positive: the backend

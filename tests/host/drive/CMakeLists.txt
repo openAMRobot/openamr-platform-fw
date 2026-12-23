@@ -82,6 +82,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_zlac_config_seq COMMAND test_zlac_config_seq)
 
+add_executable(test_zlac_extra_pins test_zlac_extra_pins.c)
+target_include_directories(test_zlac_extra_pins PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_extra_pins PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_extra_pins PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wno-float-equal)
+endif()
+add_test(NAME test_zlac_extra_pins COMMAND test_zlac_extra_pins)
+
 foreach(t test_zd_quadrature test_zd_wheel_ctrl test_zd_output test_zd_backend
         test_zd_output_integrity test_zd_readiness test_zd_inputs test_zd_session)
     add_executable(${t} ${t}.c)
@@ -155,3 +164,44 @@ add_test(NAME test_teensy_budget COMMAND test_teensy_budget)
 # Option B no-output trace for review (prints the adapter log; not a test).
 add_executable(zd_no_output_trace zd_no_output_trace.c)
 target_link_libraries(zd_no_output_trace PRIVATE oamr_drive_all m)
+
+add_library(oamr_board_drive_cfg STATIC
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Src/board_drive_cfg.c
+)
+target_include_directories(oamr_board_drive_cfg PUBLIC
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/App/Inc
+    ${REPO_ROOT}/boards/stm32/OpenAMRobot/Config
+)
+target_link_libraries(oamr_board_drive_cfg PUBLIC oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oamr_board_drive_cfg PRIVATE -Wall -Wextra -Werror -Wconversion
+                           -Wshadow -Wstrict-prototypes -Wpedantic)
+endif()
+
+# The board's configuration of the ZLAC backend (board_drive_cfg.c) against a simulated drive.
+add_executable(test_board_drive_cfg test_board_drive_cfg.c)
+target_include_directories(test_board_drive_cfg PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_board_drive_cfg PRIVATE oamr_board_drive_cfg)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_board_drive_cfg PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_board_drive_cfg COMMAND test_board_drive_cfg)
+
+add_executable(test_zlac_readback_pause test_zlac_readback_pause.c)
+target_include_directories(test_zlac_readback_pause PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_readback_pause PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_readback_pause PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_zlac_readback_pause COMMAND test_zlac_readback_pause)
+
+add_executable(test_zlac_hb_fallback test_zlac_hb_fallback.c)
+target_include_directories(test_zlac_hb_fallback PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+target_link_libraries(test_zlac_hb_fallback PRIVATE oamr_drive_all)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_zlac_hb_fallback PRIVATE -Wall -Wextra -Werror -Wshadow
+                           -Wstrict-prototypes -Wpedantic)
+endif()
+add_test(NAME test_zlac_hb_fallback COMMAND test_zlac_hb_fallback)

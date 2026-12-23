@@ -7,6 +7,7 @@
 #include "oamr/iwdg_timing.h"
 #include "oamr/output_safe_state.h"
 #include "oamr/tick_clock.h"
+#include "board_y32.h"
 #include "oamr_board_config.h"
 #include "oamr_board_pins.h"
 
@@ -147,47 +148,29 @@ static void test_sense_divider(void)
     CHECK(oamr_adc_counts_to_pin_mv(&d, counts, &pin) == OAMR_STATUS_OK);
     CHECK(pin == 2452u);
     CHECK(((32000u * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM)) == 2451u);
-    /* The all-open threshold (M below 1 V) converts to a small, distinct code. */
-    {
-        uint32_t m_open = 0u;
-
-        CHECK(OAMR_SENSE_M_ALL_OPEN_MAX_MV == 1000u);
-        CHECK(oamr_adc_input_mv_to_counts(&d, OAMR_SENSE_M_ALL_OPEN_MAX_MV, &m_open) == OAMR_STATUS_OK);
-        CHECK(m_open == 95u); /* 12 bit: code 95 is 999 mV at the input */
-        /* 1 V at the input is 77 mV at the pin: 95 codes of 0.81 mV. */
-        CHECK(oamr_adc_counts_to_pin_mv(&d, m_open, &pin) == OAMR_STATUS_OK);
-        CHECK(pin == 77u);
-    }
-    /* A - M for MAKE: one value, a 1000 mV placeholder until the bench make-current test. */
-    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV == 1000u);
-    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV > OAMR_SENSE_M_ALL_OPEN_MAX_MV - 1u); /* the same size class as the 1 V threshold */
-    CHECK(OAMR_SENSE_AM_CLOSE_MAX_MV > 100u); /* more than the +-0.1 V accuracy of the dividers */
-    /* Precharge: a placeholder timeout and no automatic retry. */
-    CHECK(OAMR_MAKE_PRECHARGE_TIMEOUT_MS == 2000u);
-    CHECK(OAMR_MAKE_PRECHARGE_AUTO_RETRY == 0u);
 }
 
 static void test_sampling_scheme(void)
 {
-    /* One ADC1 regular sequence of two channels, 24 MHz, 817 cycles per conversion at 12 bits. */
-    CHECK(OAMR_SENSE_CHANNELS == 2u);
+    /* One ADC1 regular conversion of one channel (A), 24 MHz, 817 cycles per conversion at 12 bits. */
+    CHECK(OAMR_SENSE_CHANNELS == 1u);
     CHECK(OAMR_ADC_CLOCK_HZ == 24000000u);
     CHECK(OAMR_ADC_CONVERSION_CYCLES == 810u + 7u);
     CHECK(OAMR_ADC_CONVERSION_NS == 34041u);
-    /* A and M of one sequence are one conversion apart; all N sequences fit in 1.09 ms. */
+    /* All N conversions of one reading fit in 0.54 ms. */
     CHECK(OAMR_SENSE_AVG_SAMPLES == 16u);
     CHECK(OAMR_SENSE_AVG_SAMPLES <= OAMR_ADC_AVERAGE_MAX_SAMPLES);
-    CHECK(OAMR_SENSE_WINDOW_US == 1089u);
+    CHECK(OAMR_SENSE_WINDOW_US == 544u);
     CHECK(OAMR_SENSE_WINDOW_US * 1000u / (OAMR_SENSE_AVG_SAMPLES * OAMR_SENSE_CHANNELS) <= OAMR_ADC_CONVERSION_NS);
     CHECK(OAMR_SENSE_PERIOD_MS == 20u);
     CHECK(OAMR_SENSE_MAX_AGE_MS == 3u * OAMR_SENSE_PERIOD_MS);
     CHECK(OAMR_SENSE_MAX_AGE_MS < OAMR_IWDG_RUN_TIMEOUT_MIN_MS);
-    /* The 100 nF capacitor at each pin: source 3.6 kohm x 100 nF = 0.36 ms, and the 4 pF sample capacitor
+    /* The 100 nF capacitor at the pin: source 3.6 kohm x 100 nF = 0.36 ms, and the 4 pF sample capacitor
      * (DS13313 Table 80) moves the pin by at most 2.4 V x 4e-5 = 0.1 mV, which is 0.12 of a 0.81 mV code. */
     CHECK(((uint32_t)OAMR_SENSE_R_TOP_OHM * OAMR_SENSE_R_BOTTOM_OHM) / (OAMR_SENSE_R_TOP_OHM + OAMR_SENSE_R_BOTTOM_OHM) == 3601u);
     CHECK((3601u * 100u) / 1000u == 360u); /* tau in microseconds: 3601 ohm x 100 nF = 360 us */
     CHECK(OAMR_ADC_RESOLUTION_BITS == 12u);
-    /* One 12-bit code at the input is 43069 / 4096 = 10.5 mV, finer than the 0.1 V accuracy of A - M. */
+    /* One 12-bit code at the input is 43069 / 4096 = 10.5 mV, fine for a diagnostic reading of a 20 to 29 V pack. */
     CHECK(43069u / 4096u == 10u);
     CHECK(43069u / 4096u < 100u);
 }
@@ -196,28 +179,45 @@ static void test_input_and_loop_parameters(void)
 {
     oamr_debounce_t d;
 
-    /* Decided: the E-stops are NC blocks (ZBE102), RESET is a NO block (ZBE101). */
-    CHECK(OAMR_STOP_CH1_CONTACT_SENSE == OAMR_CONTACT_SENSE_NC);
-    CHECK(OAMR_STOP_CH2_CONTACT_SENSE == OAMR_CONTACT_SENSE_NC);
-    CHECK(OAMR_RESET_CONTACT_SENSE == OAMR_CONTACT_SENSE_NO);
-    CHECK(OAMR_STOP_INPUT_STABLE_US == 10000u);
-    CHECK(OAMR_RESET_INPUT_STABLE_US == 30000u);
+    /* The one debounced input is Y32; the stable time is a TODO(Evans) placeholder of 10 ms. */
     CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US == 50000u);
-    CHECK(oamr_debounce_init(&d, OAMR_STOP_INPUT_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
-    CHECK(oamr_debounce_init(&d, OAMR_RESET_INPUT_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
+    CHECK(OAMR_Y32_STABLE_US == 10000u);
+    CHECK(OAMR_Y32_STOP_BUDGET_MS == 50u);
+    CHECK(OAMR_Y32_STABLE_US < OAMR_Y32_STOP_BUDGET_MS * 1000u);
+    CHECK(oamr_debounce_init(&d, OAMR_Y32_STABLE_US, OAMR_INPUT_MAX_SAMPLE_GAP_US) == OAMR_STATUS_OK);
     /* A pass of the longest allowed length does not count as a sampling gap. */
     CHECK(OAMR_INPUT_MAX_SAMPLE_GAP_US > OAMR_MAIN_LOOP_STALL_BUDGET_MS * 1000u);
-    CHECK(OAMR_CYCLE_MAKE_ACTIVE_LEVEL == 1u);
-    CHECK(OAMR_LOOP_REQUIRED_CHECKS ==
-          ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS | (uint32_t)OAMR_LOOP_CHECK_SENSE));
+    /* PG0 and PG1 are reserved outputs, low at rest. */
+    CHECK(OAMR_RESERVED_OUT_INACTIVE_LEVEL == 0u);
+    /* The loop gate requires the clock, the inputs (Y32 sampled) and the sense check. */
+    CHECK(OAMR_LOOP_REQUIRED_CHECKS == ((uint32_t)OAMR_LOOP_CHECK_CLOCK | (uint32_t)OAMR_LOOP_CHECK_INPUTS |
+                                        (uint32_t)OAMR_LOOP_CHECK_SENSE));
 }
 
 static void test_transport_selection(void)
 {
-    /* One selection point; bench default is USART3 through the ST-LINK VCP. */
-    CHECK(OAMR_MICROROS_TRANSPORT == OAMR_TRANSPORT_USART3_VCP);
-    CHECK(OAMR_TRANSPORT_USART3_VCP != OAMR_TRANSPORT_USB_CDC);
-    CHECK(OAMR_TRANSPORT_USB_CDC != OAMR_TRANSPORT_ETHERNET);
+    /* One selection point; the default is the bench, USART3 through the ST-LINK VCP, and the robot build selects UART9
+     * (this file is compiled for both: test_board_config_robot defines OAMR_TEST_EXPECT_ROBOT_UART and the macro).
+     * UART only: no USB, no Ethernet. */
+    CHECK(OAMR_MICROROS_UART_BENCH != OAMR_MICROROS_UART_ROBOT);
+#ifdef OAMR_TEST_EXPECT_ROBOT_UART
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_ROBOT);
+    CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "ROBOT_UART9_PD14_PD15") == 0);
+    CHECK(strcmp(OAMR_MICROROS_UART_INSTANCE_NAME, "UART9") == 0);
+#else
+    CHECK(OAMR_MICROROS_UART == OAMR_MICROROS_UART_BENCH);
+    CHECK(strcmp(OAMR_MICROROS_UART_LABEL, "BENCH_USART3_VCP") == 0);
+    CHECK(strcmp(OAMR_MICROROS_UART_INSTANCE_NAME, "USART3") == 0);
+#endif
+    CHECK(OAMR_MICROROS_UART_BAUD_DEFAULT == 115200u);
+    CHECK(OAMR_MICROROS_UART_BAUD == 115200u); /* the host tests are built without the build setting */
+    /* The receive ring is a power of two and holds at least four loop periods at 115200 baud (11520 bytes/s). */
+    CHECK(OAMR_TRANSPORT_RX_RING_BYTES == 1024u);
+    CHECK((OAMR_TRANSPORT_RX_RING_BYTES & (OAMR_TRANSPORT_RX_RING_BYTES - 1u)) == 0u);
+    CHECK(OAMR_TRANSPORT_RX_RING_BYTES * 1000u / 11520u >= 4u * OAMR_SENSE_PERIOD_MS);
+    /* A transmit call is bounded far below the watchdog period. */
+    CHECK(OAMR_TRANSPORT_WRITE_TIMEOUT_MS == 8u);
+    CHECK(OAMR_TRANSPORT_WRITE_TIMEOUT_MS * 2u < OAMR_IWDG_RUN_TIMEOUT_MIN_MS);
 }
 
 static const oamr_output_desc_t boot_outputs[] = {
@@ -245,10 +245,10 @@ static void test_boot_output_table(void)
         if (strcmp(boot_outputs[i].name, "LD2_DEBUG_LED") == 0) {
             CHECK(boot_outputs[i].inactive_level == 0u);
         }
-        if (strcmp(boot_outputs[i].name, "CYCLE_OUT") == 0 || strcmp(boot_outputs[i].name, "MAKE_OUT") == 0) {
-            /* Active high, so inactive is low, with the internal pull-down on. */
+        if (strcmp(boot_outputs[i].name, "RESERVED_OUT_PG0") == 0 || strcmp(boot_outputs[i].name, "RESERVED_OUT_PG1") == 0) {
+            /* Reserved, held low, with the internal pull-down on. */
             CHECK(boot_outputs[i].inactive_level == 0u);
-            CHECK(boot_outputs[i].inactive_level == 1u - OAMR_CYCLE_MAKE_ACTIVE_LEVEL);
+            CHECK(boot_outputs[i].inactive_level == OAMR_RESERVED_OUT_INACTIVE_LEVEL);
             CHECK(boot_outputs[i].pull_down == 1u);
             CHECK(boot_outputs[i].port == 'G');
             CHECK(boot_outputs[i].pin <= 1u);
@@ -256,9 +256,9 @@ static void test_boot_output_table(void)
             CHECK(boot_outputs[i].pull_down == 0u);
         }
     }
-    /* CYCLE is PG0 and MAKE is PG1. */
-    CHECK(strcmp(boot_outputs[6].name, "CYCLE_OUT") == 0 && boot_outputs[6].pin == 0u);
-    CHECK(strcmp(boot_outputs[7].name, "MAKE_OUT") == 0 && boot_outputs[7].pin == 1u);
+    /* The reserved outputs are PG0 and PG1. */
+    CHECK(strcmp(boot_outputs[6].name, "RESERVED_OUT_PG0") == 0 && boot_outputs[6].pin == 0u);
+    CHECK(strcmp(boot_outputs[7].name, "RESERVED_OUT_PG1") == 0 && boot_outputs[7].pin == 1u);
 }
 
 typedef struct {
@@ -276,6 +276,21 @@ static const input_row_t input_rows[] = {
 #undef OAMR_X_IN
 };
 
+static void test_y32_contacts_mapping(void)
+{
+    /* The opto polarity (closed level 0): PC8 low = Y32 high = closed, PC8 high = open, unknown stays unknown. */
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_LOW, 0u) == BOARD_Y32_CLOSED);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_HIGH, 0u) == BOARD_Y32_OPEN);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_UNKNOWN, 0u) == BOARD_Y32_UNKNOWN);
+    /* The other polarity (a front end that is high when closed). */
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_HIGH, 1u) == BOARD_Y32_CLOSED);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_LOW, 1u) == BOARD_Y32_OPEN);
+    CHECK(board_y32_contacts_from_level(OAMR_DEBOUNCE_UNKNOWN, 1u) == BOARD_Y32_UNKNOWN);
+    /* Unknown is never closed, and nothing but a stable level gives closed (the debouncer starts unknown). */
+    CHECK(BOARD_Y32_UNKNOWN == 0);
+    CHECK(board_y32_contacts_from_level((oamr_debounce_state_t)7, 0u) == BOARD_Y32_UNKNOWN);
+}
+
 static void test_input_table(void)
 {
     size_t i;
@@ -283,14 +298,18 @@ static void test_input_table(void)
     size_t n = sizeof(input_rows) / sizeof(input_rows[0]);
     char expect[24];
 
-    CHECK(n == 4u);
-    CHECK(strcmp(input_rows[0].name, "STOP_CH1_IN") == 0 && input_rows[0].port == 'D' && input_rows[0].pin == 14u);
-    CHECK(strcmp(input_rows[1].name, "STOP_CH2_IN") == 0 && input_rows[1].port == 'D' && input_rows[1].pin == 15u);
-    CHECK(strcmp(input_rows[2].name, "RESET_DIAG_IN") == 0 && input_rows[2].port == 'F' && input_rows[2].pin == 3u);
-    CHECK(strcmp(input_rows[3].name, "IMU_INT1_IN") == 0 && input_rows[3].port == 'G' && input_rows[3].pin == 12u);
+    /* The IMU INT1 line and Y32; the E-stop and RESET inputs (PD14, PD15, PF3) are gone with Architecture E. */
+    CHECK(n == 2u);
+    CHECK(strcmp(input_rows[0].name, "IMU_INT1_IN") == 0 && input_rows[0].port == 'G' && input_rows[0].pin == 12u);
+    CHECK(strcmp(input_rows[1].name, "Y32_IN") == 0 && input_rows[1].port == 'C' && input_rows[1].pin == 8u);
+    /* IMU INT1 has the internal pull-up. Y32 is behind an optocoupler (the transistor pulls PC8 to ground, external 10 kohm
+     * pull-up): PC8 low = contacts closed, and the internal pull-up is on as a backup so a missing pull-up reads "open". */
+    CHECK(input_rows[0].pull == OAMR_PIN_PULL_UP);
+    CHECK(OAMR_Y32_CONTACTS_CLOSED_LEVEL == 0);
+    CHECK(OAMR_Y32_PULL == OAMR_PIN_PULL_UP);
+    CHECK(input_rows[1].pull == OAMR_Y32_PULL);
     for (i = 0u; i < n; i++) {
-        /* Internal pull-up and both edges; the EXTI signal name carries the line number. */
-        CHECK(input_rows[i].pull == OAMR_PIN_PULL_UP);
+        /* Both edges counted; the EXTI signal name carries the line number. */
         CHECK(input_rows[i].exti == OAMR_EXTI_RISING_FALLING);
         (void)snprintf(expect, sizeof(expect), "GPXTI%u", input_rows[i].pin);
         CHECK(strcmp(input_rows[i].signal, expect) == 0);
@@ -319,11 +338,9 @@ static const adc_row_t adc_rows[] = {
 static void test_adc_table(void)
 {
     CHECK(sizeof(adc_rows) / sizeof(adc_rows[0]) == OAMR_SENSE_CHANNELS);
-    /* A is rank 1 on PA3 = INP15 and M is rank 2 on PC0 = INP10: one regular sequence, A then M. */
+    /* Only A is converted: rank 1 on PA3 = INP15. PC0 (INP10, the M input) is gone with Architecture E. */
     CHECK(strcmp(adc_rows[0].name, "SENSE_A") == 0 && adc_rows[0].port == 'A' && adc_rows[0].pin == 3u);
     CHECK(adc_rows[0].rank == 1u && adc_rows[0].channel == 15u);
-    CHECK(strcmp(adc_rows[1].name, "SENSE_M") == 0 && adc_rows[1].port == 'C' && adc_rows[1].pin == 0u);
-    CHECK(adc_rows[1].rank == 2u && adc_rows[1].channel == 10u);
 }
 
 int main(void)
@@ -338,6 +355,7 @@ int main(void)
     RUN(test_transport_selection);
     RUN(test_boot_output_table);
     RUN(test_input_table);
+    RUN(test_y32_contacts_mapping);
     RUN(test_adc_table);
     return TEST_END();
 }

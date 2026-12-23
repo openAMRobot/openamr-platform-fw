@@ -1,0 +1,444 @@
+name: Firmware STM32H723 Renode boot tests
+
+# Builds the Release ELF of the STM32H723 base controller (both clock sources) with the Arm GNU Toolchain
+# 13.2.rel1 tarball, runs the Robot tests (tests/renode/robot: the boot suite and the BMS and FW-6 suite) on that exact ELF in Renode 1.17.1 with
+# antmicro's renode-test-action, and uploads the Robot report and log, the ELF and its SHA-256. The firmware
+# has no Renode-specific code or flag: the ELF that Renode runs is the ELF that is flashed.
+# What the tests prove and what they do not: docs/guides/renode-h723.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "boards/stm32/**"
+      - "firmware/**"
+      - "tests/renode/**"
+      - "tools/renode/**"
+      - "tools/uros/**"
+      - ".github/workflows/firmware-renode-h723.yml"
+      - ".github/workflows/firmware-microros-lib.yml"
+  push:
+    branches: [main]
+    paths:
+      - "boards/stm32/**"
+      - "firmware/**"
+      - "tests/renode/**"
+      - "tools/renode/**"
+      - "tools/uros/**"
+      - ".github/workflows/firmware-renode-h723.yml"
+      - ".github/workflows/firmware-microros-lib.yml"
+
+permissions:
+  contents: read
+
+env:
+  # Arm GNU Toolchain 13.2.rel1, x86_64 Linux hosted, arm-none-eabi. The same tarball (same SHA-256) builds the
+  # images whose hashes are recorded in docs/bringup.
+  ARM_GCC_URL: https://developer.arm.com/-/media/Files/downloads/gnu/13.2.rel1/binrel/arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz
+  ARM_GCC_SHA256: 6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb
+  # Renode v1.17.1, commit e91f8232b77f0b73d8f0804da6d2b231be4af046 (the action builds it from source and caches it).
+  RENODE_REVISION: e91f8232b77f0b73d8f0804da6d2b231be4af046
+
+jobs:
+  # libmicroros for the images of step 2.4 (cached by the content of its inputs); the job renode-uros below links it.
+  microros-lib:
+    uses: ./.github/workflows/firmware-microros-lib.yml
+
+  # One job per image (a matrix), in parallel: each leg builds its own image with the same preset, the same CMake arguments and the same build directory as the single job
+  # that ran the six images one after the other did, runs the same Robot suites with the same settings, and checks that the Robot output names the SHA-256 of the ELF it built.
+  # Nothing is passed between the legs. The job renode-boot below is the one required status: it fails if any leg does not succeed.
+  renode-boot-image:
+    name: Renode boot tests (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The four images that run the motion tests are built with the bring-up TEST values of the settings that have no recorded value (wheel radius,
+          # track, counts per revolution, angular and acceleration limits) and with the owner's rulings marked approved (OAMR_BRINGUP_TEST_VALUES=1
+          # OAMR_ZLAC_RULINGS_APPROVED=1; Config/oamr_drive_config.h): they are test images, not flashable ones. Two more images are built without
+          # them, to show that the enable is refused.
+          - name: default
+            label: Release
+            preset: Release
+            build_dir: Release
+            cmake_args: -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
+            hse: ""
+            uart: ""
+            baud: ""
+            comm_loss: ""
+            regen_3: ""
+            regen_4: ""
+            build_defs: OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1
+            tests: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
+          - name: x3
+            label: Release-X3
+            preset: Release-X3
+            build_dir: Release-X3
+            cmake_args: -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
+            hse: X3_25MHZ
+            uart: ""
+            baud: ""
+            comm_loss: ""
+            regen_3: ""
+            regen_4: ""
+            build_defs: OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1
+            tests: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
+          - name: robot
+            label: Release-Robot
+            preset: Release-Robot
+            build_dir: Release-Robot
+            cmake_args: -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1
+            hse: ""
+            uart: ROBOT
+            baud: ""
+            comm_loss: ""
+            regen_3: ""
+            regen_4: ""
+            build_defs: OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1
+            tests: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
+          # This image also takes non-default ZLAC settings (the CMake cache variables of Config/oamr_drive_config.h), so that the
+          # boot-record test proves that a build setting reaches the image: 2000h 200 ms, regen thresholds 300 and 295 (0.1 V).
+          # It takes non-default BMS and FW-6 settings too (Config/oamr_bms_config.h): board number 2, a 500 ms poll period, 4 stale
+          # periods, an FW-6 threshold of 23000 mV, a recovery band of 600 mV and the Life-counter rule switched on (it is off by default). The numbers are test values inside the allowed
+          # ranges, not recommendations.
+          - name: robot921600
+            label: Release-Robot-921600
+            preset: Release-Robot-921600
+            build_dir: Release-Robot-921600
+            cmake_args: -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_ZLAC_COMM_LOSS_MS=200 -DOAMR_ZLAC_REGEN_3_DV=300 -DOAMR_ZLAC_REGEN_4_DV=295 -DOAMR_BMS_BOARD_NUMBER=2 -DOAMR_BMS_POLL_PERIOD_MS=500 -DOAMR_BMS_STALE_PERIODS=4 -DOAMR_FW6_LOW_BATTERY_MV=23000 -DOAMR_FW6_HYSTERESIS_MV=600 -DOAMR_BMS_REQUIRE_LIFE_PROGRESS=1
+            hse: ""
+            uart: ROBOT
+            baud: "921600"
+            comm_loss: "200"
+            regen_3: "300"
+            regen_4: "295"
+            build_defs: OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1 OAMR_BMS_BOARD_NUMBER=2 OAMR_BMS_POLL_PERIOD_MS=500 OAMR_BMS_STALE_PERIODS=4 OAMR_FW6_LOW_BATTERY_MV=23000 OAMR_FW6_HYSTERESIS_MV=600 OAMR_BMS_REQUIRE_LIFE_PROGRESS=1
+            tests: tests/renode/robot/oamr_boot.robot tests/renode/robot/oamr_bms.robot
+          # The images that must refuse the enable: the default build (no test values, rulings open: what a flashed image is today) and the same with the
+          # test values but the rulings still open (so that the refusal is for the rulings and nothing else).
+          - name: defaults
+            label: Release-Defaults
+            preset: Release
+            build_dir: Release-Defaults
+            cmake_args: ""
+            hse: ""
+            uart: ""
+            baud: ""
+            comm_loss: ""
+            regen_3: ""
+            regen_4: ""
+            build_defs: ""
+            tests: tests/renode/robot/oamr_boot.robot
+          - name: rulings-open
+            label: Release-Rulings-Open
+            preset: Release
+            build_dir: Release-Rulings-Open
+            cmake_args: -DOAMR_BRINGUP_TEST_VALUES=1
+            hse: ""
+            uart: ""
+            baud: ""
+            comm_loss: ""
+            regen_3: ""
+            regen_4: ""
+            build_defs: OAMR_BRINGUP_TEST_VALUES=1
+            tests: tests/renode/robot/oamr_boot.robot
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+          curl --fail --silent --show-error --location --retry 5 -o "${RUNNER_TEMP}/arm-gcc.tar.xz" "${ARM_GCC_URL}"
+          echo "${ARM_GCC_SHA256}  ${RUNNER_TEMP}/arm-gcc.tar.xz" | sha256sum --check
+          mkdir -p "${RUNNER_TEMP}/arm-gcc"
+          tar -xf "${RUNNER_TEMP}/arm-gcc.tar.xz" -C "${RUNNER_TEMP}/arm-gcc" --strip-components=1
+          echo "${RUNNER_TEMP}/arm-gcc/bin" >> "$GITHUB_PATH"
+
+      - name: Renode tools and platform checks (host)
+        run: |
+          arm-none-eabi-gcc --version | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -s tools/renode -p 'test_*.py'
+          python3 tools/renode/check_h723_map.py
+
+      - name: Build ${{ matrix.label }}
+        working-directory: boards/stm32/OpenAMRobot
+        env:
+          PRESET: ${{ matrix.preset }}
+          BUILD_DIR: ${{ matrix.build_dir }}
+          CMAKE_ARGS: ${{ matrix.cmake_args }}
+        run: |
+          cmake --preset "$PRESET" -B "build/$BUILD_DIR" $CMAKE_ARGS
+          cmake --build "build/$BUILD_DIR"
+          arm-none-eabi-size "build/$BUILD_DIR/OpenAMRobot.elf"
+
+      - name: Hash the ELF
+        run: |
+          mkdir -p "renode-artifacts/${{ matrix.name }}"
+          cp "boards/stm32/OpenAMRobot/build/${{ matrix.build_dir }}/OpenAMRobot.elf" "renode-artifacts/${{ matrix.name }}/"
+          (cd "renode-artifacts/${{ matrix.name }}" && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          {
+            echo "### ELF SHA-256 (the file Renode runs)"
+            echo '```'
+            echo "${{ matrix.label }} $(cut -d' ' -f1 "renode-artifacts/${{ matrix.name }}/OpenAMRobot.elf.sha256")"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the ${{ matrix.label }} ELF
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/${{ matrix.name }}/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE=${{ matrix.hse }}"
+            echo "OAMR_MICROROS_UART=${{ matrix.uart }}"
+            echo "OAMR_MICROROS_UART_BAUD=${{ matrix.baud }}"
+            echo "OAMR_ZLAC_COMM_LOSS_MS=${{ matrix.comm_loss }}"
+            echo "OAMR_ZLAC_REGEN_3_DV=${{ matrix.regen_3 }}"
+            echo "OAMR_ZLAC_REGEN_4_DV=${{ matrix.regen_4 }}"
+            echo "OAMR_BUILD_DEFS=${{ matrix.build_defs }}"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/${{ matrix.name }}/board"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot tests in Renode 1.17.1, ${{ matrix.label }}
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: ${{ matrix.tests }}
+          artifacts-path: renode-artifacts/${{ matrix.name }}/robot
+
+      - name: The Robot output names the ELF that was built (${{ matrix.label }})
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 "renode-artifacts/${{ matrix.name }}/OpenAMRobot.elf.sha256")
+          grep -q "$want" "renode-artifacts/${{ matrix.name }}/robot/robot_output.xml"
+          echo "Robot ran ELF $want (${{ matrix.label }})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: renode-h723-boot-${{ matrix.name }}
+          path: |
+            renode-artifacts/
+          if-no-files-found: error
+
+  # The required status of the boot tests: it succeeds only if every image leg above succeeded (a failed, cancelled or skipped leg fails it).
+  renode-boot:
+    name: Renode boot tests (all images)
+    needs: renode-boot-image
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every image passed
+        env:
+          RESULT: ${{ needs.renode-boot-image.result }}
+        run: |
+          echo "Renode boot tests, all images: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = "success"
+
+  renode-uros:
+    needs: microros-lib
+    name: Renode micro-ROS tests (real agent, ROS 2 Jazzy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+          curl --fail --silent --show-error --location --retry 5 -o "${RUNNER_TEMP}/arm-gcc.tar.xz" "${ARM_GCC_URL}"
+          echo "${ARM_GCC_SHA256}  ${RUNNER_TEMP}/arm-gcc.tar.xz" | sha256sum --check
+          mkdir -p "${RUNNER_TEMP}/arm-gcc"
+          tar -xf "${RUNNER_TEMP}/arm-gcc.tar.xz" -C "${RUNNER_TEMP}/arm-gcc" --strip-components=1
+          echo "${RUNNER_TEMP}/arm-gcc/bin" >> "$GITHUB_PATH"
+
+      # Step 2.4: the images with the micro-ROS client. They link libmicroros (the artifact of the job above). On these images only the tests tagged uros run (a real micro-ROS agent
+      # on the PTY of the UART, and a ROS 2 Jazzy node): the client owns the receive path of the UART, so the UART tests of the other images do not apply to them.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: libmicroros
+          path: libmicroros
+
+      - name: ROS 2 Jazzy (apt) and the build dependencies of the agent
+        run: |
+          set -eo pipefail # no -u: the ROS 2 setup scripts read variables that they do not set
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
+          sudo curl --fail --silent --show-error --location --retry 5 -o /usr/share/keyrings/ros-archive-keyring.gpg https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$UBUNTU_CODENAME") main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base python3-colcon-common-extensions python3-numpy libasio-dev libtinyxml2-dev libssl-dev
+
+      - name: Cache of the ROS side (micro-ROS agent, micro_ros_msgs, openamr_base_msgs)
+        id: rosside
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
+
+      - name: Build the micro-ROS agent (from source, at the pinned commit) and the interface package
+        if: steps.rosside.outputs.cache-hit != 'true'
+        run: bash tools/uros/build_ros_side.sh "$PWD/ros_ws"
+
+      - name: Save the ROS side in the cache (only after it was built)
+        if: steps.rosside.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ros_ws/install
+          key: uros-ros-side-${{ hashFiles('tools/uros/versions.env', 'tools/uros/ros_side.env', 'tools/uros/build_ros_side.sh') }}
+
+      - name: What the ROS side is
+        run: |
+          set -eo pipefail
+          {
+            echo "### ROS side of the micro-ROS tests"
+            echo '```'
+            cat ros_ws/install/ROS_SIDE_INPUTS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Release-Robot-Uros (UART9 at 115200, micro-ROS client, test settings)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-Robot -B build/Release-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Release-Robot-Uros
+          arm-none-eabi-size build/Release-Robot-Uros/OpenAMRobot.elf
+
+      - name: Build Release-Robot-921600-Uros (UART9 at 921600, micro-ROS client, test settings)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Release-Robot-921600 -B build/Release-Robot-921600-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Release-Robot-921600-Uros
+          arm-none-eabi-size build/Release-Robot-921600-Uros/OpenAMRobot.elf
+
+      - name: Build Debug-Robot-Uros (UART9, micro-ROS client; the hang test needs board_debug_stall_request)
+        working-directory: boards/stm32/OpenAMRobot
+        run: |
+          cmake --preset Debug -B build/Debug-Robot-Uros -DOAMR_BRINGUP_TEST_VALUES=1 -DOAMR_ZLAC_RULINGS_APPROVED=1 -DOAMR_MICROROS_UART=ROBOT -DOAMR_MICROROS_LIB_DIR="${GITHUB_WORKSPACE}/libmicroros"
+          cmake --build build/Debug-Robot-Uros
+          arm-none-eabi-size build/Debug-Robot-Uros/OpenAMRobot.elf
+
+      - name: Hash the ELFs
+        run: |
+          mkdir -p renode-artifacts/uros renode-artifacts/uros921600 renode-artifacts/urosdebug
+          cp boards/stm32/OpenAMRobot/build/Release-Robot-Uros/OpenAMRobot.elf renode-artifacts/uros/
+          cp boards/stm32/OpenAMRobot/build/Release-Robot-921600-Uros/OpenAMRobot.elf renode-artifacts/uros921600/
+          cp boards/stm32/OpenAMRobot/build/Debug-Robot-Uros/OpenAMRobot.elf renode-artifacts/urosdebug/
+          (cd renode-artifacts/uros && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/uros921600 && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          (cd renode-artifacts/urosdebug && sha256sum OpenAMRobot.elf | tee OpenAMRobot.elf.sha256)
+          {
+            echo "### ELF SHA-256 (the files Renode runs, micro-ROS images)"
+            echo '```'
+            echo "Release-Robot-Uros $(cut -d' ' -f1 renode-artifacts/uros/OpenAMRobot.elf.sha256)"
+            echo "Release-Robot-921600-Uros $(cut -d' ' -f1 renode-artifacts/uros921600/OpenAMRobot.elf.sha256)"
+            echo "Debug-Robot-Uros $(cut -d' ' -f1 renode-artifacts/urosdebug/OpenAMRobot.elf.sha256)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Release-Robot-Uros ELF
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/uros/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_MICROROS_UART=ROBOT"
+            echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_ZLAC_COMM_LOSS_MS="
+            echo "OAMR_ZLAC_REGEN_3_DV="
+            echo "OAMR_ZLAC_REGEN_4_DV="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
+            echo "OAMR_UROS=1"
+            echo "OAMR_UROS_DEBUG=0"
+            echo "OAMR_ROS_WS_SETUP=${GITHUB_WORKSPACE}/ros_ws/install/setup.bash"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/uros/board"
+          } >> "$GITHUB_ENV"
+
+      - name: micro-ROS tests in Renode 1.17.1, Release-Robot-Uros
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/uros/robot
+
+      - name: The Robot output names the ELF that was built (Release-Robot-Uros)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/uros/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/uros/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-Robot-Uros)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Release-Robot-921600-Uros ELF
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/uros921600/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_MICROROS_UART=ROBOT"
+            echo "OAMR_MICROROS_UART_BAUD=921600"
+            echo "OAMR_ZLAC_COMM_LOSS_MS="
+            echo "OAMR_ZLAC_REGEN_3_DV="
+            echo "OAMR_ZLAC_REGEN_4_DV="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
+            echo "OAMR_UROS=1"
+            echo "OAMR_UROS_DEBUG=0"
+            echo "OAMR_ROS_WS_SETUP=${GITHUB_WORKSPACE}/ros_ws/install/setup.bash"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/uros921600/board"
+          } >> "$GITHUB_ENV"
+
+      - name: micro-ROS tests in Renode 1.17.1, Release-Robot-921600-Uros
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/uros921600/robot
+
+      - name: The Robot output names the ELF that was built (Release-Robot-921600-Uros)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/uros921600/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/uros921600/robot/robot_output.xml
+          echo "Robot ran ELF $want (Release-Robot-921600-Uros)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the tests at the Debug-Robot-Uros ELF
+        if: always()
+        run: |
+          {
+            echo "OAMR_ELF=${GITHUB_WORKSPACE}/renode-artifacts/urosdebug/OpenAMRobot.elf"
+            echo "OAMR_HSE_SOURCE="
+            echo "OAMR_MICROROS_UART=ROBOT"
+            echo "OAMR_MICROROS_UART_BAUD="
+            echo "OAMR_ZLAC_COMM_LOSS_MS="
+            echo "OAMR_ZLAC_REGEN_3_DV="
+            echo "OAMR_ZLAC_REGEN_4_DV="
+            echo "OAMR_BUILD_DEFS=OAMR_BRINGUP_TEST_VALUES=1 OAMR_ZLAC_RULINGS_APPROVED=1"
+            echo "OAMR_UROS=1"
+            echo "OAMR_UROS_DEBUG=1"
+            echo "OAMR_ROS_WS_SETUP=${GITHUB_WORKSPACE}/ros_ws/install/setup.bash"
+            echo "OAMR_RENODE_OUT=${GITHUB_WORKSPACE}/renode-artifacts/urosdebug/board"
+          } >> "$GITHUB_ENV"
+
+      - name: micro-ROS tests in Renode 1.17.1, Debug-Robot-Uros
+        if: always()
+        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
+        with:
+          renode-revision: ${{ env.RENODE_REVISION }}
+          tests-to-run: tests/renode/robot/oamr_boot.robot
+          artifacts-path: renode-artifacts/urosdebug/robot
+
+      - name: The Robot output names the ELF that was built (Debug-Robot-Uros)
+        if: always()
+        run: |
+          want=$(cut -d' ' -f1 renode-artifacts/urosdebug/OpenAMRobot.elf.sha256)
+          grep -q "$want" renode-artifacts/urosdebug/robot/robot_output.xml
+          echo "Robot ran ELF $want (Debug-Robot-Uros)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: renode-h723-uros
+          path: |
+            renode-artifacts/
+          if-no-files-found: error

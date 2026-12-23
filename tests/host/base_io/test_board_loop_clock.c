@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #include "test_harness.h"
 
+#include "board_base_status.h"
+#include "board_bms.h"
 #include "board_clock.h"
+#include "board_drive.h"
 #include "board_io.h"
 #include "board_loop.h"
 #include "board_sense.h"
+#include "board_transport.h"
+#include "board_uros.h"
 #include "board_watchdog.h"
 #include "oamr_board_config.h"
 
@@ -101,6 +106,63 @@ void board_sense_invalidate(void)
     sense_invalidations++;
 }
 
+/* The modules of the drive path, the BMS, the status and the micro-ROS client: the loop calls them only on a trusted clock (independent firmware audit, finding H1 and the 19 Dec
+ * spot-check: a stopped TIM13 withholds the refresh in THIS loop, and nothing that acts on time or publishes something derived from it runs on a time that cannot be trusted). */
+static unsigned int drive_polls;
+static unsigned int bms_polls;
+static unsigned int status_polls;
+static unsigned int uros_polls;
+static unsigned int uros_lost;
+
+void board_transport_init(void)
+{
+}
+
+void board_drive_init(void)
+{
+}
+
+void board_drive_poll(uint64_t now_us)
+{
+    (void)now_us;
+    drive_polls++;
+}
+
+void board_base_status_init(uint64_t now_us)
+{
+    (void)now_us;
+}
+
+void board_base_status_poll(uint64_t now_us)
+{
+    (void)now_us;
+    status_polls++;
+}
+
+void board_bms_init(void)
+{
+}
+
+void board_bms_poll(uint64_t now_us)
+{
+    (void)now_us;
+    bms_polls++;
+}
+
+void board_uros_init(void)
+{
+}
+
+void board_uros_poll(void)
+{
+    uros_polls++;
+}
+
+void board_uros_clock_lost(void)
+{
+    uros_lost++;
+}
+
 bool board_watchdog_refresh(void)
 {
     refreshes++;
@@ -116,6 +178,11 @@ static void sim_start(void)
     ref_at_last_refresh = 0u;
     io_resets = 0u;
     sense_invalidations = 0u;
+    drive_polls = 0u;
+    bms_polls = 0u;
+    status_polls = 0u;
+    uros_polls = 0u;
+    uros_lost = 0u;
     sense_valid = false;
     board_clock_init();
     board_loop_init();
@@ -161,6 +228,12 @@ static void test_healthy_loop_refreshes_every_pass(void)
     CHECK(sense_invalidations == 19u);
     CHECK(io_resets == 19u);
     CHECK(board_loop_time_valid());
+    /* A healthy pass runs every poll; the first 19 passes were invalid (the clock starts unproven) and ran none of them. */
+    CHECK(uros_polls == 100000u - 19u);
+    CHECK(uros_lost == 19u); /* the invalid passes of the unproven start clear the pending uROS state */
+    CHECK(drive_polls == 100000u - 19u);
+    CHECK(bms_polls == 100000u - 19u);
+    CHECK(status_polls == 100000u - 19u);
     /* Passes faster than the HAL tick: three of four see the same millisecond and add no progress, so the
      * watchdog is refreshed once per HAL tick (new checked progress), 100,000 times for 400,000 passes. */
     refreshes = 0u;
@@ -239,10 +312,22 @@ static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy
     CHECK(sense_invalidations > 0u);
     CHECK(io_resets > 0u);
     refreshed_later = refreshes;
-    for (i = 0u; i < 100000u; i++) {
-        pass(step_ms(), 0u);
+    {
+        const unsigned int dbs_before = drive_polls + bms_polls + status_polls;
+        const unsigned int uros_before = uros_polls;
+        const unsigned int lost_before = uros_lost;
+
+        for (i = 0u; i < 100000u; i++) {
+            pass(step_ms(), 0u);
+        }
+        CHECK(refreshes == refreshed_later);
+        /* The drive path (the freshness of the host's command, the drive's feedback and the supervisor), the BMS and the status are not run on a time that cannot be trusted ... */
+        CHECK(drive_polls + bms_polls + status_polls == dbs_before);
+        /* ... and neither is the micro-ROS client: its poll is not called (a stale status or permit message is not retried or published), it is told that the clock is gone, every pass. The
+         * count of its calls was never checked for absence. */
+        CHECK(uros_polls == uros_before);
+        CHECK(uros_lost - lost_before == 100000u);
     }
-    CHECK(refreshes == refreshed_later);
 }
 
 static void test_stopped_timer_one_ms_per_pass_at_every_phase(void)
