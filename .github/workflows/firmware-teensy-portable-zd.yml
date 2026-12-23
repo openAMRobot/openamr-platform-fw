@@ -120,6 +120,10 @@ jobs:
             && grep -qE '^adds(\.w)? r0, (r0, )?#32' entry.ops && grep -qE '^subs(\.w)? r0, (r0, )?#192' entry.ops \
             && grep -qE '^movs r3, #21' entry.ops || {
             echo "::error::oamr_fault_entry does not walk 6 x 32-byte rows with the configured level"; exit 1; }
+          # Per row: GDIR release (bic, str) before the latch store, then GDIR |= out (orr, str).
+          awk '/^subs r1/{exit} {sub(/ .*/, ""); sub(/\.[nw]$/, ""); printf "%s ", $0}' entry.ops \
+            | grep -qE '(^| )bic str (ldr )*str (ldr )*orr str ' || {
+            echo "::error::oamr_fault_entry does not release GDIR before the latch store"; exit 1; }
           src=boards/teensy_4_0/portable_zd
           # The linked installer spec: every one of the 176 vectors, the core crash
           # handler and the thermal panic ISR (IRQ 64), chained through a full table.

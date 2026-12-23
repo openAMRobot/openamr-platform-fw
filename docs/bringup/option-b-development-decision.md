@@ -9,8 +9,8 @@
 
 Deliver the shared portable drive logic on the **existing Teensy robot**, with a real
 PWM/direction output adapter, and iterate through supervised physical bring-up until the
-robot drives correctly. The already deployed Teensy firmware is a separate, known-working
-configuration and remains recoverable while this replacement is tested.
+robot drives correctly. The already deployed Teensy firmware (linorobot2 overlay, Gate A) is a separate
+configuration for its original interface; it is **INCOMPATIBLE with the direct FWD/REV harness** and is not a rollback image for it.
 
 Host tests, builds and signal checks are preparation, not the deliverable. The intended
 sequence is:

@@ -1,7 +1,11 @@
 # Teensy 4.0 portable ZBLD firmware — real-output physical bring-up
 
 This is the new portable-controller application for the **existing Teensy robot**. It is
-separate from `linorobot2_overlay`, which remains the known-working fallback. The new image
+separate from `linorobot2_overlay` (Gate A image). The overlay is **INCOMPATIBLE with the direct FWD/REV harness**: its
+generic two-input driver drives the direction pins push-pull (it can hold both DIs LOW = RUN
+at boot) and its stop zeroes only PWM, which is unwired in Stage 1. Never flash it, or use it
+as a rollback image, while FWD/REV are wired directly to the ZBLD.C20; it stays valid only for
+its original interface. The new image
 contains the real PWM/FWD/REV adapter and is intended to progress through supervised
 powered driving, not to remain a no-output demonstration.
 
@@ -83,9 +87,13 @@ The deployed micro-ROS USB serial transport, 115200 baud, CycloneDDS and domain 
   COM = RUN, manual V1.02 §4.1.2): **off = HIGH-Z** (input, no pull or keeper), **run =
   LOW, open drain**; never driven HIGH. A reversal releases the running pin before the
   other is pulled LOW, so FWD and REV are never both on. PWM 1/5 (not wired in Stage 1)
-  stay safe LOW. Teensy 4.0 pads are not 5 V tolerant: while off, about 0.15 mA per pin
-  flows from the drive's 10 kΩ into the clamp diode (accepted for the bench). Power the
-  Teensy before the drives and switch the drives off first.
+  stay safe LOW. Reset is not Hi-Z: the NXP reset pad state is GPIO input with the keeper
+  enabled (pad `0x10B0`) until the early hook clears it, and firmware cannot define the DI
+  level in ROM boot, the bootloader or a brown-out. An unpowered Teensy can be back-fed by a
+  live drive through the pad clamps and pull both DIs LOW (= RUN). Mitigation: power order
+  (Teensy first, drives last; drives off first) and the independent DC cut-off of each
+  drive. Teensy 4.0 pads are not 5 V tolerant: with the logic powered and a pin off, about
+  0.15 mA per pin flows from the drive's 10 kΩ into the clamp diode (accepted for the bench).
 - **Wire.** The build patches PJRC `WireIMXRT.cpp` (pinned SHA-256) so bus recovery cannot
   write a motor pin; a restart reasserts the safe levels. Licence and attribution of the
   patched PJRC file and the other third-party code in the image: `THIRD_PARTY_NOTICES.md`.
@@ -115,7 +123,8 @@ that is an environment failure, not a source/build pass. Use the supported Ubunt
 
 ## Powered sequence
 
-1. Retain the recoverable known-good overlay image and its recorded hash.
+1. Keep a recoverable image whose hash is recorded. With direct FWD/REV wiring the rollback
+   image is a recorded portable_zd image, **not** the overlay (Gate A): it is incompatible.
 2. Confirm the exact new image hash, actual pin wiring, direct FWD/REV wiring (off = HIGH-Z,
    run = LOW),
    3.3 V encoder signals and independent power-removal method.

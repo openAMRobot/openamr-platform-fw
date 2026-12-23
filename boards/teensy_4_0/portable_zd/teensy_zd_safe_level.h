@@ -19,13 +19,20 @@
  * by 10 kOhm inside the drive; DI to COM = RUN; FWD and REV together are
  * forbidden (manual V1.02, section 4.1.2). So:
  *   off = HIGHZ: GPIO input, pull and keeper off; the drive's 10 kOhm sets
- *         the level (as after reset and in the bootloader);
- *   run = LOW, open drain: latch LOW first, then GPIO output with ODE, pull
- *         and keeper off (pinMode OUTPUT_OPENDRAIN). The pin is never
- *         driven HIGH.
- * Teensy 4.0 pads are not 5 V tolerant: while off, about 0.15 mA flows per
- * pin from the drive's 10 kOhm into the pad clamp diode (accepted for the
- * bench). Power order: Teensy on before the drives, drives off first.
+ *         the level;
+ *   run = LOW, open drain: pad ODE set while still an input, latch LOW,
+ *         then GDIR output. The pin is never driven HIGH and never
+ *         push-pull.
+ * Reset is not this state: the NXP reset value of these pads is mux 0x5
+ * (GPIO), GDIR input, pad 0x10B0 (keeper enabled); the early hook
+ * (startup_middle_hook) clears the keeper. Firmware cannot guarantee the DI
+ * level in ROM boot, the bootloader or a brown-out, and with the Teensy
+ * unpowered a live drive can back-feed it through the pad clamps and pull
+ * both DIs LOW (= RUN on both). Mitigation: power order (Teensy on first,
+ * drives last; drives off first) and the independent DC cut-off of each
+ * drive. Teensy 4.0 pads are not 5 V tolerant: with the logic powered and
+ * the pin off, about 0.15 mA flows per pin from the drive's 10 kOhm into the
+ * pad clamp diode (accepted for the bench).
  *
  * An active-high interface between the Teensy and the drive (LOW at its
  * input = terminal released, the fix3.1 L298-style levels) can still be
@@ -111,8 +118,9 @@ typedef struct {
  *   8 GDIR register, 12 GDIR bits to set (bit for LOW/HIGH, 0 for HIGHZ)
  *   16 pad control register, 20 pad value (DSE 7, no pull, no keeper)
  *   24 mux register (written ALT5 | SION = GPIO), 28 configured level
- * The handler writes, per row: [0] = bit; [8] = ([8] & ~bit) | [12]; and
- * after all rows: [16] = [20]; [24] = 0x15. */
+ * The handler writes, per row: [8] &= ~bit (released first, so a HIGH-Z
+ * row never drives its new latch); [0] = bit; [8] |= [12]; and after all
+ * rows: [16] = [20]; [24] = 0x15. */
 typedef struct {
     uint32_t latch_reg;
     uint32_t bit;
@@ -126,6 +134,7 @@ typedef struct {
 #define OAMR_KILL_ROW_BYTES 32u
 #define OAMR_KILL_MUX_GPIO 0x15u
 #define OAMR_KILL_PAD_RELEASED 0x38u /* IOMUXC_PAD_DSE(7): no PKE, as pinMode(INPUT/OUTPUT) */
+#define OAMR_PAD_OPEN_DRAIN 0x838u   /* IOMUXC_PAD_DSE(7) | IOMUXC_PAD_ODE: no PKE */
 
 #ifdef __cplusplus
 extern "C" {

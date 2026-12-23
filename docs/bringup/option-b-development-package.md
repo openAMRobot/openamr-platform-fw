@@ -4,7 +4,8 @@
 
 The deliverable is the **existing Teensy robot driving under the shared portable controller**,
 then fixing observed problems through supervised bench iterations. The previously deployed
-`linorobot2_overlay` remains a separate known-working fallback.
+`linorobot2_overlay` stays separate and is **INCOMPATIBLE with the direct FWD/REV harness**; it is not a rollback image
+for that harness.
 
 New implementation: `boards/teensy_4_0/portable_zd/`. It contains the real GPIO/PWM adapter,
 a main-loop 50 Hz controller plus an independent 1 ms hardware-timer output cutoff and
@@ -143,7 +144,8 @@ conditioning and authorised permit provider. Candidate encoder pins are not a re
 
 ## Physical sequence
 
-1. Verify wiring/polarity and boot-disabled outputs; keep the fallback image recoverable.
+1. Verify wiring/polarity and boot-disabled outputs; keep a recorded portable_zd image recoverable
+   (not the overlay on the direct FWD/REV harness).
 2. Wheels supported: encoder sign/scale, no command before enable, low forward/reverse/turn,
    zero command, timeout, disconnect and deliberate re-enable.
 3. Record a signed L3 no-load result and every failed attempt/correction.

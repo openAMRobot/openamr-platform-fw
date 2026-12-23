@@ -65,34 +65,60 @@ static const oamr_safe_out_t *safe_outputs(void)
     return t;
 }
 
-/* Puts one pin at an OAMR_SAFE_* level, or (mode OUTPUT_OPENDRAIN) runs it
- * LOW. The output latch is written through DR_SET/DR_CLEAR before the pin
- * becomes an output, so no other level is driven on the way; digitalWrite()
- * is not used because on an input it switches a pull resistor on. HIGHZ =
- * pinMode(INPUT): GPIO input, pad DSE 7 without pull or keeper. pinMode also
- * takes a PWM pad from FlexPWM. */
-static void pin_set(uint8_t pin, uint8_t level, int mode)
+/* Output latch through DR_SET/DR_CLEAR; digitalWrite() is not used because
+ * on an input it switches a pull resistor on. */
+static void latch_write(uint8_t pin, bool high)
 {
 #ifdef OAMR_TEENSY_HOST_TEST
-    if (level != OAMR_SAFE_HIGHZ) digitalWrite(pin, level == OAMR_SAFE_HIGH ? HIGH : LOW);
+    digitalWrite(pin, high ? HIGH : LOW);
 #else
-    if (level == OAMR_SAFE_HIGH) *portSetRegister(pin) = digitalPinToBitMask(pin);
+    if (high) *portSetRegister(pin) = digitalPinToBitMask(pin);
     else *portClearRegister(pin) = digitalPinToBitMask(pin);
 #endif
-    pinMode(pin, mode);
 }
 
+/* Puts one pin at an OAMR_SAFE_* level. HIGHZ = pinMode(INPUT) (GPIO input,
+ * pad DSE 7 without pull or keeper), released before its latch is cleared,
+ * so a pin found driven never drives the new latch. LOW/HIGH: the latch is
+ * written before the pin becomes an output. pinMode also takes a PWM pad
+ * from FlexPWM. */
 static void pin_to_level(uint8_t pin, uint8_t level)
 {
-    pin_set(pin, level, level == OAMR_SAFE_HIGHZ ? INPUT : OUTPUT);
+    if (level == OAMR_SAFE_HIGHZ) {
+        pinMode(pin, INPUT);
+#ifndef OAMR_TEENSY_HOST_TEST
+        latch_write(pin, false);
+#endif
+        return;
+    }
+    latch_write(pin, level == OAMR_SAFE_HIGH);
+    pinMode(pin, OUTPUT);
 }
 
-/* Run LOW = open drain (pad DSE 7 | ODE, no pull or keeper; latch LOW):
- * the pin sinks the drive's input to COM and can never source HIGH. */
+#ifndef OAMR_TEENSY_HOST_TEST
+static_assert(OAMR_PAD_OPEN_DRAIN == (IOMUXC_PAD_DSE(7) | IOMUXC_PAD_ODE), "open-drain pad");
+#define OAMR_PIN_PAD_WRITE(pin, v) (*portControlRegister(pin) = (v))
+#define OAMR_PIN_GDIR_OUTPUT(pin) (*portModeRegister(pin) |= digitalPinToBitMask(pin))
+#else
+#define OAMR_PIN_PAD_WRITE(pin, v) test_pin_pad_write((pin), (v))
+#define OAMR_PIN_GDIR_OUTPUT(pin) test_pin_gdir_output(pin)
+#endif
+
+/* Run LOW = open drain, from the first cycle: pad DSE 7 | ODE (no pull or
+ * keeper) while the pin is still an input, latch LOW, then GDIR output. The
+ * pin sinks the drive's input to COM and is never push-pull, never HIGH.
+ * Called after wheel_to_safe(), so the pad is GPIO-muxed. Callers mask IRQs
+ * (the GDIR read/modify/write). */
 static void pin_run(uint8_t pin)
 {
-    if (OAMR_ZD_DIR_ACTIVE_LEVEL) pin_set(pin, OAMR_SAFE_HIGH, OUTPUT);
-    else pin_set(pin, OAMR_SAFE_LOW, OUTPUT_OPENDRAIN);
+    if (OAMR_ZD_DIR_ACTIVE_LEVEL) {
+        latch_write(pin, true);
+        pinMode(pin, OUTPUT);
+        return;
+    }
+    OAMR_PIN_PAD_WRITE(pin, OAMR_PAD_OPEN_DRAIN);
+    latch_write(pin, false);
+    OAMR_PIN_GDIR_OUTPUT(pin);
 }
 
 /* Direction each wheel is running in since its last neutral (fix3.3). */
@@ -586,9 +612,10 @@ static void teensy_config(oamr_zd_backend_config_t *backend, oamr_drive_control_
  * which the hardware already stacked, and walks oamr_fault_kill_table, built
  * at install by oamr_fault_rows_build() from the same per-pin safe-level
  * table as the boot hook (FWD/REV 20/21/6/8 first, then PWM 1/5; row layout
- * in teensy_zd_safe_level.h). For each pin it writes DR_SET or DR_CLEAR = bit
- * (output latch at the configured level) and GDIR = (GDIR & ~bit) | out
- * (output for LOW/HIGH, input for HIGH-Z); then for each pad SW_PAD_CTL =
+ * in teensy_zd_safe_level.h). For each pin it releases the GDIR bit (input),
+ * writes DR_SET or DR_CLEAR = bit (output latch at the configured level),
+ * then GDIR |= out (output for LOW/HIGH, input stays for HIGH-Z): a HIGH-Z
+ * pin is released before its latch changes. Then for each pad SW_PAD_CTL =
  * DSE 7 without pull/keeper and SW_MUX_CTL_PAD = ALT5|SION (pad owned by
  * GPIO). The direction pins already are GPIO, so the first loop sets them;
  * the PWM pads are detached from FlexPWM whatever its counter does. GPIO and
@@ -684,15 +711,17 @@ __attribute__((naked, used)) void oamr_fault_entry(void)
         "movt r0, #:upper16:oamr_fault_kill_table\n"
         "movs r1, #6\n"
         "1:\n"
-        "ldr r2, [r0, #0]\n"
         "ldr r3, [r0, #4]\n"
-        "str r3, [r2]\n"           /* DR_SET or DR_CLEAR = bit: configured level */
         "ldr r2, [r0, #8]\n"
         "ldr r12, [r2]\n"
         "bic r12, r12, r3\n"
+        "str r12, [r2]\n"          /* GDIR &= ~bit: released first */
+        "ldr r2, [r0, #0]\n"
+        "str r3, [r2]\n"           /* DR_SET or DR_CLEAR = bit: configured level */
+        "ldr r2, [r0, #8]\n"
         "ldr r3, [r0, #12]\n"
         "orr r12, r12, r3\n"
-        "str r12, [r2]\n"          /* GDIR = (GDIR & ~bit) | out (0 for HIGH-Z) */
+        "str r12, [r2]\n"          /* GDIR |= out (0 for HIGH-Z) */
         "adds r0, r0, #32\n"
         "subs r1, r1, #1\n"
         "bne 1b\n"

@@ -37,6 +37,10 @@ void test_panic_isr(void);
  * addresses (kind << 8) | pin, kind 1 DR_SET, 2 DR_CLEAR, 3 GDIR, 4 pad, 5 mux. */
 uint32_t test_pin_reg(uint8_t pin, uint32_t kind);
 inline uint32_t test_pin_bit(uint8_t pin) { return 1u << (pin & 31u); }
+/* Direct pad and GDIR writes of the open-drain run path: SW_PAD_CTL = value,
+ * GDIR |= bit (the pin's latch is the digitalWrite double). */
+void test_pin_pad_write(uint8_t pin, uint32_t value);
+void test_pin_gdir_output(uint8_t pin);
 /* I2C bus recovery doubles (fix3.3 item 2): every register access of the
  * board's oamr_wire_force_clock(), kind 1 DR_SET, 2 DR_CLEAR, 3 GDIR |= bit,
  * 5 mux; and the SDA/SCL input levels it reads. */

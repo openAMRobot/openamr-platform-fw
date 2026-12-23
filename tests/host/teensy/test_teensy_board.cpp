@@ -27,6 +27,7 @@ unsigned char test_ctl_priority;
 static int pin_mode[32];
 static bool pwm_muxed[32]; /* pad owned by FlexPWM (analogWrite) until the next pinMode */
 static bool pulled[32];    /* digitalWrite on an input pin: the core enables a pull */
+static bool pad_ode[32];   /* pad open-drain enable (ODE) */
 static bool record_mask;
 static bool masked_at_write;
 static int pwm[32], gpio[32];
@@ -112,6 +113,16 @@ static void wire_reset(unsigned sda_low)
 {
     wire_ops = 0u; scl_pulses = 0u; sda_low_pulses = sda_low;
 }
+/* Model preemption at the run write (HIGH latch, or open-drain GDIR
+ * output): the loop deadline expires here, while command and host sessions
+ * remain otherwise valid. */
+static void inject_at_run(void)
+{
+    if (!inject_on_forward) return;
+    teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
+    ++gpio_injections;
+    test_timer_callback();
+}
 void analogWrite(uint8_t pin, int value)
 {
     note_motor_pin(pin, false);
@@ -126,21 +137,38 @@ void digitalWrite(uint8_t pin, int value)
     if (pin < 32u && pin_mode[pin] == INPUT) pulled[pin] = true;
     if (record_mask && test_ctl_masked) masked_at_write = true;
     if (is_dir_pin(pin)) watch_dir_pins();
-    if (value == OAMR_ZD_DIR_ACTIVE_LEVEL && is_dir_pin(pin) && inject_on_forward) {
-        /* Model preemption at the run-level write: loop deadline expires here,
-         * while command and host sessions remain otherwise valid. */
-        teensy_zd.safety_tick_us = teensy_zd.safety_now_us - 21000u;
-        ++gpio_injections;
-        test_timer_callback();
-    }
+    if (OAMR_ZD_DIR_ACTIVE_LEVEL && value == HIGH && is_dir_pin(pin)) inject_at_run();
 }
 void pinMode(uint8_t pin, int mode)
 {
     note_motor_pin(pin);
     if (record_mask && test_ctl_masked) masked_at_write = true;
     /* The pad leaves FlexPWM: no duty reaches the pin any more. */
-    if (pin < 32u) { pin_mode[pin] = mode; pwm_muxed[pin] = false; pulled[pin] = false; pwm[pin] = 0; }
+    if (pin < 32u) {
+        pin_mode[pin] = mode; pwm_muxed[pin] = false; pulled[pin] = false; pwm[pin] = 0;
+        pad_ode[pin] = mode == OUTPUT_OPENDRAIN;
+    }
     if (is_dir_pin(pin)) watch_dir_pins();
+}
+/* Pad write: ODE decides whether a GPIO output is open drain or push-pull. */
+void test_pin_pad_write(uint8_t pin, uint32_t value)
+{
+    note_motor_pin(pin);
+    if (record_mask && test_ctl_masked) masked_at_write = true;
+    pad_ode[pin] = (value & 0x800u) != 0u;
+    pulled[pin] = (value & 0x1000u) != 0u;
+    if (pin_mode[pin] == OUTPUT || pin_mode[pin] == OUTPUT_OPENDRAIN) {
+        pin_mode[pin] = pad_ode[pin] ? OUTPUT_OPENDRAIN : OUTPUT;
+    }
+    if (is_dir_pin(pin)) watch_dir_pins();
+}
+void test_pin_gdir_output(uint8_t pin)
+{
+    note_motor_pin(pin);
+    if (record_mask && test_ctl_masked) masked_at_write = true;
+    pin_mode[pin] = pad_ode[pin] ? OUTPUT_OPENDRAIN : OUTPUT;
+    if (is_dir_pin(pin)) watch_dir_pins();
+    if (is_dir_pin(pin)) inject_at_run();
 }
 /* fix3.2 item 2: the configured safe level, as the pin double sees it. */
 static bool pin_at_safe_level(uint8_t pin, uint8_t level)
@@ -238,7 +266,7 @@ static void fire_deferred(void)
 static void setup(bool timer = true)
 {
     std::memset(pwm, 0, sizeof(pwm)); std::memset(gpio, 0, sizeof(gpio));
-    for (int i = 0; i < 32; ++i) { pin_mode[i] = -1; pwm_muxed[i] = false; pulled[i] = false; }
+    for (int i = 0; i < 32; ++i) { pin_mode[i] = -1; pwm_muxed[i] = false; pulled[i] = false; pad_ode[i] = false; }
     test_micros = start_micros; test_interrupt_depth = 0; pit_phase_us = 0u; pit_deferred = false;
     test_hw_count = 0xFFFFFFFFu - 30u * 24000u; /* every test crosses the 32-bit wrap */
     test_encoder_values[0] = test_encoder_values[1] = 0;
@@ -509,8 +537,10 @@ static void fault_kill_rows_follow_the_safe_level_table(void)
     for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
         const oamr_kill_row_t *r = &oamr_fault_kill_table[i];
         const uint8_t pin = (uint8_t)(r->latch_reg & 0xFFu);
+        gdir[r->gdir_reg & 0xFFu] &= ~r->bit;                 /* released first */
+        CHECK((gdir[pin] & r->bit) == 0u);                     /* latch changes on an input */
         if ((r->latch_reg >> 8) == 1u) dr[pin] |= r->bit; else dr[pin] &= ~r->bit;
-        gdir[r->gdir_reg & 0xFFu] = (gdir[r->gdir_reg & 0xFFu] & ~r->bit) | r->gdir_out;
+        gdir[r->gdir_reg & 0xFFu] |= r->gdir_out;
     }
     for (unsigned i = 0u; i < OAMR_MOTOR_OUTPUTS; ++i) {
         const oamr_kill_row_t *r = &oamr_fault_kill_table[i];
