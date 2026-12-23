@@ -114,8 +114,8 @@ oamr_optional_setting(OAMR_LINEAR_ACCEL_MMPS2 "Acceleration limit in mm/s2 (no d
 oamr_optional_setting(OAMR_MAX_ANGULAR_MRPS "Angular speed limit in mrad/s (no default, TODO(Evans))")
 oamr_optional_setting(OAMR_ANGULAR_ACCEL_MRPS2 "Angular acceleration limit in mrad/s2 (no default, TODO(Evans))")
 oamr_optional_setting(OAMR_ANGULAR_DECEL_MRPS2 "Angular deceleration limit in mrad/s2 (no default, TODO(Evans))")
-oamr_optional_setting(OAMR_CMD_VEL_TIMEOUT_MS "The command is stale after this many ms (default 200)")
-oamr_optional_setting(OAMR_HOST_HB_TIMEOUT_MS "The host heartbeat is lost after this many ms (default 500)")
+oamr_optional_setting(OAMR_CMD_VEL_TIMEOUT_MS "The command is stale after this many ms (default 200, at most 200)")
+oamr_optional_setting(OAMR_HOST_HB_TIMEOUT_MS "The host heartbeat is lost after this many ms (default 500, at most 500)")
 oamr_optional_setting(OAMR_CONTROL_PERIOD_MS "Period of the drive-control tick in ms (default 20)")
 oamr_optional_setting(OAMR_ENABLE_STEP_TIMEOUT_MS "Time the drive has per step of the enable sequence, ms (default 200, TODO(Evans))")
 oamr_optional_setting(OAMR_RAMP_MAX_MS "Longest controlled stop before the drive is disabled, ms (default 500, TODO(Evans))")
@@ -146,6 +146,47 @@ oamr_optional_setting(OAMR_FW6_HYSTERESIS_MV "FW-6 recovery band in mV above the
 oamr_optional_setting(OAMR_BMS_REQUIRE_LIFE_PROGRESS "1: a Life counter that does not roll is no sign of life (default 0: rule off until checked on the real Daly)")
 if(NOT "${OAMR_FW6_LOW_BATTERY_MV}" STREQUAL "" AND OAMR_FW6_LOW_BATTERY_MV LESS 22400)
     message(FATAL_ERROR "OAMR_FW6_LOW_BATTERY_MV must be 22400 (22.4 V) or higher, not ${OAMR_FW6_LOW_BATTERY_MV}")
+endif()
+
+# The lift permit, the CTL-017 link on FDCAN3 and the base motion interlock (lane H, Phase 3): the named settings of Config/oamr_lift_config.h. Empty =
+# the default of the header; a value is passed to the compiler as NAME_BUILD and range-checked there (#error). Defaults and reasons are in the header
+# and in docs/safety/h723-lift-permit.md.
+oamr_optional_setting(OAMR_LIFT_PERMIT_PERIOD_MS "Period of the permit frame 0x410 in ms (default 50)")
+oamr_optional_setting(OAMR_LIFT_PERMIT_STALE_MS "CTL-017's stale time of the permit in ms, recorded only (default 200)")
+oamr_optional_setting(OAMR_LIFT_HB_CONSUMER_TIMEOUT_MS "CTL-017 heartbeat lost after this many ms (default 300, D15)")
+oamr_optional_setting(OAMR_LIFT_HB_PRODUCER_MS "Period of the base controller heartbeat 0x701 in ms (default 100, TODO(Evans))")
+oamr_optional_setting(OAMR_LIFT_STATUS_TIMEOUT_MS "TPDO1 LiftStatus lost after this many ms (default 300, TODO(Evans))")
+oamr_optional_setting(OAMR_LIFT_NMT_RETRY_MS "NMT start repeated this often in ms (default 100, TODO(Evans))")
+oamr_optional_setting(OAMR_LIFT_UNKNOWN_HOLD_MS "A denied permit is reported UNKNOWN for this many ms after boot (default 1000, TODO(Evans))")
+# base_stopped has ONE rule and one setting (OAMR_BASE_STOPPED_RPM_X100, OAMR_BASE_STOPPED_HOLD_MS above); the permit takes its result. The three lift settings
+# that used to be here are gone, and a configuration that still passes one is refused rather than ignored.
+foreach(_oamr_removed OAMR_LIFT_STOP_HOLD_MS OAMR_LIFT_STOP_WHEEL_MRPM OAMR_LIFT_WHEEL_STALE_MS)
+    if(DEFINED ${_oamr_removed} AND NOT "${${_oamr_removed}}" STREQUAL "")
+        message(FATAL_ERROR "${_oamr_removed} no longer exists: base_stopped has one rule, set OAMR_BASE_STOPPED_RPM_X100 and OAMR_BASE_STOPPED_HOLD_MS")
+    endif()
+endforeach()
+oamr_optional_setting(OAMR_LIFT_ARM_STALE_MS "ArmStatus older than this many ms is stale (default 200, TODO(Evans))")
+
+# Profiles. OAMR_DEPLOY_PROFILE: the deploy / release profile; the four Release presets set it ON, and a plain Release build defaults to ON.
+# OAMR_BENCH_NO_ARMS: the bench profile "no arms fitted" (Stage 1, arms unplugged): the motion interlock skips its ArmStatus check, nothing else.
+# The two together are refused here, and again by the compiler (Config/oamr_lift_config.h).
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(_oamr_deploy_default ON)
+else()
+    set(_oamr_deploy_default OFF)
+endif()
+option(OAMR_DEPLOY_PROFILE "Deploy / release profile: refuses the bench profile" ${_oamr_deploy_default})
+option(OAMR_BENCH_NO_ARMS "Bench profile 'no arms fitted': the motion interlock skips its ArmStatus check (never in a deploy build)" OFF)
+if(OAMR_DEPLOY_PROFILE AND OAMR_BENCH_NO_ARMS)
+    message(FATAL_ERROR "OAMR_BENCH_NO_ARMS (bench profile 'no arms fitted') is refused in the deploy / release profile (OAMR_DEPLOY_PROFILE): "
+                        "it skips the ArmStatus check of the motion interlock. Use the Bench-NoArms preset for a bench image.")
+endif()
+if(OAMR_DEPLOY_PROFILE)
+    add_compile_definitions(OAMR_DEPLOY_PROFILE_BUILD=1)
+endif()
+if(OAMR_BENCH_NO_ARMS)
+    add_compile_definitions(OAMR_BENCH_NO_ARMS_BUILD=1)
+    message(STATUS "BENCH PROFILE: no arms fitted (the motion interlock skips the ArmStatus check; the lift permit is not changed)")
 endif()
 
 # Create an executable object type
@@ -180,6 +221,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_boot.c
     App/Src/board_bms.c
     App/Src/board_can.c
+    App/Src/board_can3.c
     App/Src/board_can2.c
     App/Src/board_clock.c
     App/Src/board_fdcan_rx.c
@@ -188,6 +230,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/board_drive_cfg.c
     App/Src/board_host_if.c
     App/Src/board_io.c
+    App/Src/board_lift.c
     App/Src/board_loop.c
     App/Src/board_motion.c
     App/Src/board_sense.c
@@ -229,6 +272,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive_core/src/drive_control.c
     ${OAMR_REPO_ROOT}/firmware/motion_safety/src/host_if.c
     ${OAMR_REPO_ROOT}/firmware/motion_safety/src/motion_supervisor.c
+    # The lift permit producer, the motion interlock and the CTL-017 link (lane H, Phase 3)
+    ${OAMR_REPO_ROOT}/firmware/safety/src/base_permit.c
+    ${OAMR_REPO_ROOT}/firmware/safety/src/motion_interlock.c
+    ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_link.c
+    ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_tx.c
+    ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_blocking.c
+    ${OAMR_REPO_ROOT}/firmware/lift_link/src/lift_permit.c
     # Step 2.4: the content of the two status topics
     ${OAMR_REPO_ROOT}/firmware/base_status/src/base_status.c
 )
@@ -236,8 +286,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # The board files are not matched by the CI warning filter for Core/ and
 # firmware/ paths, so build them with warnings as errors here.
 set_source_files_properties(
-    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_fdcan_rx.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
-    App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_loop.c App/Src/board_motion.c
+    App/Src/board_boot.c App/Src/board_bms.c App/Src/board_can.c App/Src/board_can2.c App/Src/board_can3.c App/Src/board_fdcan_rx.c App/Src/board_clock.c App/Src/board_debug.c App/Src/board_drive.c
+    App/Src/board_base_status.c App/Src/board_drive_cfg.c App/Src/board_host_if.c App/Src/board_io.c App/Src/board_lift.c App/Src/board_loop.c App/Src/board_motion.c
     App/Src/board_sense.c App/Src/board_stdio.c App/Src/board_transport.c App/Src/board_watchdog.c App/Src/stm32h7_reset_flags.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
@@ -257,6 +307,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${OAMR_REPO_ROOT}/firmware/drive/zltech_canopen/include
     ${OAMR_REPO_ROOT}/firmware/drive_core/include
     ${OAMR_REPO_ROOT}/firmware/motion_safety/include
+    ${OAMR_REPO_ROOT}/firmware/safety/include
+    ${OAMR_REPO_ROOT}/firmware/lift_link/include
     ${OAMR_REPO_ROOT}/firmware/base_status/include
 )
 

@@ -289,9 +289,12 @@
 #else
 #define OAMR_HOST_HB_TIMEOUT_MS_VALUE 500
 #endif
-#if OAMR_CMD_VEL_TIMEOUT_MS_VALUE < 1 || OAMR_CMD_VEL_TIMEOUT_MS_VALUE > 5000 || OAMR_HOST_HB_TIMEOUT_MS_VALUE < 1 || OAMR_HOST_HB_TIMEOUT_MS_VALUE > 10000
-#error "OAMR_CMD_VEL_TIMEOUT_MS must be 1 to 5000 and OAMR_HOST_HB_TIMEOUT_MS 1 to 10000"
+#if OAMR_CMD_VEL_TIMEOUT_MS_VALUE < 1 || OAMR_HOST_HB_TIMEOUT_MS_VALUE < 1
+#error "OAMR_CMD_VEL_TIMEOUT_MS and OAMR_HOST_HB_TIMEOUT_MS must be at least 1"
 #endif
+/* The register values are ceilings (openAMRobot/.github decisions.yaml CMD-VEL-TIMEOUT, HOST-HEARTBEAT-TIMEOUT): a build may shorten them, never lengthen them. */
+_Static_assert(OAMR_CMD_VEL_TIMEOUT_MS_VALUE <= 200, "OAMR_CMD_VEL_TIMEOUT_MS is at most 200 ms (decisions.yaml CMD-VEL-TIMEOUT)");
+_Static_assert(OAMR_HOST_HB_TIMEOUT_MS_VALUE <= 500, "OAMR_HOST_HB_TIMEOUT_MS is at most 500 ms (decisions.yaml HOST-HEARTBEAT-TIMEOUT)");
 
 /* The drive-control tick (the velocity RPDO goes out once per tick): 20 ms, the period of the feedback event timers and of the bus-load analysis of D-24
  * (platform-fw #49, 1.35 % at 20 ms). The supervisor runs every main-loop pass, not at this period. ms. */

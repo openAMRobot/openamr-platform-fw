@@ -6,6 +6,7 @@
 #include "board_clock.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_lift.h"
 #include "board_loop.h"
 #include "board_sense.h"
 #include "board_transport.h"
@@ -149,6 +150,28 @@ void board_bms_poll(uint64_t now_us)
     bms_polls++;
 }
 
+/* The lift permit of lane H (board_lift.c) is not under test here: counted, so that a pass is seen to call it, a clock discontinuity to reset it, and a failed clock NOT to call
+ * it (nothing of the lift link is retried or sent on a time that cannot be trusted). */
+static unsigned int lift_polls;
+static unsigned int lift_resets;
+
+void board_lift_init(void)
+{
+}
+
+void board_lift_clock_reset(uint64_t now_us)
+{
+    (void)now_us;
+    lift_resets++;
+}
+
+void board_lift_poll(uint64_t now_us, bool health_ok)
+{
+    (void)now_us;
+    (void)health_ok;
+    lift_polls++;
+}
+
 void board_uros_init(void)
 {
 }
@@ -181,6 +204,8 @@ static void sim_start(void)
     drive_polls = 0u;
     bms_polls = 0u;
     status_polls = 0u;
+    lift_polls = 0u;
+    lift_resets = 0u;
     uros_polls = 0u;
     uros_lost = 0u;
     sense_valid = false;
@@ -234,6 +259,7 @@ static void test_healthy_loop_refreshes_every_pass(void)
     CHECK(drive_polls == 100000u - 19u);
     CHECK(bms_polls == 100000u - 19u);
     CHECK(status_polls == 100000u - 19u);
+    CHECK(lift_polls == 100000u - 19u); /* the lift permit and its link are polled on a valid pass only */
     /* Passes faster than the HAL tick: three of four see the same millisecond and add no progress, so the
      * watchdog is refreshed once per HAL tick (new checked progress), 100,000 times for 400,000 passes. */
     refreshes = 0u;
@@ -314,6 +340,7 @@ static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy
     refreshed_later = refreshes;
     {
         const unsigned int dbs_before = drive_polls + bms_polls + status_polls;
+        const unsigned int lift_before = lift_polls;
         const unsigned int uros_before = uros_polls;
         const unsigned int lost_before = uros_lost;
 
@@ -323,6 +350,8 @@ static void check_stop_is_caught(uint32_t (*step_ms)(void), unsigned int healthy
         CHECK(refreshes == refreshed_later);
         /* The drive path (the freshness of the host's command, the drive's feedback and the supervisor), the BMS and the status are not run on a time that cannot be trusted ... */
         CHECK(drive_polls + bms_polls + status_polls == dbs_before);
+        /* ... nor is the lift permit and the CTL-017 link: its retries, its heartbeat and its permit frames (CTL-017's own 200 ms stale rule withdraws the permit on the silence). */
+        CHECK(lift_polls == lift_before);
         /* ... and neither is the micro-ROS client: its poll is not called (a stale status or permit message is not retried or published), it is told that the clock is gone, every pass. The
          * count of its calls was never checked for absence. */
         CHECK(uros_polls == uros_before);

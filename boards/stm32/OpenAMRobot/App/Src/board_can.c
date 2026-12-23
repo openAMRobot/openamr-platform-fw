@@ -4,6 +4,7 @@
 #include "oamr/can_tx_tracker.h"
 
 #include "board_can2.h"
+#include "board_can3.h"
 #include "board_clock.h"
 #include "main.h"
 #include "oamr_drive_config.h"
@@ -11,6 +12,7 @@
 #include <string.h>
 
 extern FDCAN_HandleTypeDef hfdcan1;
+extern FDCAN_HandleTypeDef hfdcan3;
 extern FDCAN_HandleTypeDef hfdcan2;
 
 typedef struct
@@ -284,6 +286,11 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 {
   uint64_t now_us = 0U;
 
+  if (hfdcan == &hfdcan3)
+  {
+    board_can3_rx_fifo0(hfdcan, RxFifo0ITs); /* the lift bus (lane H, Phase 3): its own queue, its own tracker; nothing of the CAN1 drain or fence */
+    return;
+  }
   if (hfdcan == &hfdcan2)
   {
     /* The Daly BMS bus has its own queue and statistics (board_can2.c); this is the one strong override of the HAL's weak callback. */

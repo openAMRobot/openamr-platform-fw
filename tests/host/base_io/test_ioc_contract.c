@@ -743,6 +743,8 @@ static void test_every_path_that_reports_time_valid_goes_through_the_proof(void)
             "App/Src/board_base_status.c", "App/Src/board_bms.c", "App/Src/board_can.c", "App/Src/board_can2.c", "App/Src/board_drive.c", "App/Src/board_drive_cfg.c",
             "App/Src/board_fdcan_rx.c", "App/Src/board_host_if.c", "App/Src/board_motion.c", "App/Src/board_transport.c", "App/Src/board_uros.c",
             "Core/Src/syscalls.c", "Core/Src/sysmem.c", "Core/Src/system_stm32h7xx.c",
+            /* Phase 3 (lane H): the lift permit and its link, and the lift bus. They too take stamps and are told: the lift poll gets its time from the loop and runs only on a valid pass. */
+            "App/Src/board_lift.c", "App/Src/board_can3.c",
         };
         size_t k;
 
@@ -757,6 +759,22 @@ static void test_every_path_that_reports_time_valid_goes_through_the_proof(void)
             CHECK(count_substr(text, "board_clock_usable(") == 0u);
             CHECK(count_substr(text, "board_clock_take_progress(") == 0u);
             free(text);
+        }
+    }
+    {
+        /* The lift module (lane H) does not judge time itself either: its poll asks the loop's answer (board_loop_time_valid(), the proof of the clock of this pass), once, as the
+         * first thing it does, before it reads the receive queue, polls the controller or sends a frame; and it never reads the clock to decide validity. */
+        char *lift = read_board_file("App/Src/board_lift.c");
+
+        CHECK(lift != NULL);
+        if (lift != NULL) {
+            const char *guard = strstr(lift, "!board_loop_time_valid()");
+            const char *first_use = strstr(lift, "board_can3_poll_state();");
+
+            CHECK(count_substr(lift, "board_loop_time_valid(") == 1u);
+            CHECK(guard != NULL && first_use != NULL && guard < first_use);
+            CHECK(count_substr(lift, "board_clock_now_us(") == 1u); /* the stamp at init */
+            free(lift);
         }
     }
     if (loop != NULL) {

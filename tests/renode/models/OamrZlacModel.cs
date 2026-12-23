@@ -341,6 +341,15 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
         }
 
+        // An EMCY of the drive (COB-ID 0x80 + node, 8 bytes: the error code, the error register, five manufacturer bytes). The code 0 is "error reset". The drive's state machine is not changed.
+        public void EmitEmcy(uint code, uint errorRegister)
+        {
+            lock(sync)
+            {
+                Queue(0x80u + nodeId, new byte[] { (byte)(code & 0xFFu), (byte)((code >> 8) & 0xFFu), (byte)errorRegister, 0, 0, 0, 0, 0 });
+            }
+        }
+
         public void HeartbeatOff(bool off)
         {
             lock(sync)

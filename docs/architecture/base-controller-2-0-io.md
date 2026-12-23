@@ -26,7 +26,8 @@ controller board.
 - ICM-42688-P (MIKROE-4237) on a dedicated SPI, Mode 0, at most 8 MHz.
 - Data-ready interrupt with DMA.
 - WHO_AM_I `0x47` checked at boot.
-- Publishes `/imu/data_raw`; the host filter owns `/imu/data`.
+- Publishes `/imu/data_raw`. The EKF (imu0) reads `/imu/data_raw` directly and fuses only the yaw rate;
+  there is no host IMU filter (IMU-TOPIC-OWNERSHIP).
 - Mounted on the centreline at x 0.195 m from `base_link`.
 
 ## CAN
@@ -39,8 +40,12 @@ controller board.
 
 ## Host link
 
-- Ethernet to the Jetson, micro-ROS over UDP.
-- USB for the bench only.
+- UART9 of the H723 (PD14 RX, PD15 TX) to the UART header J8 of the reComputer Robotics J4011,
+  `/dev/ttyTHS1` on the Jetson, 115200 8N1; micro-ROS over the framed XRCE-DDS serial transport.
+  Wiring and pin-out: [y32-and-robot-uart-proposal.md](../hardware/stm32h723/y32-and-robot-uart-proposal.md).
+- USB for the bench only (USART3 through the ST-LINK virtual COM port).
+- Ethernet is not used. It could be added later behind the same byte transport adapter
+  (`App/Src/board_transport.c`); that would be a new decision.
 
 ## Pin allocation
 

@@ -240,7 +240,7 @@ Each of these is a reason to run the host tests, read the diff, and fix whicheve
 | FDCAN1 is started by `board_can1_start()` (called from `board_drive_init()` in `board_loop_init()`), **not** by `main.c`: a regeneration must not add `HAL_FDCAN_Start`, `HAL_FDCAN_ConfigFilter` or `HAL_FDCAN_ActivateNotification` for FDCAN1 to `main.c` (the contract test forbids `HAL_FDCAN_Start` there); the generated FDCAN1 settings are unchanged (prescaler 6, one standard filter, 16 receive FIFO 0 elements, 4 transmit FIFO elements: `tools/ci/check_fdcan_config.py`) | section 1 |
 | `FDCAN1_IT0_IRQn` stays enabled at 5, 0 (the receive interrupt of `board_can.c`); `FDCAN1_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan1)`, which calls the strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c` | section 1, "NVIC" |
 | Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS`: the receive callback is the weak-symbol override | section 2, "Other files" |
-| FDCAN3 stays initialised and never started (no filter, no notification); FDCAN2 is started since step 2.3 (section 7) | section 1 |
+| FDCAN2 is started since step 2.3 (section 7). FDCAN3 is started in Phase 3, see section 9 | section 1 |
 
 ## 7. Items added in Phase 2, step 2.3 (the Daly BMS on FDCAN2)
 
@@ -269,3 +269,11 @@ No change to the .ioc, to `main.c` or to any generated file in this step: FDCAN2
 | 9.2 | The transmit FIFO of FDCAN1 has **8** elements (`TxFifoQueueElmtsNbr = 8`, FIFO mode, no transmit events, `TxBuffersNbr = 0`; it had 4 until round 5): `OAMR_CAN1_TX_FIFO_ELEMENTS` in `oamr_drive_config.h`, the reserve for the stop traffic (`OAMR_CAN1_TX_RESERVE_TARGET` 6, `_OTHER` 3 = `OAMR_CAN1_TX_STOP_FRAMES`), `tools/ci/check_fdcan_config.py` (the message RAM: FDCAN1 words 0 to 97) and the host test `test_can_tx_capacity` assume it (the audit of 19 Dec, "TX capacity"). A regeneration that changes the number of elements must change those too. A transmit event FIFO with timestamps is **not** used and not needed (the fence of `board_can.c` orders the transmission against the receive stamps). | `Core/Src/main.c`, `.ioc` FDCAN1 |
 | 9.3 | `board_can1_start()` and `board_can2_start()` refuse to start unless `RXF0C.F0OM` is 0 (receive FIFO 0 in blocking mode): a regeneration must not select the overwrite mode (the pop helper is qualified for blocking only). | `Core/Src/main.c`, `.ioc` FDCAN1 and FDCAN2, `board_can.c`, `board_can2.c` |
 
+## 10. Items added in Phase 3 (the CTL-017 lift link on FDCAN3, lane H)
+
+| Item | Where in this list |
+|---|---|
+| FDCAN3 is started by `board_can3_start()` (called from `board_lift_init()` in `board_loop_init()`), **not** by `main.c`: a regeneration must not add `HAL_FDCAN_Start`, `HAL_FDCAN_ConfigFilter` or `HAL_FDCAN_ActivateNotification` for FDCAN3 to `main.c`; **the .ioc is unchanged by Phase 3**: FDCAN3 keeps its settings (prescaler 6, 500 kbit/s, one standard filter, 16 receive FIFO 0 elements, 4 transmit FIFO elements, message RAM offset 1024: `tools/ci/check_fdcan_config.py`) | section 1 |
+| `FDCAN3_IT0_IRQn` stays enabled at 5, 0 and `FDCAN3_IT0_IRQHandler` calls `HAL_FDCAN_IRQHandler(&hfdcan3)`, which calls the strong `HAL_FDCAN_RxFifo0Callback` of `App/Src/board_can.c`; that callback has one extra branch for `hfdcan3` that calls `board_can3_rx_fifo0()` (`App/Src/board_can3.c`). A regeneration does not touch `board_can.c` | section 1, "NVIC" |
+| Do not enable `USE_HAL_FDCAN_REGISTER_CALLBACKS` (still the weak-symbol override, one callback for two buses) | section 2, "Other files" |
+| The GPIO of FDCAN3 (PD12 RX, PD13 TX, AF9) is unchanged; no Phase 3 pin | section 1 |

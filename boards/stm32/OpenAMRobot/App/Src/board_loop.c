@@ -7,6 +7,7 @@
 #include "board_debug.h"
 #include "board_drive.h"
 #include "board_io.h"
+#include "board_lift.h"
 #include "board_sense.h"
 #include "board_transport.h"
 #include "board_uros.h"
@@ -33,6 +34,7 @@ void board_loop_init(void)
     (void)board_clock_now_us(&t);
     board_base_status_init(t);
   }
+  board_lift_init(); /* after board_base_status_init(): the permit frame carries the low 16 bits of its boot_id */
   board_uros_init();
   board_bms_init(); /* FDCAN2: the Daly BMS and FW-6 (step 2.3) */
   last_epoch = board_clock_epoch();
@@ -85,6 +87,7 @@ void board_loop_service(void)
       last_epoch = board_clock_epoch();
       sense_taken = false;
       board_io_reset();
+      board_lift_clock_reset(now_us);
     }
     inputs_ok = board_io_poll(now_us);
     if (!sense_taken || (now_us - last_sense_us) >= ((uint64_t)OAMR_SENSE_PERIOD_MS * UINT64_C(1000)))
@@ -110,6 +113,11 @@ void board_loop_service(void)
   }
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_INPUTS, inputs_ok);
   oamr_loop_gate_report(&gate, OAMR_LOOP_CHECK_SENSE, sense_ok);
+  if (clock_ok)
+  {
+    /* The lift permit and the CTL-017 link (lane H): after the drive path poll, with the loop's own health. Not a loop-gate check. */
+    board_lift_poll(now_us, inputs_ok && sense_ok);
+  }
 
   /* Last step of the pass: thread mode only, and only after every check above, and only on NEW checked
    * progress of the clock (board_clock_take_progress), so that an old proof cannot keep feeding the

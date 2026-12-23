@@ -9,6 +9,9 @@
 #include "board_drive_cfg.h"
 #include "board_host_if.h"
 #include "board_io.h"
+#include "board_lift.h"
+#include "oamr/drive_safety_hooks.h"
+#include "oamr/lift_blocking.h"
 #include "main.h"
 #include "oamr_drive_config.h"
 
@@ -32,6 +35,19 @@ void board_motion_permit_deny(uint32_t source_bits, bool deny)
 
 static oamr_drive_control_t control;
 static oamr_motion_t sup;
+
+/* The view for the lift permit, written at the end of the supervisor's tick of each pass (board_motion_lift_view). */
+static struct
+{
+  bool read_ok;
+  bool latched;
+  bool drive_fault;
+  bool host_alive;
+  bool seen;
+  uint64_t at_us;
+} lift_view;
+
+_Static_assert(OAMR_LIFT_DRIVE_FAULT_INHIBIT_BIT == OAMR_DRIVE_INHIBIT_FAULT, "oamr/lift_blocking.h names the fault inhibit bit of the drive safety hooks");
 static oamr_host_observer_t observer;
 static oamr_host_if_t last_snapshot;
 static uint64_t last_control_us;
@@ -55,8 +71,10 @@ static oamr_base_obs_t last_obs;
 static oamr_drive_permit_t hook_permit(void *ctx, const oamr_drive_safety_view_t *view)
 {
   (void)ctx;
-  (void)view;
-  return oamr_motion_permit(&sup) ? OAMR_DRIVE_PERMIT_GRANTED : OAMR_DRIVE_PERMIT_DENIED;
+  /* Lane H, Phase 3, the base motion interlock: a wheel command also needs fresh ArmStatus that says both arms are STOWED and idle (missing or stale
+   * denies; the bench profile "no arms fitted" skips this check only). The supervisor is asked first: the interlock is checked, and counted, only when
+   * the supervisor would pass targets. A denial here zeroes the targets of this tick; it is not a stop of the supervisor (docs/safety/h723-lift-permit.md). */
+  return (oamr_motion_permit(&sup) && board_lift_wheel_command_allowed(view->now_us)) ? OAMR_DRIVE_PERMIT_GRANTED : OAMR_DRIVE_PERMIT_DENIED;
 }
 
 static bool hook_command_fresh(void *ctx, uint64_t command_us, uint64_t now_us)
@@ -428,6 +446,16 @@ static void observe(uint64_t now_us, const oamr_drive_backend_state_t *st, bool 
   o->speed_limit_mps = (float)OAMR_MAX_LINEAR_MMPS_VALUE * 1.0e-3f;
 }
 
+void board_motion_lift_view(uint64_t now_us, uint64_t max_age_us, board_motion_lift_view_t *out)
+{
+  const uint64_t age = (now_us > lift_view.at_us) ? (now_us - lift_view.at_us) : 0U; /* the pass may have taken a later clock reading than the caller's */
+
+  out->supervisor_fault_latched = lift_view.latched;
+  out->drive_fault = lift_view.drive_fault;
+  out->host_alive = lift_view.host_alive;
+  out->valid = lift_view.seen && lift_view.read_ok && age <= max_age_us;
+}
+
 void board_motion_poll(uint64_t now_us)
 {
   oamr_host_if_t snap;
@@ -437,6 +465,7 @@ void board_motion_poll(uint64_t now_us)
   oamr_motion_y32_t y32;
   bool host_alive;
   bool cmd_fresh;
+  oamr_status_t read_status;
 
   current_us = now_us;
   if (board_host_if_snapshot(&snap))
@@ -459,7 +488,7 @@ void board_motion_poll(uint64_t now_us)
   }
 
   (void)memset(&st, 0, sizeof(st));
-  (void)control.backend.ops->read_state(control.backend.ctx, now_us, &st);
+  read_status = control.backend.ops->read_state(control.backend.ctx, now_us, &st);
   y32 = y32_from_board(board_io_y32_contacts());
   host_alive = oamr_host_heartbeat_alive(&observer, now_us);
   cmd_fresh = oamr_host_command_fresh(&observer, control.command_us, now_us) && control.have_command;
@@ -520,4 +549,12 @@ void board_motion_poll(uint64_t now_us)
   }
   observe(now_us, &st, host_alive, cmd_fresh, y32);
   write_record(now_us, &st, host_alive, cmd_fresh, y32);
+  /* The view for the lift permit is published AFTER the record of this pass is committed (the generation word of the record, version 2), from the same state: the latch it
+   * says is the word BOARD_MOTION_REC_FAULT_LATCHED of that record, and a reader of the view never sees a pass that the record does not show yet. */
+  lift_view.read_ok = (read_status == OAMR_STATUS_OK);
+  lift_view.latched = sup.fault_latched || sup.fr_pending;
+  lift_view.drive_fault = oamr_lift_drive_fault_evidence(st.inhibit, (uint32_t)st.drive_fault_code);
+  lift_view.host_alive = host_alive; /* the 500 ms host heartbeat observer of this pass (the same predicate as BOARD_MOTION_REC_HOST_ALIVE), not /cmd_vel and not the UI heartbeat */
+  lift_view.at_us = now_us;
+  lift_view.seen = true;
 }

@@ -41,7 +41,8 @@ set(INCLUDES
     ${REPO_ROOT}/firmware/drive_core/include
     ${REPO_ROOT}/firmware/drive/include
     ${REPO_ROOT}/firmware/drive/zltech_canopen/include
-    ${REPO_ROOT}/firmware/motion_safety/include)
+    ${REPO_ROOT}/firmware/motion_safety/include
+    ${REPO_ROOT}/firmware/lift_link/include) # board_can.c includes board_can3.h, which includes oamr/lift_tx.h (lane H)
 
 add_library(oamr_can_board STATIC
     ${BOARD}/App/Src/board_can.c
@@ -50,7 +51,8 @@ add_library(oamr_can_board STATIC
     ${REPO_ROOT}/firmware/transport/src/can_tx_tracker.c
     ${REPO_ROOT}/firmware/transport/src/fdcan_rx.c
     ${REPO_ROOT}/firmware/motion_safety/src/motion_supervisor.c
-    fake_fdcan.c)
+    fake_fdcan.c
+    fake_lift_bus.c)
 target_include_directories(oamr_can_board PUBLIC ${INCLUDES})
 # The decoder of the receive element is the real one; the model takes the element off its FIFO when the firmware has read it.
 set_source_files_properties(${BOARD}/App/Src/board_fdcan_rx.c PROPERTIES COMPILE_DEFINITIONS "oamr_fdcan_rx_decode=oamr_fdcan_rx_decode_modelled")
@@ -69,4 +71,5 @@ endfunction()
 
 oamr_add_can_board_test(test_board_can_order)
 oamr_add_can_board_test(test_board_can_start)
+oamr_add_can_board_test(test_board_can3_isolation)
 oamr_add_can_board_test(test_board_can_episodes)

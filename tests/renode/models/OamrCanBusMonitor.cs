@@ -10,6 +10,7 @@
 //   emulation CreateOamrCanBusMonitor "can1mon" can1hub
 //   can1mon FrameCount      -> number of frames any node has transmitted on the hub since the last Clear
 //   can1mon History         -> "virtual-time-us:frame;" for each of them
+//   can1mon IdCounts        -> "id:count;" for every identifier seen since the last Clear (decimal), over the whole run (History keeps only the first 4096 characters)
 //
 using System;
 using System.Text;
@@ -58,12 +59,29 @@ namespace Antmicro.Renode.Tools.Network
             }
         }
 
+        public string IdCounts
+        {
+            get
+            {
+                lock(sync)
+                {
+                    var text = new StringBuilder();
+                    foreach(var pair in idCounts)
+                    {
+                        text.Append(pair.Key).Append(':').Append(pair.Value).Append(';');
+                    }
+                    return text.ToString();
+                }
+            }
+        }
+
         public void Clear()
         {
             lock(sync)
             {
                 count = 0;
                 history.Clear();
+                idCounts.Clear();
             }
         }
 
@@ -72,6 +90,9 @@ namespace Antmicro.Renode.Tools.Network
             lock(sync)
             {
                 count++;
+                uint seen;
+                idCounts.TryGetValue(frame.Id, out seen);
+                idCounts[frame.Id] = seen + 1;
                 if(history.Length < 4096)
                 {
                     history.Append(frame.ToString()).Append(';');
@@ -80,6 +101,7 @@ namespace Antmicro.Renode.Tools.Network
         }
 
         private uint count;
+        private readonly System.Collections.Generic.SortedDictionary<uint, uint> idCounts = new System.Collections.Generic.SortedDictionary<uint, uint>();
         private readonly StringBuilder history = new StringBuilder();
         private readonly object sync = new object();
     }
